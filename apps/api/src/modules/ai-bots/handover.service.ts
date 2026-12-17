@@ -1,0 +1,138 @@
+import { Injectable, NotFoundException } from '@nestjs/common';
+import { eq } from 'drizzle-orm';
+import { ActiveHandler, RoutingPurpose } from '@crm/shared';
+import { DatabaseService } from '../../database/database.service';
+import { contacts, conversations } from '../../database/schema';
+import { InboxGateway } from '../inbox/inbox.gateway';
+import { ChannelRouterService } from '../messaging/channel-router.service';
+import { RedisService } from '../redis/redis.service';
+
+@Injectable()
+export class HandoverService {
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly redisService: RedisService,
+    private readonly channelRouter: ChannelRouterService,
+    private readonly inboxGateway: InboxGateway,
+  ) {}
+
+  async requestHandover(params: {
+    tenantId: string;
+    conversationId: string;
+    phone: string;
+    channelId: string;
+    reason: string;
+    notifyCustomer?: boolean;
+  }): Promise<void> {
+    await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      await tx
+        .update(conversations)
+        .set({
+          activeHandler: ActiveHandler.HUMAN,
+          handoverReason: params.reason,
+          updatedAt: new Date(),
+        })
+        .where(eq(conversations.id, params.conversationId));
+    });
+
+    await this.redisService.client.set(
+      `conv_handler:${params.tenantId}:${params.phone}`,
+      ActiveHandler.HUMAN,
+      'EX',
+      86400,
+    );
+
+    if (params.notifyCustomer !== false) {
+      try {
+        await this.channelRouter.sendMessage({
+          tenantId: params.tenantId,
+          purpose: RoutingPurpose.CS_SUPPORT,
+          recipientPhone: params.phone,
+          preferredChannelId: params.channelId,
+          text: 'Mohon tunggu sebentar, percakapan Anda sedang kami sambungkan ke Admin/CS kami.',
+        });
+      } catch {
+        // Channel might be temporarily offline; handover state is still persisted
+      }
+    }
+
+    this.inboxGateway.emitToTenant(params.tenantId, 'handover:requested', {
+      conversationId: params.conversationId,
+      phone: params.phone,
+      reason: params.reason,
+      activeHandler: ActiveHandler.HUMAN,
+    });
+  }
+
+  async takeover(tenantId: string, conversationId: string) {
+    const conv = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: conversations.id,
+          contactId: conversations.contactId,
+          phone: contacts.phone,
+        })
+        .from(conversations)
+        .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+        .where(eq(conversations.id, conversationId))
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundException('Percakapan tidak ditemukan.');
+      }
+
+      await tx
+        .update(conversations)
+        .set({
+          activeHandler: ActiveHandler.HUMAN,
+          handoverReason: 'Diambil alih manual oleh Admin',
+          unreadCount: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(conversations.id, conversationId));
+
+      return existing;
+    });
+
+    await this.redisService.client.set(
+      `conv_handler:${tenantId}:${conv.phone}`,
+      ActiveHandler.HUMAN,
+      'EX',
+      86400,
+    );
+
+    return { conversationId, activeHandler: ActiveHandler.HUMAN };
+  }
+
+  async returnToBot(tenantId: string, conversationId: string, botRole = ActiveHandler.BOT_CS) {
+    const conv = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: conversations.id,
+          phone: contacts.phone,
+        })
+        .from(conversations)
+        .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+        .where(eq(conversations.id, conversationId))
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundException('Percakapan tidak ditemukan.');
+      }
+
+      await tx
+        .update(conversations)
+        .set({
+          activeHandler: botRole,
+          handoverReason: null,
+          updatedAt: new Date(),
+        })
+        .where(eq(conversations.id, conversationId));
+
+      return existing;
+    });
+
+    await this.redisService.client.set(`conv_handler:${tenantId}:${conv.phone}`, botRole, 'EX', 86400);
+    return { conversationId, activeHandler: botRole };
+  }
+}

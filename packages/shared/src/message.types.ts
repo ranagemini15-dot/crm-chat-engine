@@ -65,6 +65,7 @@ export interface TenantQuotas {
   dailyBroadcastLimit?: number;
   monthlyBroadcastLimit: number;
   monthlyAiCalls: number;
+  monthlyAiTokens?: number;
   monthlyExternalApiCalls: number;
 }
 

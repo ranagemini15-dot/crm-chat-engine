@@ -12,6 +12,7 @@ export enum RoutingPurpose {
 }
 
 export enum BotRole {
+  ROUTER = 'router',
   BOT_SALES = 'bot_sales',
   BOT_MARKETING = 'bot_marketing',
   BOT_CS = 'bot_cs',

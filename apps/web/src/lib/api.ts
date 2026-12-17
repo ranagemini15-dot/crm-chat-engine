@@ -1,0 +1,81 @@
+'use client';
+
+export const API_BASE_URL =
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1';
+
+export interface StoredUser {
+  id: string;
+  tenantId: string;
+  email: string;
+  fullName: string;
+  role: string;
+}
+
+export function getAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem('crm_access_token');
+}
+
+export function getStoredUser(): StoredUser | null {
+  if (typeof window === 'undefined') return null;
+  const raw = localStorage.getItem('crm_user');
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as StoredUser;
+  } catch {
+    return null;
+  }
+}
+
+export function saveAuthSession(token: string, user: StoredUser): void {
+  localStorage.setItem('crm_access_token', token);
+  localStorage.setItem('crm_user', JSON.stringify(user));
+}
+
+export function clearAuthSession(): void {
+  localStorage.removeItem('crm_access_token');
+  localStorage.removeItem('crm_user');
+}
+
+export async function apiFetch<T>(
+  path: string,
+  options: RequestInit = {},
+): Promise<T> {
+  const token = getAuthToken();
+  const user = getStoredUser();
+
+  const headers = new Headers(options.headers);
+  if (!(options.body instanceof FormData) && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (user?.tenantId) {
+    headers.set('x-tenant-id', user.tenantId);
+  }
+
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers,
+  });
+
+  if (res.status === 401 && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+    clearAuthSession();
+    window.location.href = '/login';
+    throw new Error('Sesi berakhir. Mengalihkan ke halaman masuk...');
+  }
+
+  const text = await res.text();
+  const data = text ? (JSON.parse(text) as unknown) : {};
+
+  if (!res.ok) {
+    const errObj = data as { message?: string | string[] };
+    const msg = Array.isArray(errObj.message)
+      ? errObj.message.join(', ')
+      : errObj.message || 'Terjadi kesalahan saat memproses permintaan.';
+    throw new Error(msg);
+  }
+
+  return data as T;
+}

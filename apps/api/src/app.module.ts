@@ -7,10 +7,15 @@ import {
   type RequestWithTenant,
 } from './common/tenant-context.middleware';
 import { DatabaseModule } from './database/database.module';
+import { AiBotsModule } from './modules/ai-bots/ai-bots.module';
+import { AuthModule } from './modules/auth/auth.module';
 import { BroadcastsModule } from './modules/broadcasts/broadcasts.module';
 import { ChannelsModule } from './modules/channels/channels.module';
+import { CrmModule } from './modules/crm/crm.module';
 import { ExternalApiModule } from './modules/external-api/external-api.module';
 import { HealthModule } from './modules/health/health.module';
+import { InboxModule } from './modules/inbox/inbox.module';
+import { KnowledgeModule } from './modules/knowledge/knowledge.module';
 import { MessagingModule } from './modules/messaging/messaging.module';
 import { RedisModule } from './modules/redis/redis.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
@@ -36,9 +41,14 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     }),
     DatabaseModule,
     RedisModule,
+    AuthModule,
+    KnowledgeModule,
+    InboxModule,
+    AiBotsModule,
     MessagingModule,
     ChannelsModule,
     BroadcastsModule,
+    CrmModule,
     ExternalApiModule,
     WebhooksModule,
     HealthModule,

@@ -11,6 +11,7 @@ import { eq, sql } from 'drizzle-orm';
 import type { TenantQuotas } from '@crm/shared';
 import { DatabaseService } from '../database/database.service';
 import { tenants, waChannels, broadcastLogs, externalApiLogs } from '../database/schema';
+import { RedisService } from '../modules/redis/redis.service';
 import type { RequestWithTenant } from './tenant-context.middleware';
 
 export type QuotaMetric = keyof TenantQuotas;
@@ -22,6 +23,7 @@ export class QuotaGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly databaseService: DatabaseService,
+    private readonly redisService: RedisService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -68,6 +70,12 @@ export class QuotaGuard implements CanActivate {
   }
 
   private async getCurrentUsage(tenantId: string, metric: QuotaMetric): Promise<number> {
+    if (metric === 'monthlyAiTokens') {
+      const monthKey = new Date().toISOString().slice(0, 7);
+      const val = await this.redisService.client.get(`ai_tokens:${tenantId}:${monthKey}`);
+      return val ? Number(val) : 0;
+    }
+
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       if (metric === 'maxChannels') {
         const res = await tx

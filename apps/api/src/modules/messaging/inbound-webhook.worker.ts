@@ -6,6 +6,7 @@ import { PinoLogger } from 'nestjs-pino';
 import { QUEUE_INBOUND_REALTIME, type InboundQueueJob } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { waChannels } from '../../database/schema';
+import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
 import { RedisService } from '../redis/redis.service';
 
 @Injectable()
@@ -16,6 +17,7 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     private readonly configService: ConfigService,
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
+    private readonly botOrchestrator: BotOrchestratorService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(InboundWebhookWorker.name);
@@ -81,6 +83,35 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
 
     if (channel?.webhookForwardUrl) {
       void this.forwardWebhookAsync(channel.webhookForwardUrl, job);
+    }
+
+    // Forward inbound message to 3 AI Bot Orchestrator (only for message upsert events)
+    if (
+      phone &&
+      inboundSelection &&
+      job.event.toUpperCase().includes('MESSAGES_UPSERT')
+    ) {
+      const channelRow = await this.databaseService.runInTenantTransaction(
+        job.tenantId,
+        async (tx) => {
+          const [ch] = await tx
+            .select({ id: waChannels.id })
+            .from(waChannels)
+            .where(eq(waChannels.instanceName, job.instanceName))
+            .limit(1);
+          return ch;
+        },
+      );
+
+      if (channelRow) {
+        await this.botOrchestrator.handleInboundMessage({
+          tenantId: job.tenantId,
+          channelId: channelRow.id,
+          phone,
+          text: inboundSelection,
+          actionId: resolvedActionId,
+        });
+      }
     }
 
     return { actionId: resolvedActionId };

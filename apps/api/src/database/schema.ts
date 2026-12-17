@@ -85,6 +85,7 @@ export const contacts = pgTable('contacts', {
   name: varchar('name', { length: 150 }),
   email: varchar('email', { length: 255 }),
   tags: text('tags').array().notNull().default([]),
+  leadScore: integer('lead_score').notNull().default(0),
   optInBroadcast: boolean('opt_in_broadcast').notNull().default(true),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -123,6 +124,8 @@ export const conversations = pgTable('conversations', {
     .notNull()
     .references(() => waChannels.id, { onDelete: 'cascade' }),
   activeHandler: varchar('active_handler', { length: 32 }).notNull().default('bot_cs'),
+  handoverReason: text('handover_reason'),
+  unreadCount: integer('unread_count').notNull().default(0),
   status: varchar('status', { length: 32 }).notNull().default('open'),
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
