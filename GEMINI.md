@@ -1,0 +1,84 @@
+# GEMINI.md — Panduan Konteks, Arsitektur & Standar UI/UX
+
+Dokumen ini adalah **Single Source of Truth** bagi AI Agent (di chat maupun di Antigravity) agar setiap kode, skema database, dan antarmuka UI/UX yang dihasilkan selalu konsisten untuk proyek **CRMChatEngineBroadcast**.
+
+---
+
+## 1. Prinsip Arsitektur Wajib (Non-Negotiable Invariants)
+
+1. **Multi-Tenant First (Strict Isolation):**
+   * Setiap tabel bisnis **wajib** memiliki kolom `tenant_id UUID NOT NULL REFERENCES tenants(id)`.
+   * Semua query database dari aplikasi **wajib** berjalan dalam konteks PostgreSQL Row-Level Security (`SET LOCAL app.current_tenant_id = '<uuid>'`).
+   * **Dilarang keras** melakukan *hardcode* prompt bot, kredensial payment gateway, atau konfigurasi bisnis internal di dalam kode atau `.env`. Simpan di tabel `tenants` atau `bot_configs` (enkripsi AES-256-GCM untuk secret).
+2. **Konvensi Penamaan Evolution API:**
+   * Nama instance wajib mengikuti format: `t_{tenant_short_id}_{channel_id}`.
+   * Webhook global mengarah ke `POST /api/v1/webhooks/evolution` dan langsung melempar payload ke Redis Queue agar respons HTTP selalu `< 100ms` (200 OK).
+3. **Pemisahan 3 Antrean (Anti Noisy-Neighbor):**
+   * `queue:inbound-bot` (Prioritas Tertinggi — real-time untuk Bot CS/Sales & Live Chat).
+   * `queue:outbound-transactional` (Prioritas Tinggi — untuk kirim **Nota POS, Invoice ERP, OTP** agar tidak antre di belakang broadcast massal).
+   * `queue:outbound-broadcast` (Prioritas Terjadwal — menerapkan *rate-limiter* & jeda per `channel_id`).
+4. **Enforce QuotaGuard:**
+   * Setiap aksi pembuatan channel WA, pengiriman broadcast, pemanggilan API eksternal, dan pemanggilan AI LLM harus melewati `QuotaGuard` berdasarkan kolom `tenants.quotas`.
+
+---
+
+## 2. Standar Coding & Bahasa
+
+* **Bahasa Kode:** TypeScript (strict mode) untuk Backend (NestJS), Worker (BullMQ), dan Frontend (Next.js).
+* **Validasi:** Gunakan `zod` atau `class-validator` di seluruh boundary API dan payload webhook.
+* **Error Handling:** Gunakan structured JSON logging (Pino) dengan menyertakan `tenantId`, `channelId`, dan `traceId` di setiap log.
+* **Bahasa UI (Krusial untuk Low-Level User):** Gunakan Bahasa Indonesia yang sangat sederhana, ramah, dan berorientasi aksi. Hindari istilah teknis mentah di layar pengguna (contoh: gunakan *"Jeda Pengiriman Aman"* bukan *"Throttling Config"*; gunakan *"Terhubung / Terputus"* bukan *"Instance Open/Close"*; gunakan *"Kunci Koneksi POS/ERP"* bukan *"Device Bearer Token"*).
+
+---
+
+## 3. Skema UI/UX & Design System (Ramah Pengguna Non-Teknis)
+
+Antarmuka mengadopsi **Gaya Khas "Emerald Command Workspace"**: bersih, lega (*generous whitespace*), kontras jelas, dan dirancang agar staf admin/kasir/CS non-teknis bisa langsung paham dalam 5 detik pertama tanpa pelatihan rumit.
+
+### A. Visual & Token Desain
+* **Framework:** Next.js App Router + Tailwind CSS + `shadcn/ui` + Lucide Icons.
+* **Tema:** Default Light Canvas + **Dark Navy Sidebar (`#0F172A`)** untuk menciptakan hierarki navigasi yang tegas dan tidak melelahkan mata.
+* **Palet Warna Khas:**
+  * **Primary Action & Active Menu:** Emerald Green (`#059669` / `#10B981`) — hangat, familiar dengan WhatsApp, dan jelas sebagai tombol aksi utama.
+  * **Hero Welcome Banner:** Gradient Emerald-Teal (`from-emerald-600 to-teal-700`) di bagian atas Dashboard.
+  * **Canvas Background:** Soft Slate (`#F8FAFC`) dengan kartu putih (`#FFFFFF`), sudut membulat lembut (`rounded-2xl`), dan border tipis (`border-slate-200/80`).
+  * **Status Pill (Indikator Warna Universal):**
+    * `Terhubung (Online)`: Hijau (`bg-emerald-50 text-emerald-700` + dot hijau berdenyut)
+    * `Menghubungkan`: Kuning (`bg-amber-50 text-amber-700`)
+    * `Terputus (Offline)`: Merah lembut (`bg-rose-50 text-rose-700`)
+    * **Badge Engine:** `Resmi (Cloud API)` = Biru | `Personal (Scan QR)` = Ungu lembut
+    * **Badge Penangan Chat:** `Bot Sales` (Indigo) | `Bot Marketing` (Amber) | `Bot CS` (Sky) | `Admin` (Emerald)
+
+### B. Prinsip Ramah Pengguna Non-Teknis (*Low-Level UX Rules*)
+1. **Satu Layar, Satu Fokus Aksi:** Tombol aksi utama di kanan atas selalu berwarna hijau solid dengan ikon `+` (misal: `+ Tambah Nomor`, `+ Buat Broadcast`, `+ Tambah Kontak`).
+2. **Panduan Langkah-demi-Langkah (*Step Wizard*):** Pembuatan Broadcast dan penyambungan Nomor WA menggunakan langkah bernomor (`1. Pilih Penerima` $\rightarrow$ `2. Tulis Pesan & Tombol` $\rightarrow$ `3. Atur Jadwal & Kirim`), bukan satu form panjang yang menakutkan.
+3. **Copy-Paste 1 Klik + Tooltip Penjelasan:** Semua `API Key`, `Number Key`, dan contoh integrasi POS/ERP memiliki tombol salin 1 klik dengan notifikasi *"Berhasil disalin!"*.
+4. **Live Preview Real-Time:** Saat mengetik pesan broadcast atau tombol CTA, pengguna langsung melihat tampilan gelembung chat WhatsApp asli di sisi kanan layar.
+5. **Status Error yang Manusiawi:** Jangan tampilkan kode error HTTP/JSON mentah ke user. Ubah menjadi pesan solusi (misal: *"Nomor WA pengirim terputus. Silakan klik 'Scan QR' lalu klik 'Kirim Ulang yang Gagal'"*).
+
+### C. Struktur Navigasi Utama (Dark Left Sidebar + Topbar)
+Topbar menampilkan: Judul Halaman, **Indikator Zona Waktu (`GMT+07:00 WIB` + tombol Ubah)**, Notifikasi Alert (jika ada nomor *Offline* atau chat butuh bantuan Admin), dan Profil User + tombol Keluar.
+
+Menu Sidebar dikelompokkan secara intuitif:
+
+1. **Dashboard (Beranda):**
+   * **Hero Banner:** Sapaan ramah (*"Halo, [Nama]!"*), akses cepat `API Key` (1-klik salin), info `Zona Waktu`, serta tombol cepat `Panduan API` & `+ Tambah Nomor`.
+   * **4 KPI Cards Besar:** Total Nomor WA (dengan pill `X Terhubung`), Total Kontak, Total Kampanye Broadcast, dan Total Pesan Terkirim (Broadcast + Nota ERP/POS).
+   * **2 Panel Bawah:** *Status Nomor WA* (daftar ringkas status Online/Offline) dan *Riwayat Broadcast Terbaru* (dengan progress bar persentase + status akurat `Selesai`, `Sebagian Gagal`, `Gagal` + tombol `Detail`).
+2. **Nomor WhatsApp (Perangkat):**
+   * Header dengan tombol operasional praktis: **`Sinkronkan Status`**, **`Update Webhook URL`**, dan **`+ Tambah Nomor Baru`**.
+   * **Grid Kartu Perangkat (3 Kolom):** Setiap kartu menampilkan Nama Nomor, Status Pill (`Terhubung/Offline`), Badge Engine (`Resmi Cloud API` / `Personal QR`), **`Number Key` (`nk_...`) + tombol salin**, tombol cepat **`Atur Jeda`**, status **`Webhook Forward` (Aktif/Nonaktif + tombol atur)**, nama Pemilik/Tim, dan tombol besar **`Scan QR`** (untuk Baileys) atau **`Pengaturan Cloud`** (untuk Cloud API).
+3. **Live Chat / Inbox:**
+   * Layout **3 Kolom** sederhana: Daftar Chat (Kiri) + Ruang Chat dengan preview tombol CTA & saklar besar **"Ambil Alih Chat (Matikan Bot)"** (Tengah) + Info Singkat Pelanggan & Riwayat Nota/Deal (Kanan).
+4. **Broadcast / Blast:**
+   * Daftar kampanye dengan filter status, tombol **Kirim Ulang yang Gagal**, dan laporan klik tombol CTA.
+   * *Campaign Wizard (2 Kolom):* Kiri untuk form bertahap + *Interactive CTA Builder*, Kanan untuk **Live WhatsApp Preview**.
+5. **Buku Kontak & Pipeline:**
+   * Tab **Kontak & Grup** (Import Excel/CSV mudah, label/tag warna-warni, status izin broadcast).
+   * Tab **Pipeline Sales** (Papan Kanban sederhana untuk memantau calon pembeli dari *Baru* hingga *Deal*).
+6. **Asisten AI (Bot Studio):**
+   * Antarmuka simpel untuk mengatur **Bot Sales, Bot Marketing, dan Bot CS**: cukup isi instruksi bahasa manusia, upload PDF/daftar harga produk, dan coba chat langsung di kotak **Simulasi Tes Bot**.
+7. **API & Integrasi (ERP / POS):**
+   * Halaman khusus yang ramah developer maupun pemilik bisnis: daftar `API Key` & `Number Key`, **Tester Kirim Nota/Pesan Langsung** (form uji coba kirim pesan/PDF), dokumentasi contoh siap pakai (cURL, PHP/Laravel, Node.js, n8n), dan **Log Pengiriman API** (melihat status nota POS yang sukses/gagal terkirim).
+8. **Pengaturan & Tim (Admin Panel):**
+   * Manajemen User/Tim, Pengaturan Zona Waktu & Alert Nomor Offline, serta Info Paket/Kuota SaaS.
