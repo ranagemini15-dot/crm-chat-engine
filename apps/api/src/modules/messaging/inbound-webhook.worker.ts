@@ -1,0 +1,179 @@
+import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { Worker } from 'bullmq';
+import { eq } from 'drizzle-orm';
+import { PinoLogger } from 'nestjs-pino';
+import { QUEUE_INBOUND_REALTIME, type InboundQueueJob } from '@crm/shared';
+import { DatabaseService } from '../../database/database.service';
+import { waChannels } from '../../database/schema';
+import { RedisService } from '../redis/redis.service';
+
+@Injectable()
+export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
+  private worker?: Worker<InboundQueueJob>;
+
+  constructor(
+    private readonly configService: ConfigService,
+    private readonly databaseService: DatabaseService,
+    private readonly redisService: RedisService,
+    private readonly logger: PinoLogger,
+  ) {
+    this.logger.setContext(InboundWebhookWorker.name);
+  }
+
+  onModuleInit(): void {
+    this.worker = new Worker<InboundQueueJob>(
+      QUEUE_INBOUND_REALTIME,
+      async (job) => {
+        await this.processJob(job.data);
+      },
+      {
+        connection: {
+          host: this.configService.get<string>('REDIS_HOST', 'localhost'),
+          port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
+          db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
+        },
+        concurrency: 10,
+      },
+    );
+  }
+
+  async processJob(job: InboundQueueJob): Promise<{ actionId?: string }> {
+    const phone = this.extractPhone(job.payload.data);
+
+    if (phone) {
+      // Refresh 24h WhatsApp Cloud API session window
+      await this.redisService.client.set(`wa_window_24h:${job.tenantId}:${phone}`, '1', 'EX', 86400);
+    }
+
+    const inboundSelection = this.extractInboundTextOrPollSelection(job.payload.data);
+    let resolvedActionId: string | undefined;
+
+    if (phone && inboundSelection) {
+      resolvedActionId = await this.resolveInboundCtaAction(
+        job.tenantId,
+        phone,
+        inboundSelection,
+      );
+      if (resolvedActionId) {
+        this.logger.info(
+          {
+            traceId: job.traceId,
+            tenantId: job.tenantId,
+            channelId: job.channelId,
+            phone,
+            actionId: resolvedActionId,
+          },
+          'Resolved inbound CTA fallback action',
+        );
+      }
+    }
+
+    // Non-blocking Webhook Forward if configured on channel
+    const channel = await this.databaseService.runInTenantTransaction(job.tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ webhookForwardUrl: waChannels.webhookForwardUrl })
+        .from(waChannels)
+        .where(eq(waChannels.instanceName, job.instanceName))
+        .limit(1);
+      return row;
+    });
+
+    if (channel?.webhookForwardUrl) {
+      void this.forwardWebhookAsync(channel.webhookForwardUrl, job);
+    }
+
+    return { actionId: resolvedActionId };
+  }
+
+  async resolveInboundCtaAction(
+    tenantId: string,
+    phone: string,
+    selection: string,
+  ): Promise<string | undefined> {
+    const mapKey = `cta_fallback_map:${tenantId}:${phone}`;
+    const rawMap = await this.redisService.client.get(mapKey);
+    if (!rawMap) {
+      return undefined;
+    }
+
+    const mapping = JSON.parse(rawMap) as Record<string, string>;
+    const normalized = selection.trim();
+    const actionId = mapping[normalized];
+    if (!actionId) {
+      return undefined;
+    }
+
+    await this.redisService.client.del(mapKey);
+    return actionId;
+  }
+
+  private extractPhone(data: Record<string, unknown>): string | undefined {
+    const key = data.key as Record<string, unknown> | undefined;
+    const remoteJid = typeof key?.remoteJid === 'string' ? key.remoteJid : undefined;
+    if (!remoteJid) return undefined;
+    return remoteJid.split('@')[0].replace(/[^0-9]/g, '');
+  }
+
+  private extractInboundTextOrPollSelection(data: Record<string, unknown>): string | undefined {
+    const message = data.message as Record<string, unknown> | undefined;
+    if (!message) return undefined;
+
+    if (typeof message.conversation === 'string') {
+      return message.conversation;
+    }
+
+    const extended = message.extendedTextMessage as Record<string, unknown> | undefined;
+    if (typeof extended?.text === 'string') {
+      return extended.text;
+    }
+
+    const buttonsResponse = message.buttonsResponseMessage as Record<string, unknown> | undefined;
+    if (typeof buttonsResponse?.selectedButtonId === 'string') {
+      return buttonsResponse.selectedButtonId;
+    }
+
+    const pollUpdate = data.pollUpdates as Array<Record<string, unknown>> | undefined;
+    const firstVote = pollUpdate?.[0]?.votes as string[] | undefined;
+    if (firstVote?.[0]) {
+      return firstVote[0];
+    }
+
+    return undefined;
+  }
+
+  private async forwardWebhookAsync(url: string, job: InboundQueueJob): Promise<void> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    try {
+      await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Trace-Id': job.traceId,
+        },
+        body: JSON.stringify(job.payload),
+        signal: controller.signal,
+      });
+    } catch (err) {
+      this.logger.warn(
+        {
+          traceId: job.traceId,
+          tenantId: job.tenantId,
+          channelId: job.channelId,
+          forwardUrl: url,
+          error: err instanceof Error ? err.message : 'Forward failed',
+        },
+        'Webhook forward failed (non-blocking)',
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.worker) {
+      await this.worker.close();
+    }
+  }
+}

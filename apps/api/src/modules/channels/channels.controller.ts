@@ -1,0 +1,69 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
+import type { RequestWithTenant } from '../../common/tenant-context.middleware';
+import { CreateChannelDto, UpdateChannelDto, UpdateWebhookBulkDto } from './dto/channel.dto';
+import { ChannelsService } from './channels.service';
+
+@Controller('channels')
+export class ChannelsController {
+  constructor(private readonly channelsService: ChannelsService) {}
+
+  private requireTenantId(req: RequestWithTenant): string {
+    if (!req.tenantId) {
+      throw new UnauthorizedException('Header x-tenant-id wajib disertakan.');
+    }
+    return req.tenantId;
+  }
+
+  @Get()
+  list(@Req() req: RequestWithTenant) {
+    return this.channelsService.list(this.requireTenantId(req));
+  }
+
+  @Post()
+  @UseGuards(QuotaGuard)
+  @RequireQuota('maxChannels')
+  create(@Req() req: RequestWithTenant, @Body() dto: CreateChannelDto) {
+    return this.channelsService.create(this.requireTenantId(req), dto);
+  }
+
+  @Patch(':id')
+  update(
+    @Req() req: RequestWithTenant,
+    @Param('id') id: string,
+    @Body() dto: UpdateChannelDto,
+  ) {
+    return this.channelsService.update(this.requireTenantId(req), id, dto);
+  }
+
+  @Delete(':id')
+  remove(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.remove(this.requireTenantId(req), id);
+  }
+
+  @Get(':id/qr')
+  getQr(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.getQrCode(this.requireTenantId(req), id);
+  }
+
+  @Post('sync-status')
+  syncStatus(@Req() req: RequestWithTenant) {
+    return this.channelsService.syncStatus(this.requireTenantId(req));
+  }
+
+  @Post('update-webhook')
+  updateWebhook(@Req() req: RequestWithTenant, @Body() dto: UpdateWebhookBulkDto) {
+    return this.channelsService.updateWebhookBulk(this.requireTenantId(req), dto.webhookUrl);
+  }
+}

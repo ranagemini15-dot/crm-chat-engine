@@ -1,0 +1,60 @@
+import {
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
+import type { RequestWithTenant } from '../../common/tenant-context.middleware';
+import { BroadcastsService } from './broadcasts.service';
+import { CreateCampaignDto, UpdateCampaignDto } from './dto/broadcast.dto';
+
+@Controller('broadcasts')
+export class BroadcastsController {
+  constructor(private readonly broadcastsService: BroadcastsService) {}
+
+  private requireTenantId(req: RequestWithTenant): string {
+    if (!req.tenantId) {
+      throw new UnauthorizedException('Header x-tenant-id wajib disertakan.');
+    }
+    return req.tenantId;
+  }
+
+  @Get()
+  list(@Req() req: RequestWithTenant) {
+    return this.broadcastsService.list(this.requireTenantId(req));
+  }
+
+  @Post()
+  @UseGuards(QuotaGuard)
+  @RequireQuota('dailyBroadcastLimit')
+  create(@Req() req: RequestWithTenant, @Body() dto: CreateCampaignDto) {
+    return this.broadcastsService.create(this.requireTenantId(req), dto);
+  }
+
+  @Patch(':id')
+  update(
+    @Req() req: RequestWithTenant,
+    @Param('id') id: string,
+    @Body() dto: UpdateCampaignDto,
+  ) {
+    return this.broadcastsService.update(this.requireTenantId(req), id, dto);
+  }
+
+  @Post(':id/launch')
+  @UseGuards(QuotaGuard)
+  @RequireQuota('dailyBroadcastLimit')
+  launch(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.launch(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/retry-failed')
+  retryFailed(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.retryFailed(this.requireTenantId(req), id);
+  }
+}
