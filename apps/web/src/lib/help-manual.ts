@@ -257,6 +257,19 @@ export const HELP_TOPICS: HelpTopic[] = [
       'Atur peran (Admin atau Agen) dan status aktif akun.',
     ],
   },
+  {
+    id: 'super-admin',
+    route: '/super-admin',
+    title: 'Super Admin Platform (Kelola Tenant)',
+    category: 'CRM & Integrasi',
+    summary:
+      'Konsol khusus Super Admin untuk memantau semua perusahaan yang terdaftar, mengecek status koneksi global, kesehatan PostgreSQL/Redis/Evolution API, dan mengatur kuota tenant.',
+    steps: [
+      'Lihat ringkasan Total Perusahaan Terdaftar, Total Koneksi, dan status UP/DOWN infrastruktur inti.',
+      'Pada tab Daftar Perusahaan, klik Kuota untuk mengubah batas nomor WA/broadcast/token AI tiap tenant, atau Suspend/Aktifkan workspace.',
+      'Buka tab Monitor Semua Koneksi untuk mengecek seluruh perangkat WhatsApp & Omnichannel lintas tenant.',
+    ],
+  },
 ];
 
 export function findHelpTopicByRoute(pathname: string): HelpTopic {

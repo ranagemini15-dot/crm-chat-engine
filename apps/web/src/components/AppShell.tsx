@@ -27,6 +27,7 @@ import {
   MousePointerClick,
   Plug,
   Search,
+  Server,
   Settings,
   ShieldCheck,
   ShoppingBag,
@@ -82,6 +83,7 @@ const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
     items: [
       { href: '/help', label: 'Buku Panduan', icon: BookOpen },
       { href: '/users', label: 'Manajemen User', icon: ShieldCheck, allowedRoles: ['owner', 'admin'] },
+      { href: '/super-admin', label: 'Super Admin Platform', icon: Server, allowedRoles: ['super_admin'] },
     ],
   },
 ];

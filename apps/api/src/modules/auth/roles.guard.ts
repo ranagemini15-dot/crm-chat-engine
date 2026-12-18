@@ -8,7 +8,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import type { AuthenticatedRequest } from './jwt-auth.guard';
 
-export type UserRole = 'owner' | 'admin' | 'supervisor' | 'agent';
+export type UserRole = 'super_admin' | 'owner' | 'admin' | 'supervisor' | 'agent';
 
 export const ROLES_KEY = 'roles';
 export const Roles = (...roles: UserRole[]) => SetMetadata(ROLES_KEY, roles);
@@ -30,8 +30,12 @@ export class RolesGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const userRole = (req.user?.role ?? 'agent').toLowerCase() as UserRole;
 
-    // Owner inherits all permissions
-    if (userRole === 'owner' || requiredRoles.includes(userRole)) {
+    // Super Admin inherits all permissions; Owner inherits all tenant-level permissions (except super_admin-only routes)
+    if (
+      userRole === 'super_admin' ||
+      (userRole === 'owner' && !requiredRoles.includes('super_admin')) ||
+      requiredRoles.includes(userRole)
+    ) {
       return true;
     }
 

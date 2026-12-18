@@ -39,4 +39,11 @@ describe('Enterprise RBAC RolesGuard', () => {
     const { guard, ctx } = mockContext('agent', ['owner', 'admin']);
     assert.throws(() => guard.canActivate(ctx), ForbiddenException);
   });
+
+  it('allows super_admin and rejects tenant owner on super_admin-only routes', () => {
+    const ok = mockContext('super_admin', ['super_admin']);
+    assert.equal(ok.guard.canActivate(ok.ctx), true);
+    const denied = mockContext('owner', ['super_admin']);
+    assert.throws(() => denied.guard.canActivate(denied.ctx), ForbiddenException);
+  });
 });

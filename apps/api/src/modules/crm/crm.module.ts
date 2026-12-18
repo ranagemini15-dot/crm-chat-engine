@@ -11,6 +11,7 @@ import { OmnichannelController } from './omnichannel.controller';
 import { ReportsController } from './reports.controller';
 import { SalesDealsController } from './sales-deals.controller';
 import { SettingsController } from './settings.controller';
+import { SuperAdminController } from './super-admin.controller';
 import { UsersController } from './users.controller';
 import { WidgetPublicController } from './widget-public.controller';
 
@@ -29,6 +30,7 @@ import { WidgetPublicController } from './widget-public.controller';
     ReportsController,
     CommerceController,
     LoyaltyController,
+    SuperAdminController,
   ],
   providers: [CryptoService],
 })
