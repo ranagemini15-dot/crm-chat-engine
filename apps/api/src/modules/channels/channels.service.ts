@@ -10,7 +10,7 @@ import { PinoLogger } from 'nestjs-pino';
 import { ChannelStatus, EngineType } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
-import { tenants, waChannels } from '../../database/schema';
+import { tenants, waChannels, contacts } from '../../database/schema';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 import { CreateChannelDto, UpdateChannelDto } from './dto/channel.dto';
 
@@ -181,6 +181,78 @@ export class ChannelsService {
 
       return { synced: results.length, channels: results };
     });
+  }
+
+  async disconnect(tenantId: string, channelId: string) {
+    const channel = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(waChannels)
+        .where(eq(waChannels.id, channelId))
+        .limit(1);
+      return row;
+    });
+
+    if (!channel) {
+      throw new NotFoundException('Nomor WhatsApp tidak ditemukan.');
+    }
+
+    if (channel.engineType === EngineType.WHATSAPP_BAILEYS) {
+      await this.evolutionClient.logoutInstance(channel.instanceName);
+    }
+
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      await tx
+        .update(waChannels)
+        .set({ status: ChannelStatus.DISCONNECTED, updatedAt: new Date() })
+        .where(eq(waChannels.id, channelId));
+    });
+
+    return { ok: true, status: ChannelStatus.DISCONNECTED };
+  }
+
+  async syncContacts(tenantId: string, channelId: string) {
+    const channel = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(waChannels)
+        .where(eq(waChannels.id, channelId))
+        .limit(1);
+      return row;
+    });
+
+    if (!channel) {
+      throw new NotFoundException('Nomor WhatsApp tidak ditemukan.');
+    }
+
+    const remoteContacts = await this.evolutionClient.fetchContacts(channel.instanceName);
+    let syncedCount = 0;
+
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      for (const rc of remoteContacts) {
+        const jid = rc.remoteJid ?? rc.id ?? '';
+        if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+        const phone = jid.split('@')[0].replace(/[^0-9]/g, '');
+        if (!phone || phone.length < 7) continue;
+
+        const [existing] = await tx
+          .select({ id: contacts.id })
+          .from(contacts)
+          .where(eq(contacts.phone, phone))
+          .limit(1);
+
+        if (!existing) {
+          await tx.insert(contacts).values({
+            tenantId,
+            phone,
+            name: rc.pushName?.trim() || null,
+          });
+          syncedCount += 1;
+        }
+      }
+    });
+
+    return { ok: true, synced: syncedCount, totalFetched: remoteContacts.length };
   }
 
   async updateWebhookBulk(tenantId: string, webhookUrl: string) {

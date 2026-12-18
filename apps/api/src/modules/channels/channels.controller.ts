@@ -61,6 +61,16 @@ export class ChannelsController {
     return this.channelsService.getQrCode(this.requireTenantId(req), id);
   }
 
+  @Post(':id/disconnect')
+  disconnect(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.disconnect(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/sync-contacts')
+  syncContacts(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.syncContacts(this.requireTenantId(req), id);
+  }
+
   @Post('sync-status')
   syncStatus(@Req() req: RequestWithTenant) {
     return this.channelsService.syncStatus(this.requireTenantId(req));

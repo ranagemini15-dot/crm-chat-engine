@@ -7,12 +7,14 @@ import {
   Copy,
   Phone,
   Plus,
+  Power,
   QrCode,
   RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
   User,
+  Users,
   Webhook,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
@@ -178,6 +180,33 @@ export default function ChannelsPage() {
     await loadChannels();
     toast(`Nomor "${ch.name}" berhasil dihapus.`, 'success');
     setNotice(`Nomor "${ch.name}" berhasil dihapus.`);
+  };
+
+  const handleDisconnectChannel = async (ch: ChannelItem) => {
+    const ok = await confirmDialog({
+      title: 'Putuskan Koneksi Nomor',
+      message: `Putuskan koneksi WhatsApp "${ch.name}"? Anda dapat menyambungkan ulang kapan saja lewat Scan QR.`,
+      confirmLabel: 'Disconnect',
+    });
+    if (!ok) return;
+    await apiFetch(`/channels/${ch.id}/disconnect`, { method: 'POST' });
+    await loadChannels();
+    toast(`Koneksi "${ch.name}" diputuskan.`, 'success');
+    setNotice(`Koneksi "${ch.name}" diputuskan.`);
+  };
+
+  const handleSyncContactsChannel = async (ch: ChannelItem) => {
+    const res = await apiFetch<{ synced: number; totalFetched: number }>(
+      `/channels/${ch.id}/sync-contacts`,
+      { method: 'POST' },
+    );
+    toast(
+      `Sinkronisasi selesai: ${res.synced} kontak baru disimpan (dari ${res.totalFetched} kontak WA).`,
+      'success',
+    );
+    setNotice(
+      `Sinkronisasi selesai untuk "${ch.name}": ${res.synced} kontak baru ditambahkan ke Buku Kontak.`,
+    );
   };
 
   return (
@@ -347,9 +376,28 @@ export default function ChannelsPage() {
                 </div>
               </div>
 
-              {/* Footer CTA: Full-width Scan QR / Cloud + Delete */}
+              {/* Footer CTA: Online -> Sync Kontak + Disconnect | Offline -> Scan QR / Cloud */}
               <div className="mt-4 flex items-center gap-2 pt-1">
-                {ch.engineType === 'WHATSAPP_BAILEYS' ? (
+                {ch.status === 'open' || ch.status === 'connected' ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncContactsChannel(ch)}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100"
+                    >
+                      <Users className="h-4 w-4" />
+                      Sync Kontak
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDisconnectChannel(ch)}
+                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                    >
+                      <Power className="h-4 w-4 text-rose-500" />
+                      Disconnect
+                    </button>
+                  </>
+                ) : ch.engineType === 'WHATSAPP_BAILEYS' ? (
                   <button
                     type="button"
                     onClick={() => handleOpenQr(ch)}

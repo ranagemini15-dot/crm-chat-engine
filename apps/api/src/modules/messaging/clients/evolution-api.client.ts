@@ -253,7 +253,22 @@ export class EvolutionApiClient {
     }
   }
 
-  private async request<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {
+  async logoutInstance(instanceName: string): Promise<void> {
+    try {
+      await this.request<Record<string, unknown>>(
+        `/instance/logout/${encodeURIComponent(instanceName)}`,
+        'DELETE',
+      );
+    } catch {
+      // Non-fatal if already disconnected
+    }
+  }
+
+  private async request<T>(
+    path: string,
+    method: 'GET' | 'POST' | 'DELETE',
+    body?: unknown,
+  ): Promise<T> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10000);
 
