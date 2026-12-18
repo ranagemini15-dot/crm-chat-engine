@@ -49,7 +49,7 @@ BEGIN
   VALUES (v_tenant_id, p_full_name, lower(p_email), p_password_hash, 'owner', TRUE)
   RETURNING id INTO v_user_id;
 
-  INSERT INTO bot_configs (tenant_id, bot_role, display_name, system_prompt, llm_model, is_active)
+  INSERT INTO bot_configs (tenant_id, bot_role, display_name, system_prompt, model_name, is_active)
   VALUES
     (v_tenant_id, 'sales', 'Asisten Sales', 'Anda adalah asisten sales yang ramah, sopan, dan membantu pelanggan memahami produk serta mengarahkan ke transaksi.', 'gemini-2.5-flash', TRUE),
     (v_tenant_id, 'cs', 'Asisten Customer Service', 'Anda adalah Customer Service yang empatik, sabar, dan siap membantu kendala pelanggan dengan solusi jelas.', 'gemini-2.5-flash', TRUE),
