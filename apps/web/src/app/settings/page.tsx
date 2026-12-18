@@ -116,15 +116,37 @@ export default function SettingsPage() {
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 400 * 1024) {
-      setNotice('Ukuran file logo maksimal 400KB agar tampilan tetap cepat.');
+    if (file.size > 2 * 1024 * 1024) {
+      setNotice('Ukuran file logo maksimal 2MB.');
       return;
     }
+
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setLogoUrl(reader.result);
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      if (file.type === 'image/svg+xml') {
+        setLogoUrl(dataUrl);
+        return;
       }
+
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 256;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setLogoUrl(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        setLogoUrl(canvas.toDataURL('image/webp', 0.88));
+      };
+      img.onerror = () => setLogoUrl(dataUrl);
+      img.src = dataUrl;
     };
     reader.readAsDataURL(file);
   };
@@ -157,6 +179,10 @@ export default function SettingsPage() {
         window.dispatchEvent(new Event('crm-tenant-updated'));
       }
       setNotice('Master Profil & Logo Perusahaan berhasil disimpan!');
+    } catch (err) {
+      setNotice(
+        err instanceof Error ? err.message : 'Gagal menyimpan profil perusahaan.',
+      );
     } finally {
       setProfileSaving(false);
     }
