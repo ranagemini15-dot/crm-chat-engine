@@ -565,7 +565,12 @@ export class BotOrchestratorService {
     }
     if (hasOngoingHistory) {
       parts.push(
-        'ATURAN PERCAKAPAN BERJALAN (WAJIB): Percakapan ini sudah berlangsung sebelumnya (lihat riwayat chat). DILARANG mengulang ucapan salam pembuka ("Assalamualaikum", "Halo", "Selamat pagi/siang/sore") atau memperkenalkan diri lagi kecuali pelanggan baru saja mengucapkan salam. Langsung lanjutkan dan jawab inti pertanyaan secara natural.',
+        [
+          'ATURAN PERCAKAPAN BERJALAN & KONSISTENSI JAWABAN (WAJIB):',
+          '1. Percakapan ini sudah berlangsung sebelumnya (lihat riwayat chat). DILARANG mengulang ucapan salam pembuka ("Assalamualaikum", "Halo", "Selamat pagi/siang/sore") atau memperkenalkan diri lagi kecuali pelanggan baru saja mengucapkan salam.',
+          '2. Tinjau jawaban Anda sebelumnya terlebih dahulu: pastikan nama panggilan, persona, harga, stok, promo, dan janji tindak lanjut tetap KONSISTEN dan tidak bertentangan.',
+          '3. Jangan mengulang penawaran produk atau file yang baru saja ditawarkan/ditolak; langsung lanjutkan dan jawab inti pertanyaan secara natural.',
+        ].join('\n'),
       );
     }
     return parts.join('\n\n');
@@ -800,19 +805,31 @@ export class BotOrchestratorService {
       ? this.cryptoService.decrypt(config.encryptedApiKeys)
       : undefined;
 
-    // Load recent 10 messages from DB for human-like multi-turn memory
-    const recentRows = await this.databaseService.runInTenantTransaction(
+    // Load recent 10 messages & persisted conversation memory for consistency
+    const { recentRows, savedMemory } = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
-        return tx
-          .select({
-            direction: messages.direction,
-            content: messages.content,
-          })
-          .from(messages)
-          .where(eq(messages.conversationId, params.conversationId))
-          .orderBy(desc(messages.createdAt))
-          .limit(10);
+        const [rows, [contactRow]] = await Promise.all([
+          tx
+            .select({
+              direction: messages.direction,
+              content: messages.content,
+            })
+            .from(messages)
+            .where(eq(messages.conversationId, params.conversationId))
+            .orderBy(desc(messages.createdAt))
+            .limit(10),
+          tx
+            .select({ metadata: contacts.metadata })
+            .from(contacts)
+            .where(eq(contacts.id, params.contactId))
+            .limit(1),
+        ]);
+        const meta = (contactRow?.metadata ?? {}) as Record<string, unknown>;
+        return {
+          recentRows: rows,
+          savedMemory: typeof meta.conversationMemory === 'string' ? meta.conversationMemory : '',
+        };
       },
     );
 
@@ -851,6 +868,11 @@ export class BotOrchestratorService {
       systemPrompt: combinedPrompt,
       userMessage: params.userText,
       contextChunks: [
+        ...(savedMemory
+          ? [
+              `Memori Konsistensi Percakapan Sebelumnya (WAJIB konsisten dengan fakta/kesepakatan ini):\n${savedMemory}`,
+            ]
+          : []),
         ...ragChunks.map((c) => c.content),
         ...dbCatalogChunks,
         ...(mediaCtx.chunk ? [mediaCtx.chunk] : []),
@@ -1014,7 +1036,77 @@ export class BotOrchestratorService {
       );
     }
 
+    if (llmRes.text && chatHistory.length >= 2) {
+      void this.updateConversationMemoryAsync({
+        tenantId: params.tenantId,
+        contactId: params.contactId,
+        modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
+        apiKeyOverride,
+        previousMemory: savedMemory,
+        chatHistory,
+        latestUserText: params.userText,
+        latestBotReply: llmRes.text,
+      });
+    }
+
     return { handledBy: params.botRole, skippedLlm: false, replyText: llmRes.text };
+  }
+
+  private async updateConversationMemoryAsync(params: {
+    tenantId: string;
+    contactId: string;
+    modelName: string;
+    apiKeyOverride?: string;
+    previousMemory: string;
+    chatHistory: Array<{ role: 'user' | 'model'; text: string }>;
+    latestUserText: string;
+    latestBotReply: string;
+  }): Promise<void> {
+    try {
+      const cdKey = `conv_mem_cd:${params.tenantId}:${params.contactId}`;
+      const acquired = await this.redisService.client.set(cdKey, '1', 'EX', 60, 'NX');
+      if (!acquired) return;
+
+      const transcript = [
+        ...params.chatHistory.slice(-6).map((m) => `${m.role === 'user' ? 'Customer' : 'Bot'}: ${m.text}`),
+        `Customer: ${params.latestUserText}`,
+        `Bot: ${params.latestBotReply}`,
+      ].join('\n');
+
+      const summaryRes = await this.llmAdapter.generate({
+        tenantId: params.tenantId,
+        modelName: params.modelName,
+        systemPrompt:
+          'Anda adalah pencatat memori konsistensi CRM. Rangkum maksimal 4 poin singkat (Bahasa Indonesia): (1) produk/topik yang diminati, (2) harga/promo/ongkir yang SUDAH diinfokan bot, (3) kesepakatan/janji terakhir, (4) catatan preferensi customer. Hanya tulis fakta yang benar-benar ada di chat.',
+        userMessage: `${params.previousMemory ? `Memori Lama:\n${params.previousMemory}\n\n` : ''}Percakapan Terbaru:\n${transcript}`,
+        apiKeyOverride: params.apiKeyOverride,
+      });
+
+      const memoryText = summaryRes.text.trim().slice(0, 1200);
+      if (!memoryText) return;
+
+      await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const [row] = await tx
+          .select({ metadata: contacts.metadata })
+          .from(contacts)
+          .where(eq(contacts.id, params.contactId))
+          .limit(1);
+        const existingMeta = (row?.metadata ?? {}) as Record<string, unknown>;
+        await tx
+          .update(contacts)
+          .set({
+            metadata: {
+              ...existingMeta,
+              conversationMemory: memoryText,
+              conversationMemoryUpdatedAt: new Date().toISOString(),
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(contacts.id, params.contactId));
+      });
+    } catch {
+      // Non-fatal background memory update
+    }
   }
 
   private async matchIntentRule(tenantId: string, text: string) {
