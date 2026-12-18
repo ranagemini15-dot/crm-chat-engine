@@ -18,6 +18,9 @@ Dokumen ini adalah panduan resmi penggunaan aplikasi **CRMChatEngineBroadcast** 
 9. [Otak AI (Bot Studio, RAG PDF, DB/API Live & Galeri)](#9-otak-ai-bot-studio-rag-pdf-dbapi-live--galeri)
 10. [Integrasi ERP / POS (Nota & Invoice Otomatis)](#10-integrasi-erp--pos-nota--invoice-otomatis)
 11. [Pengaturan & Manajemen User](#11-pengaturan--manajemen-user)
+12. [Saluran & Integrasi Omnichannel](#12-saluran--integrasi-omnichannel-omnichannel)
+13. [Laporan, SLA, Agent Scorecard & Automasi Workflow](#13-laporan-sla-agent-scorecard--automasi-workflow)
+14. [Commerce & Loyalty](#14-commerce--loyalty-commerce--loyalty)
 
 ---
 

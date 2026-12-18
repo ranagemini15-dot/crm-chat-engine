@@ -28,6 +28,19 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
+    id: 'help',
+    route: '/help',
+    title: 'Buku Panduan & Pintasan Keyboard (F1)',
+    category: 'Memulai',
+    summary:
+      'Pusat dokumentasi pengguna di dalam aplikasi beserta pintasan keyboard untuk navigasi cepat.',
+    steps: [
+      'Tekan tombol F1 di halaman mana saja untuk membuka panduan kontekstual halaman yang sedang dibuka.',
+      'Tekan Ctrl+K (Windows) atau Cmd+K (Mac) untuk mencari menu atau langsung mencari kontak.',
+      'Gunakan kotak pencarian dan filter kategori di halaman /help untuk menemukan panduan fitur tertentu.',
+    ],
+  },
+  {
     id: 'channels',
     route: '/channels',
     title: 'Nomor WhatsApp (Perangkat)',

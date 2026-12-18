@@ -73,5 +73,5 @@ crm-chat-engine-broadcast/
 
 ## 5. Dokumentasi & Buku Panduan Pengguna (Manual Book)
 
-* **Buku Panduan Lengkap:** Lihat [docs/USER_MANUAL.md](docs/USER_MANUAL.md) untuk panduan operasional lengkap (Dashboard, Hybrid WA, Live Chat, Broadcast, Click-to-WhatsApp Ads, WhatsApp Flows, Bot Studio, Integrasi ERP/POS, dan Pengaturan).
+* **Buku Panduan Lengkap:** Lihat [docs/USER_MANUAL.md](docs/USER_MANUAL.md) untuk panduan operasional lengkap (Dashboard, Hybrid WA, Omnichannel Web Chat & Telegram, Live Chat & Ticketing, Broadcast, Click-to-WhatsApp Ads, WhatsApp Flows, Automasi Workflow, Laporan SLA & Agent Scorecard, Commerce & Loyalty, Bot Studio, Integrasi ERP/POS, dan Pengaturan).
 * **Bantuan Dalam Aplikasi (`F1`):** Di dashboard web, tekan tombol **`F1`** kapan saja (atau klik **Bantuan F1** di topbar / menu **Buku Panduan** `/help`) untuk membuka panduan kontekstual sesuai halaman aktif.
