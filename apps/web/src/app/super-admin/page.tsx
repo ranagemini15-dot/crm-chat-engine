@@ -488,9 +488,29 @@ export default function SuperAdminPage() {
                   {data.tenants.map((t) => (
                     <tr key={t.id} className="hover:bg-slate-50/60">
                       <td className="px-6 py-4">
-                        <div className="font-bold text-slate-900">{t.name}</div>
-                        <div className="font-mono text-xs text-slate-500">
-                          {t.shortId} • {t.slug}
+                        <div className="flex items-center gap-3">
+                          {t.quotas?.logoUrl ? (
+                            <img
+                              src={t.quotas.logoUrl}
+                              alt={t.name}
+                              className="h-9 w-9 shrink-0 rounded-xl border border-slate-200 bg-white object-contain p-0.5"
+                            />
+                          ) : (
+                            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xs font-bold uppercase text-white">
+                              {t.name
+                                .split(' ')
+                                .filter(Boolean)
+                                .slice(0, 2)
+                                .map((w) => w[0])
+                                .join('') || 'CR'}
+                            </span>
+                          )}
+                          <div>
+                            <div className="font-bold text-slate-900">{t.name}</div>
+                            <div className="font-mono text-xs text-slate-500">
+                              {t.shortId} • {t.slug}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="px-6 py-4 text-center font-semibold">{t.usersCount}</td>

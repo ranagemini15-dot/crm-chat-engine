@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bot, CheckCheck, FileText, Paperclip, Plus, Send, Sparkles, UserCheck, Zap } from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AppShell } from '@/components/AppShell';
@@ -75,6 +75,11 @@ export default function InboxPage() {
   const [qrText, setQrText] = useState('');
   const [mediaSending, setMediaSending] = useState(false);
   const [trainNotice, setTrainNotice] = useState('');
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length, selected?.id]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -260,7 +265,7 @@ export default function InboxPage() {
     <AppShell title="Live Chat & AI">
       <div className="grid h-[calc(100vh-8.5rem)] grid-cols-1 overflow-hidden rounded-2xl border border-slate-200/80 bg-white lg:grid-cols-12">
         {/* Column 1: Conversation List */}
-        <div className="flex flex-col border-r border-slate-200/80 lg:col-span-3">
+        <div className="flex min-h-0 flex-col overflow-hidden border-r border-slate-200/80 lg:col-span-3">
           <div className="flex flex-wrap gap-1 border-b border-slate-100 p-3">
             {[
               { id: 'all', label: 'Semua' },
@@ -345,7 +350,7 @@ export default function InboxPage() {
         </div>
 
         {/* Column 2: Chat Room */}
-        <div className="flex flex-col border-r border-slate-200/80 lg:col-span-6">
+        <div className="flex min-h-0 flex-col overflow-hidden border-r border-slate-200/80 lg:col-span-6">
           {selected ? (
             <>
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
@@ -468,6 +473,7 @@ export default function InboxPage() {
                     </div>
                   );
                 })}
+                <div ref={messagesEndRef} />
               </div>
 
               {/* Quick Replies Bar */}
@@ -698,7 +704,7 @@ export default function InboxPage() {
         </div>
 
         {/* Column 3: Contact Summary */}
-        <div className="hidden flex-col p-5 lg:col-span-3 lg:flex">
+        <div className="hidden min-h-0 flex-col overflow-y-auto p-5 lg:col-span-3 lg:flex">
           <h3 className="text-sm font-semibold text-slate-900">Info Pelanggan</h3>
           {selected ? (
             <div className="mt-4 space-y-4 text-sm">
