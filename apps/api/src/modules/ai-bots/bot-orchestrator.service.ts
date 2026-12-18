@@ -521,6 +521,7 @@ export class BotOrchestratorService {
     config: Awaited<ReturnType<BotOrchestratorService['getBotConfig']>> | undefined,
     fallbackPrompt: string,
     attitudeOverride?: string,
+    hasOngoingHistory = false,
   ): string {
     const base = config?.systemPrompt ?? fallbackPrompt;
     const tc = (config?.toolsConfig ?? {}) as {
@@ -561,6 +562,11 @@ export class BotOrchestratorService {
     }
     if (attitudeOverride) {
       parts.push(`Sikap Khusus untuk Intent Ini:\n${attitudeOverride}`);
+    }
+    if (hasOngoingHistory) {
+      parts.push(
+        'ATURAN PERCAKAPAN BERJALAN (WAJIB): Percakapan ini sudah berlangsung sebelumnya (lihat riwayat chat). DILARANG mengulang ucapan salam pembuka ("Assalamualaikum", "Halo", "Selamat pagi/siang/sore") atau memperkenalkan diri lagi kecuali pelanggan baru saja mengucapkan salam. Langsung lanjutkan dan jawab inti pertanyaan secara natural.',
+      );
     }
     return parts.join('\n\n');
   }
@@ -794,7 +800,7 @@ export class BotOrchestratorService {
       ? this.cryptoService.decrypt(config.encryptedApiKeys)
       : undefined;
 
-    // Load recent 6 messages from DB for human-like multi-turn memory
+    // Load recent 10 messages from DB for human-like multi-turn memory
     const recentRows = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
@@ -806,13 +812,21 @@ export class BotOrchestratorService {
           .from(messages)
           .where(eq(messages.conversationId, params.conversationId))
           .orderBy(desc(messages.createdAt))
-          .limit(6);
+          .limit(10);
       },
     );
 
-    const chatHistory = recentRows
-      .reverse()
-      .filter((r) => r.content && r.content !== params.userText)
+    const chronological = recentRows.reverse();
+    // Exclude only the just-saved current inbound message at the tail
+    const priorRows =
+      chronological.length > 0 &&
+      chronological[chronological.length - 1]?.direction === MessageDirection.INBOUND &&
+      chronological[chronological.length - 1]?.content === params.userText
+        ? chronological.slice(0, -1)
+        : chronological;
+
+    const chatHistory = priorRows
+      .filter((r) => Boolean(r.content))
       .map((r) => ({
         role: (r.direction === MessageDirection.INBOUND ? 'user' : 'model') as 'user' | 'model',
         text: r.content!,
@@ -822,6 +836,7 @@ export class BotOrchestratorService {
       config,
       'Anda adalah asisten WhatsApp bisnis yang ramah, singkat, dan menggunakan Bahasa Indonesia.',
       params.attitudeOverride,
+      chatHistory.length > 0,
     );
 
     const mediaItems = await this.getBotMediaItems(params.tenantId, params.botRole);

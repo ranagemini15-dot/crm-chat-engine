@@ -100,14 +100,33 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     // Forward inbound message to AI Bot Orchestrator (support both "messages.upsert" and "MESSAGES_UPSERT")
     const normalizedEvent = job.event.toUpperCase().replace(/\./g, '_');
     const isFromMe = this.isFromMeMessage(job.payload.data);
+    const waMessageId = this.extractMessageId(job.payload.data);
 
     if (normalizedEvent.includes('MESSAGES_UPSERT')) {
+      if (waMessageId) {
+        const acquired = await this.redisService.client.set(
+          `wa_msg_dedup:${job.tenantId}:${waMessageId}`,
+          '1',
+          'EX',
+          300,
+          'NX',
+        );
+        if (!acquired) {
+          this.logger.info(
+            { traceId: job.traceId, tenantId: job.tenantId, waMessageId },
+            'Skipping duplicate Evolution MESSAGES_UPSERT webhook',
+          );
+          return {};
+        }
+      }
+
       this.logger.info(
         {
           traceId: job.traceId,
           tenantId: job.tenantId,
           channelId: job.channelId,
           phone,
+          waMessageId,
           hasText: Boolean(inboundSelection),
           isFromMe,
         },
@@ -291,6 +310,19 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private extractMessageId(data: Record<string, unknown>): string | undefined {
+    const directKey = data.key as Record<string, unknown> | undefined;
+    if (typeof directKey?.id === 'string' && directKey.id.trim()) {
+      return directKey.id.trim();
+    }
+    const messagesArr = data.messages as Array<Record<string, unknown>> | undefined;
+    const firstKey = messagesArr?.[0]?.key as Record<string, unknown> | undefined;
+    if (typeof firstKey?.id === 'string' && firstKey.id.trim()) {
+      return firstKey.id.trim();
+    }
+    return undefined;
   }
 
   private isFromMeMessage(data: Record<string, unknown>): boolean {
