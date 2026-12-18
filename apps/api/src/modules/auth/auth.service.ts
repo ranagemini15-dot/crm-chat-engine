@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'crypto';
 import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -22,11 +22,17 @@ export class AuthService {
     password: string;
   }) {
     const cleanEmail = params.email.trim().toLowerCase();
-    const shortId = `${params.companyName
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '')
-      .slice(0, 6) || 'org'}_${randomBytes(3).toString('hex')}`;
-    const apiKey = `wb_${randomBytes(16).toString('hex')}`;
+    const shortId = `t_${randomBytes(4).toString('hex')}`;
+    const baseSlug =
+      params.companyName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'workspace';
+    const slug = `${baseSlug}-${randomBytes(3).toString('hex')}`;
+    const rawApiKey = `wb_${randomBytes(24).toString('hex')}`;
+    const apiKeyPrefix = rawApiKey.slice(0, 16);
+    const apiKeyHash = createHash('sha256').update(rawApiKey).digest('hex');
     const salt = randomBytes(16).toString('hex');
     const passwordHash = `${salt}:${scryptSync(params.password, salt, 64).toString('hex')}`;
 
@@ -46,7 +52,7 @@ export class AuthService {
         full_name: string;
         role: string;
       }>(
-        sql`SELECT * FROM register_tenant_workspace(${params.companyName.trim()}, ${shortId}, ${apiKey}, ${params.fullName.trim()}, ${cleanEmail}, ${passwordHash})`,
+        sql`SELECT * FROM register_tenant_workspace(${params.companyName.trim()}, ${shortId}, ${slug}, ${apiKeyPrefix}, ${apiKeyHash}, ${params.fullName.trim()}, ${cleanEmail}, ${passwordHash})`,
       );
       row = res.rows[0];
     } catch (err) {
