@@ -35,6 +35,7 @@ import { FlowRunnerService } from './flow-runner.service';
 import { HandoverService } from './handover.service';
 import { LlmProviderAdapter, type LlmToolDefinition } from './llm-provider.adapter';
 import { ProductDbConnectorService } from './product-db-connector.service';
+import { WorkflowEngineService } from './workflow-engine.service';
 
 const OPT_OUT_KEYWORDS = ['STOP', 'UNSUB', 'UNSUBSCRIBE', 'BERHENTI'];
 const HUMAN_HANDOVER_KEYWORDS = ['admin', 'cs', 'manusia', 'operator', 'customer service'];
@@ -67,6 +68,7 @@ export class BotOrchestratorService {
     private readonly handoverService: HandoverService,
     private readonly productDbConnector: ProductDbConnectorService,
     private readonly flowRunner: FlowRunnerService,
+    private readonly workflowEngine: WorkflowEngineService,
     private readonly evolutionApiClient: EvolutionApiClient,
     private readonly channelRouter: ChannelRouterService,
     private readonly inboxGateway: InboxGateway,
@@ -284,6 +286,28 @@ export class BotOrchestratorService {
       referral: params.referral,
     });
 
+    // Evaluate Operational Automation Workflows (non-blocking for standard triggers)
+    void this.workflowEngine.evaluateAndRun({
+      tenantId: params.tenantId,
+      triggerType: ctwaResult ? 'ctwa_lead' : 'keyword_match',
+      contactId: contact.id,
+      conversationId: conversation.id,
+      channelId: params.channelId,
+      phone: cleanPhone,
+      text: params.text,
+      contactName: contact.name,
+    });
+    void this.workflowEngine.evaluateAndRun({
+      tenantId: params.tenantId,
+      triggerType: 'message_received',
+      contactId: contact.id,
+      conversationId: conversation.id,
+      channelId: params.channelId,
+      phone: cleanPhone,
+      text: params.text,
+      contactName: contact.name,
+    });
+
     const channelRow = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
@@ -340,6 +364,18 @@ export class BotOrchestratorService {
       }
 
       if (flowResult.replyText) {
+        if (flowResult.completed) {
+          void this.workflowEngine.evaluateAndRun({
+            tenantId: params.tenantId,
+            triggerType: 'flow_completed',
+            contactId: contact.id,
+            conversationId: conversation.id,
+            channelId: params.channelId,
+            phone: cleanPhone,
+            text: params.text,
+            contactName: contact.name,
+          });
+        }
         await this.sendAndSaveBotReply(
           params.tenantId,
           conversation.id,

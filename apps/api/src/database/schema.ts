@@ -453,3 +453,46 @@ export const omnichannelConnectors = pgTable('omnichannel_connectors', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
+export interface WorkflowActionStep {
+  type:
+    | 'add_tag'
+    | 'set_ticket_priority'
+    | 'assign_agent'
+    | 'create_deal'
+    | 'send_whatsapp'
+    | 'call_webhook';
+  config: Record<string, unknown>;
+}
+
+export const automationWorkflows = pgTable('automation_workflows', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 150 }).notNull(),
+  description: text('description'),
+  triggerType: varchar('trigger_type', { length: 50 }).notNull(),
+  triggerConfig: jsonb('trigger_config').$type<Record<string, unknown>>().notNull().default({}),
+  actions: jsonb('actions').$type<WorkflowActionStep[]>().notNull().default([]),
+  runsCount: integer('runs_count').notNull().default(0),
+  lastRunAt: timestamp('last_run_at', { withTimezone: true }),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const automationWorkflowLogs = pgTable('automation_workflow_logs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => automationWorkflows.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  status: varchar('status', { length: 24 }).notNull().default('success'),
+  summary: text('summary'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});

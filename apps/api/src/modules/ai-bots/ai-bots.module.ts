@@ -11,6 +11,8 @@ import { IntentRulesController } from './intent-rules.controller';
 import { LlmProviderAdapter } from './llm-provider.adapter';
 import { ProductDbConnectorService } from './product-db-connector.service';
 import { ProductDbController } from './product-db.controller';
+import { WorkflowEngineService } from './workflow-engine.service';
+import { WorkflowsController } from './workflows.controller';
 
 @Global()
 @Module({
@@ -20,12 +22,14 @@ import { ProductDbController } from './product-db.controller';
     BotMediaController,
     BotsController,
     FlowsController,
+    WorkflowsController,
   ],
   providers: [
     LlmProviderAdapter,
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
+    WorkflowEngineService,
     BotOrchestratorService,
     FollowUpSchedulerService,
     CryptoService,
@@ -35,6 +39,7 @@ import { ProductDbController } from './product-db.controller';
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
+    WorkflowEngineService,
     BotOrchestratorService,
   ],
 })

@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
+  BarChart3,
   Bell,
   BookOpen,
   Bot,
@@ -12,6 +13,7 @@ import {
   ChevronRight,
   Clock,
   Command,
+  GitBranch,
   Globe,
   HelpCircle,
   LayoutDashboard,
@@ -58,6 +60,8 @@ const NAV_GROUPS = [
     items: [
       { href: '/bots', label: 'Otak AI (Bot Studio)', icon: Bot },
       { href: '/flows', label: 'WhatsApp Flows', icon: Workflow },
+      { href: '/workflows', label: 'Automasi Workflow', icon: GitBranch },
+      { href: '/reports', label: 'Laporan & SLA', icon: BarChart3 },
       { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug },
       { href: '/settings', label: 'Pengaturan', icon: Settings },
     ],

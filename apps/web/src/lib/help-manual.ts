@@ -125,6 +125,34 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
+    id: 'workflows',
+    route: '/workflows',
+    title: 'Automasi Workflow (Trigger → Action)',
+    category: 'AI & Otomatisasi',
+    summary:
+      'Buat aturan otomatisasi lintas tim & sistem berdasarkan pemicu pesan masuk, kata kunci, lead CTWA, atau pengisian Flow.',
+    steps: [
+      'Klik + Buat Workflow Baru.',
+      'Pilih Pemicu (Trigger): Pesan Masuk, Kata Kunci Tertentu, Lead CTWA, atau Selesai Mengisi Flow.',
+      'Tambahkan Aksi Otomatis: Tambah Tag Kontak, Ubah Prioritas Tiket, Buat Deal Pipeline, Kirim Pesan WA, atau Panggil Webhook Eksternal.',
+      'Aktifkan sakelar workflow dan pantau riwayatnya di tombol Lihat Log Eksekusi.',
+    ],
+  },
+  {
+    id: 'reports',
+    route: '/reports',
+    title: 'Laporan, SLA & Agent Scorecard',
+    category: 'CRM & Integrasi',
+    summary:
+      'Pantau kecepatan respon pertama (SLA), grafik volume pesan harian, Agent Scorecard, serta corong penjualan & marketing.',
+    steps: [
+      'Pilih rentang waktu laporan (7, 30, atau 90 hari terakhir) di kanan atas.',
+      'Periksa Rata-rata Respon Pertama dan persentase Kepatuhan SLA (target <= 15 menit).',
+      'Evaluasi kinerja masing-masing Admin/Agen pada tabel Agent Scorecard.',
+      'Klik Export CSV untuk mengunduh ringkasan laporan ke Excel.',
+    ],
+  },
+  {
     id: 'contacts',
     route: '/contacts',
     title: 'Buku Kontak & Sales Pipeline',

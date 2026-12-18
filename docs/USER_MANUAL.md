@@ -152,3 +152,19 @@ Buka menu **Integrasi ERP / POS** (`/integrations`):
 
 * **Pengaturan (`/settings`):** Atur Zona Waktu, Jam Kerja & Jam Istirahat follow-up otomatis bot, serta kelola **Gemini API Key** secara dinamis.
 * **Manajemen User (`/users`):** Tambah akun Admin/Agen baru, atur peran, dan aktif/nonaktifkan akses tim.
+
+
+---
+
+## 12. Saluran & Integrasi Omnichannel (`/omnichannel`)
+
+* **Embedded Live Chat (Web Chat):** Salin 1 baris `<script>` dari kartu *Web Chat* untuk memasang live chat 24/7 di website Anda.
+* **Telegram Bot:** Masukkan Bot Token dari `@BotFather` lalu klik **Tes Koneksi & Set Webhook**.
+* **Ticket Creation API:** Endpoint `POST /api/v1/external/tickets` untuk membuat tiket layanan pelanggan otomatis dari sistem eksternal.
+
+---
+
+## 13. Laporan, SLA, Agent Scorecard & Automasi Workflow
+
+* **Laporan & SLA (`/reports`):** Memantau rata-rata waktu respon pertama, kepatuhan SLA ($\le 15$ menit), grafik pesan harian, performa Sales/Marketing, **Agent Scorecard**, serta **Export CSV**.
+* **Automasi Workflow (`/workflows`):** Membuat alur otomatis **Trigger → Action** (misal: kata kunci komplain otomatis memberi tag, menaikkan prioritas tiket ke `urgent`, membuat deal, mengirim pesan WA, atau memanggil Webhook eksternal).
