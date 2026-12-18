@@ -1,11 +1,14 @@
+import { createHash, randomBytes, scryptSync } from 'crypto';
 import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
   Patch,
+  Post,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -16,16 +19,50 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { RedisService } from '../redis/redis.service';
 
+const quotasSchema = z.object({
+  maxChannels: z.number().int().min(1).default(3),
+  dailyBroadcastLimit: z.number().int().min(0).default(1000),
+  monthlyAiTokens: z.number().int().min(0).default(500000),
+  monthlyExternalApiCalls: z.number().int().min(0).default(5000),
+});
+
 const updateTenantSchema = z.object({
   isActive: z.boolean().optional(),
-  quotas: z
-    .object({
-      maxChannels: z.number().int().min(1).optional(),
-      dailyBroadcastLimit: z.number().int().min(0).optional(),
-      monthlyAiTokens: z.number().int().min(0).optional(),
-      monthlyExternalApiCalls: z.number().int().min(0).optional(),
-    })
-    .optional(),
+  quotas: quotasSchema.partial().optional(),
+});
+
+const createTenantSchema = z.object({
+  companyName: z.string().min(2).max(150),
+  fullName: z.string().min(2).max(150),
+  email: z.string().email(),
+  password: z.string().min(8),
+  planCode: z.string().optional(),
+});
+
+const createUserSchema = z.object({
+  tenantId: z.string().uuid(),
+  fullName: z.string().min(2).max(150),
+  email: z.string().email(),
+  password: z.string().min(6),
+  role: z.enum(['super_admin', 'owner', 'admin', 'supervisor', 'agent']).default('admin'),
+});
+
+const updateUserSchema = z.object({
+  role: z.enum(['super_admin', 'owner', 'admin', 'supervisor', 'agent']).optional(),
+  isActive: z.boolean().optional(),
+  password: z.string().min(6).optional(),
+});
+
+const planSchema = z.object({
+  code: z
+    .string()
+    .min(2)
+    .max(40)
+    .regex(/^[a-z0-9_-]+$/),
+  name: z.string().min(2).max(120),
+  description: z.string().max(500).optional(),
+  priceMonthly: z.number().int().min(0).default(0),
+  quotas: quotasSchema,
 });
 
 @Controller('super-admin')
@@ -38,9 +75,14 @@ export class SuperAdminController {
     private readonly configService: ConfigService,
   ) {}
 
+  private hashPassword(password: string): string {
+    const salt = randomBytes(16).toString('hex');
+    return `${salt}:${scryptSync(password, salt, 64).toString('hex')}`;
+  }
+
   @Get('overview')
   async getOverview() {
-    const [tenantsRes, channelsRes, infra] = await Promise.all([
+    const [tenantsRes, channelsRes, usersRes, plansRes, infra] = await Promise.all([
       this.databaseService.db.execute<{
         id: string;
         short_id: string;
@@ -68,11 +110,32 @@ export class SuperAdminController {
         number_key: string;
         created_at: string;
       }>(sql`SELECT * FROM super_admin_list_all_channels()`),
+      this.databaseService.db.execute<{
+        id: string;
+        tenant_id: string;
+        tenant_name: string;
+        tenant_short_id: string;
+        full_name: string;
+        email: string;
+        role: string;
+        is_active: boolean;
+        created_at: string;
+      }>(sql`SELECT * FROM super_admin_list_all_users()`),
+      this.databaseService.db.execute<{
+        id: string;
+        code: string;
+        name: string;
+        description: string | null;
+        price_monthly: number;
+        quotas: Record<string, number>;
+        is_active: boolean;
+      }>(sql`SELECT id, code, name, description, price_monthly, quotas, is_active FROM platform_plans ORDER BY price_monthly ASC`),
       this.checkInfrastructure(),
     ]);
 
     const tenants = tenantsRes.rows;
     const channels = channelsRes.rows;
+    const allUsers = usersRes.rows;
 
     return {
       totals: {
@@ -80,7 +143,7 @@ export class SuperAdminController {
         activeTenants: tenants.filter((t) => t.is_active).length,
         totalChannels: channels.length,
         onlineChannels: channels.filter((c) => c.status === 'open').length,
-        totalUsers: tenants.reduce((acc, t) => acc + (t.users_count ?? 0), 0),
+        totalUsers: allUsers.length,
         totalContacts: tenants.reduce((acc, t) => acc + (t.contacts_count ?? 0), 0),
       },
       infrastructure: infra,
@@ -111,7 +174,75 @@ export class SuperAdminController {
         numberKey: c.number_key,
         createdAt: c.created_at,
       })),
+      users: allUsers.map((u) => ({
+        id: u.id,
+        tenantId: u.tenant_id,
+        tenantName: u.tenant_name,
+        tenantShortId: u.tenant_short_id,
+        fullName: u.full_name,
+        email: u.email,
+        role: u.role,
+        isActive: u.is_active,
+        createdAt: u.created_at,
+      })),
+      plans: plansRes.rows.map((p) => ({
+        id: p.id,
+        code: p.code,
+        name: p.name,
+        description: p.description,
+        priceMonthly: p.price_monthly,
+        quotas: p.quotas,
+        isActive: p.is_active,
+      })),
     };
+  }
+
+  @Post('tenants')
+  async createTenant(@Body() body: unknown) {
+    const parsed = createTenantSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const shortId = `t_${randomBytes(4).toString('hex')}`;
+    const baseSlug =
+      d.companyName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'workspace';
+    const slug = `${baseSlug}-${randomBytes(3).toString('hex')}`;
+    const rawApiKey = `wb_${randomBytes(24).toString('hex')}`;
+    const apiKeyPrefix = rawApiKey.slice(0, 16);
+    const apiKeyHash = createHash('sha256').update(rawApiKey).digest('hex');
+    const passwordHash = this.hashPassword(d.password);
+
+    let tenantId: string;
+    try {
+      const res = await this.databaseService.db.execute<{ tenant_id: string }>(
+        sql`SELECT tenant_id FROM register_tenant_workspace(${d.companyName.trim()}, ${shortId}, ${slug}, ${apiKeyPrefix}, ${apiKeyHash}, ${d.fullName.trim()}, ${d.email.trim().toLowerCase()}, ${passwordHash})`,
+      );
+      tenantId = res.rows[0].tenant_id;
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('EMAIL_EXISTS')) {
+        throw new BadRequestException('Email tersebut sudah terdaftar.');
+      }
+      throw err;
+    }
+
+    if (d.planCode) {
+      const planRes = await this.databaseService.db.execute<{ quotas: Record<string, number> }>(
+        sql`SELECT quotas FROM platform_plans WHERE code = ${d.planCode} LIMIT 1`,
+      );
+      const planQuotas = planRes.rows[0]?.quotas;
+      if (planQuotas) {
+        await this.databaseService.db.execute(
+          sql`SELECT super_admin_update_tenant(${tenantId}::uuid, true, ${JSON.stringify(planQuotas)}::jsonb)`,
+        );
+      }
+    }
+
+    return { ok: true, tenantId };
   }
 
   @Patch('tenants/:id')
@@ -130,6 +261,67 @@ export class SuperAdminController {
     }
 
     return { ok: true };
+  }
+
+  @Post('users')
+  async createUser(@Body() body: unknown) {
+    const parsed = createUserSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const passwordHash = this.hashPassword(d.password);
+    try {
+      const res = await this.databaseService.db.execute<{ super_admin_create_user: string }>(
+        sql`SELECT super_admin_create_user(${d.tenantId}::uuid, ${d.fullName.trim()}, ${d.email.trim().toLowerCase()}, ${passwordHash}, ${d.role})`,
+      );
+      return { ok: true, id: res.rows[0]?.super_admin_create_user };
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('EMAIL_EXISTS')) {
+        throw new BadRequestException('Email tersebut sudah terdaftar.');
+      }
+      throw err;
+    }
+  }
+
+  @Patch('users/:id')
+  async updateUser(@Param('id') id: string, @Body() body: unknown) {
+    const parsed = updateUserSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const passwordHash = d.password ? this.hashPassword(d.password) : null;
+    const res = await this.databaseService.db.execute<{ super_admin_update_user: boolean }>(
+      sql`SELECT super_admin_update_user(${id}::uuid, ${d.role ?? null}, ${d.isActive ?? null}, ${passwordHash})`,
+    );
+    if (!res.rows[0]?.super_admin_update_user) {
+      throw new NotFoundException('User tidak ditemukan.');
+    }
+    return { ok: true };
+  }
+
+  @Post('plans')
+  async createPlan(@Body() body: unknown) {
+    const parsed = planSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const res = await this.databaseService.db.execute<{ id: string }>(
+      sql`INSERT INTO platform_plans (code, name, description, price_monthly, quotas)
+          VALUES (${d.code}, ${d.name.trim()}, ${d.description?.trim() ?? null}, ${d.priceMonthly}, ${JSON.stringify(d.quotas)}::jsonb)
+          RETURNING id`,
+    );
+    return { ok: true, id: res.rows[0]?.id };
+  }
+
+  @Delete('plans/:id')
+  async deletePlan(@Param('id') id: string) {
+    await this.databaseService.db.execute(
+      sql`DELETE FROM platform_plans WHERE id = ${id}::uuid`,
+    );
+    return { deleted: true };
   }
 
   private async checkInfrastructure() {

@@ -255,10 +255,12 @@ export function AppShell({
 
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
           {NAV_GROUPS.map((section) => {
+            const currentRole = (user.role || 'agent').toLowerCase();
             const visibleItems = section.items.filter(
               (item) =>
+                currentRole === 'super_admin' ||
                 !item.allowedRoles ||
-                item.allowedRoles.includes((user.role || 'agent').toLowerCase()),
+                item.allowedRoles.includes(currentRole),
             );
             if (visibleItems.length === 0) return null;
             return (
@@ -440,6 +442,7 @@ export function AppShell({
             );
             const currentRole = (user.role || 'agent').toLowerCase();
             if (
+              currentRole !== 'super_admin' &&
               matchedNav?.allowedRoles &&
               !matchedNav.allowedRoles.includes(currentRole)
             ) {
