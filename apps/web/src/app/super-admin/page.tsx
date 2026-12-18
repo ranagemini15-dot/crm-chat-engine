@@ -19,6 +19,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
@@ -758,8 +759,7 @@ export default function SuperAdminPage() {
                 placeholder="Email Owner"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2"
               />
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={8}
                 value={newOwnerPass}
@@ -837,8 +837,7 @@ export default function SuperAdminPage() {
                 placeholder="Email"
                 className="w-full rounded-xl border border-slate-200 px-3 py-2"
               />
-              <input
-                type="password"
+              <PasswordInput
                 required
                 minLength={6}
                 value={uPass}

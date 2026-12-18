@@ -130,6 +130,7 @@ export class BotsController {
             systemPrompt: botConfigs.systemPrompt,
             modelName: botConfigs.modelName,
             toolsConfig: botConfigs.toolsConfig,
+            encryptedApiKeys: botConfigs.encryptedApiKeys,
             updatedAt: botConfigs.updatedAt,
           })
           .from(botConfigs)
@@ -138,17 +139,27 @@ export class BotsController {
       ]);
 
       const channelMap = new Map(channels.map((c) => [c.id, c.name]));
-      return bots.map((b) => {
+      return bots.map(({ encryptedApiKeys, ...b }) => {
         const ids =
           b.channelIds && b.channelIds.length > 0
             ? b.channelIds
             : b.channelId
               ? [b.channelId]
               : [];
+        let decryptedApiKey = '';
+        if (encryptedApiKeys) {
+          try {
+            decryptedApiKey = this.cryptoService.decrypt(encryptedApiKeys);
+          } catch {
+            decryptedApiKey = '';
+          }
+        }
         return {
           ...b,
           channelIds: ids,
           channelNames: ids.map((id) => channelMap.get(id)).filter((n): n is string => Boolean(n)),
+          apiKey: decryptedApiKey,
+          hasApiKey: Boolean(decryptedApiKey),
         };
       });
     });
@@ -201,7 +212,12 @@ export class BotsController {
     @Body() dto: UpdateBotConfigDto,
   ) {
     const tenantId = req.tenantId!;
-    const encryptedApiKeys = dto.apiKey ? this.cryptoService.encrypt(dto.apiKey) : undefined;
+    const encryptedApiKeys =
+      dto.apiKey !== undefined
+        ? dto.apiKey.trim()
+          ? this.cryptoService.encrypt(dto.apiKey.trim())
+          : null
+        : undefined;
 
     const normalizedChannelIds =
       dto.channelIds !== undefined
@@ -256,7 +272,8 @@ export class BotsController {
           modelName: dto.modelName ?? existing.modelName,
           toolsConfig:
             dto.toolsConfig !== undefined ? dto.toolsConfig : existing.toolsConfig,
-          encryptedApiKeys: encryptedApiKeys ?? existing.encryptedApiKeys,
+          encryptedApiKeys:
+            encryptedApiKeys !== undefined ? encryptedApiKeys : existing.encryptedApiKeys,
           updatedAt: new Date(),
         })
         .where(eq(botConfigs.id, existing.id))

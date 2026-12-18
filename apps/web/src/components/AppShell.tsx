@@ -109,6 +109,11 @@ export function AppShell({
   const [cmdQuery, setCmdQuery] = useState('');
   const [handoverCount, setHandoverCount] = useState(0);
   const [offlineCount, setOfflineCount] = useState(0);
+  const [tenantInfo, setTenantInfo] = useState<{
+    name: string;
+    shortId?: string;
+    logoUrl?: string;
+  } | null>(null);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -119,6 +124,15 @@ export function AppShell({
     }
     setUser(stored);
 
+    const cachedTenant = localStorage.getItem('crm_tenant');
+    if (cachedTenant) {
+      try {
+        setTenantInfo(JSON.parse(cachedTenant) as { name: string; shortId?: string; logoUrl?: string });
+      } catch {
+        // ignore
+      }
+    }
+
     const savedTheme = localStorage.getItem('crm_theme');
     if (savedTheme === 'dark') {
       document.documentElement.classList.add('dark');
@@ -128,15 +142,25 @@ export function AppShell({
       setCollapsed(true);
     }
 
-    // Fetch live alert badges silently
+    // Fetch live alert badges & workspace tenant profile silently
     void Promise.all([
       apiFetch<Array<{ id: string }>>('/inbox/conversations?filter=handover').catch(() => []),
       apiFetch<Array<{ status: string }>>('/channels').catch(() => []),
-    ]).then(([handoverRows, channelRows]) => {
+      apiFetch<{ tenant?: { name: string; shortId?: string; quotas?: { logoUrl?: string } } }>('/auth/me').catch(() => null),
+    ]).then(([handoverRows, channelRows, meRes]) => {
       setHandoverCount(handoverRows.length);
       setOfflineCount(
         channelRows.filter((c) => c.status !== 'open' && c.status !== 'connected').length,
       );
+      if (meRes?.tenant?.name) {
+        const nextTenant = {
+          name: meRes.tenant.name,
+          shortId: meRes.tenant.shortId,
+          logoUrl: meRes.tenant.quotas?.logoUrl,
+        };
+        setTenantInfo(nextTenant);
+        localStorage.setItem('crm_tenant', JSON.stringify(nextTenant));
+      }
     });
   }, [router]);
 
@@ -222,16 +246,29 @@ export function AppShell({
       >
         <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-neutral-800">
           <Link href="/" className="flex items-center gap-2.5 overflow-hidden">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-sm font-bold text-white shadow-sm">
-              Q
-            </span>
+            {tenantInfo?.logoUrl ? (
+              <img
+                src={tenantInfo.logoUrl}
+                alt={tenantInfo.name}
+                className="h-9 w-9 shrink-0 rounded-xl border border-slate-200 object-cover shadow-sm"
+              />
+            ) : (
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xs font-bold uppercase text-white shadow-sm">
+                {(tenantInfo?.name || 'CRM')
+                  .split(' ')
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map((w) => w[0])
+                  .join('') || 'CR'}
+              </span>
+            )}
             {!collapsed && (
-              <div className="truncate">
-                <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
-                  CRMChatEngine
+              <div className="min-w-0 truncate">
+                <div className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  {tenantInfo?.name || 'CRMChatEngine'}
                 </div>
-                <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                  Omnichannel CRM &amp; AI
+                <div className="truncate text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                  CRMChatEngine Workspace
                 </div>
               </div>
             )}
@@ -362,7 +399,9 @@ export function AppShell({
               <Menu className="h-4 w-4" />
             </button>
             <nav className="flex items-center gap-1.5 text-sm">
-              <span className="hidden text-gray-400 sm:inline">Workspace</span>
+              <span className="hidden max-w-[180px] truncate font-medium text-gray-500 sm:inline">
+                {tenantInfo?.name || 'Workspace'}
+              </span>
               <ChevronRight className="hidden h-3.5 w-3.5 text-gray-400 sm:inline" />
               <h1 className="font-semibold text-gray-900 dark:text-neutral-100">{title}</h1>
             </nav>

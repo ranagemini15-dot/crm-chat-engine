@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { Building2 } from 'lucide-react';
+import { PasswordInput } from '@/components/PasswordInput';
 import { saveAuthSession } from '@/lib/api';
 
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001/api/v1').replace(
@@ -111,8 +112,7 @@ export default function RegisterTenantPage() {
             <label className="mb-1 block text-xs font-semibold text-slate-700">
               Kata Sandi (minimal 8 karakter)
             </label>
-            <input
-              type="password"
+            <PasswordInput
               required
               minLength={8}
               value={password}

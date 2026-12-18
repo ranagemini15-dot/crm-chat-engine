@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Bot, Clock, KeyRound, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { PasswordInput } from '@/components/PasswordInput';
 import { apiFetch } from '@/lib/api';
 
 interface MeResponse {
@@ -305,9 +306,8 @@ export default function SettingsPage() {
                 onChange={(e) => setKeyLabel(e.target.value)}
                 className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
               />
-              <input
+              <PasswordInput
                 required={!editingKeyId}
-                type="password"
                 placeholder={
                   editingKeyId
                     ? 'Kosongkan jika API Key tidak diubah'

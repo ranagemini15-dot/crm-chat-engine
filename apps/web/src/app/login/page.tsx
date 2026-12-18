@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
+import { PasswordInput } from '@/components/PasswordInput';
 import { apiFetch, saveAuthSession, type StoredUser } from '@/lib/api';
 
 export default function LoginPage() {
@@ -59,8 +60,7 @@ export default function LoginPage() {
           </div>
           <div>
             <label className="mb-1 block text-sm font-medium text-slate-700">Kata Sandi</label>
-            <input
-              type="password"
+            <PasswordInput
               required
               value={password}
               onChange={(e) => setPassword(e.target.value)}

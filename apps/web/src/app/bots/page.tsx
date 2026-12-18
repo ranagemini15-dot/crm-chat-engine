@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
+import { PasswordInput } from '@/components/PasswordInput';
 import { apiFetch } from '@/lib/api';
 
 interface BotToolsConfig {
@@ -46,6 +47,8 @@ interface BotConfigItem {
   isActive: boolean;
   systemPrompt: string;
   modelName: string;
+  apiKey?: string | null;
+  hasApiKey?: boolean;
   toolsConfig?: BotToolsConfig;
 }
 
@@ -642,7 +645,7 @@ export default function BotsStudioPage() {
           systemPrompt: editingBot.systemPrompt,
           modelName: editingBot.modelName || 'gemini-3.5-flash-lite',
           toolsConfig: editingBot.toolsConfig ?? {},
-          ...(editApiKey.trim() ? { apiKey: editApiKey.trim() } : {}),
+          apiKey: editApiKey.trim(),
         }),
       });
       setNotice(`Pengaturan "${editingBot.displayName || editingBot.botRole}" berhasil disimpan!`);
@@ -940,8 +943,7 @@ export default function BotsStudioPage() {
                 <label className="mb-1 block text-[11px] font-medium text-gray-600">
                   Token / API Key {editingDbSourceId ? '(Kosongkan jika tetap)' : '(Opsional)'}
                 </label>
-                <input
-                  type="password"
+                <PasswordInput
                   placeholder={editingDbSourceId ? 'Tetap pakai token lama' : 'Bearer ... atau api_key'}
                   value={apiAuthToken}
                   onChange={(e) => setApiAuthToken(e.target.value)}
@@ -1013,8 +1015,7 @@ export default function BotsStudioPage() {
             <label className="mb-1 block text-[11px] font-medium text-gray-600">
               Password {editingDbSourceId ? '(Kosongkan jika tetap)' : ''}
             </label>
-            <input
-              type="password"
+            <PasswordInput
               placeholder={editingDbSourceId ? 'Tetap pakai password lama' : '••••••••'}
               value={dbPassword}
               onChange={(e) => setDbPassword(e.target.value)}
@@ -1723,7 +1724,7 @@ export default function BotsStudioPage() {
                       toolsConfig: bot.toolsConfig ?? {},
                     });
                     setEditTab('persona');
-                    setEditApiKey('');
+                    setEditApiKey(bot.apiKey ?? '');
                   }}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
                 >
@@ -2341,18 +2342,24 @@ export default function BotsStudioPage() {
                   </div>
 
                   <div>
-                    <label className="mb-1 block text-xs font-semibold text-gray-700 dark:text-neutral-300">
-                      Gemini API Key Khusus Bot Ini (Opsional)
-                    </label>
-                    <input
-                      type="password"
-                      placeholder="Kosongkan untuk memakai GEMINI_API_KEY utama dari .env"
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-gray-700 dark:text-neutral-300">
+                        Gemini API Key Khusus Bot Ini (Opsional)
+                      </label>
+                      {editApiKey.trim() && (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
+                          Tersimpan Terenkripsi
+                        </span>
+                      )}
+                    </div>
+                    <PasswordInput
+                      placeholder="Kosongkan untuk memakai GEMINI_API_KEY utama"
                       value={editApiKey}
                       onChange={(e) => setEditApiKey(e.target.value)}
                       className="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
                     />
                     <p className="mt-1 text-[11px] text-gray-500">
-                      Jika diisi, API Key disimpan terenkripsi AES-256-GCM khusus untuk bot ini.
+                      Jika diisi, API Key disimpan terenkripsi AES-256-GCM khusus untuk bot ini. Klik ikon mata untuk melihat atau memeriksa key yang tersimpan.
                     </p>
                   </div>
                 </div>

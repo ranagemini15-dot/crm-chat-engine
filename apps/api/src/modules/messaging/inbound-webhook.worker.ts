@@ -38,6 +38,18 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
         concurrency: 10,
       },
     );
+
+    this.worker.on('failed', (job, err) => {
+      this.logger.error(
+        {
+          jobId: job?.id,
+          traceId: job?.data?.traceId,
+          tenantId: job?.data?.tenantId,
+          error: err.message,
+        },
+        'InboundWebhookWorker failed to process job',
+      );
+    });
   }
 
   async processJob(job: InboundQueueJob): Promise<{ actionId?: string }> {
@@ -85,12 +97,29 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       void this.forwardWebhookAsync(channel.webhookForwardUrl, job);
     }
 
-    // Forward inbound message to 3 AI Bot Orchestrator (only for customer-sent message upsert events)
+    // Forward inbound message to AI Bot Orchestrator (support both "messages.upsert" and "MESSAGES_UPSERT")
+    const normalizedEvent = job.event.toUpperCase().replace(/\./g, '_');
+    const isFromMe = this.isFromMeMessage(job.payload.data);
+
+    if (normalizedEvent.includes('MESSAGES_UPSERT')) {
+      this.logger.info(
+        {
+          traceId: job.traceId,
+          tenantId: job.tenantId,
+          channelId: job.channelId,
+          phone,
+          hasText: Boolean(inboundSelection),
+          isFromMe,
+        },
+        'Processing inbound MESSAGES_UPSERT event',
+      );
+    }
+
     if (
       phone &&
       inboundSelection &&
-      job.event.toUpperCase().includes('MESSAGES_UPSERT') &&
-      !this.isFromMeMessage(job.payload.data)
+      normalizedEvent.includes('MESSAGES_UPSERT') &&
+      !isFromMe
     ) {
       const channelRow = await this.databaseService.runInTenantTransaction(
         job.tenantId,
@@ -147,8 +176,13 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
   private extractPhone(data: Record<string, unknown>): string | undefined {
     const key = data.key as Record<string, unknown> | undefined;
     const remoteJid = typeof key?.remoteJid === 'string' ? key.remoteJid : undefined;
-    if (!remoteJid) return undefined;
-    return remoteJid.split('@')[0].replace(/[^0-9]/g, '');
+    const remoteJidAlt = typeof key?.remoteJidAlt === 'string' ? key.remoteJidAlt : undefined;
+    const targetJid =
+      remoteJid && remoteJid.endsWith('@lid') && remoteJidAlt ? remoteJidAlt : remoteJid;
+    if (!targetJid) return undefined;
+    if (targetJid.endsWith('@g.us') || targetJid === 'status@broadcast') return undefined;
+    const digits = targetJid.split('@')[0].replace(/[^0-9]/g, '');
+    return digits || undefined;
   }
 
   private extractInboundTextOrPollSelection(data: Record<string, unknown>): string | undefined {

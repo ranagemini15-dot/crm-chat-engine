@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch, getStoredUser } from '@/lib/api';
 
@@ -402,10 +403,9 @@ export default function UsersPage() {
                 <label className="mb-1 block text-xs font-medium text-slate-700">
                   Password {editingUser ? '(Kosongkan jika tidak diubah)' : '(Minimal 6 karakter)'}
                 </label>
-                <input
+                <PasswordInput
                   required={!editingUser}
                   minLength={6}
-                  type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"

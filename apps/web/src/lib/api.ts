@@ -35,6 +35,7 @@ export function saveAuthSession(token: string, user: StoredUser): void {
 export function clearAuthSession(): void {
   localStorage.removeItem('crm_access_token');
   localStorage.removeItem('crm_user');
+  localStorage.removeItem('crm_tenant');
 }
 
 export async function apiFetch<T>(
