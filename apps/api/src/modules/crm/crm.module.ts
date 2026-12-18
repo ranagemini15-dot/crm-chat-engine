@@ -5,9 +5,11 @@ import { CtwaPublicController } from './ctwa-public.controller';
 import { CtwaController } from './ctwa.controller';
 import { DashboardController } from './dashboard.controller';
 import { ExternalLogsController } from './external-logs.controller';
+import { OmnichannelController } from './omnichannel.controller';
 import { SalesDealsController } from './sales-deals.controller';
 import { SettingsController } from './settings.controller';
 import { UsersController } from './users.controller';
+import { WidgetPublicController } from './widget-public.controller';
 
 @Module({
   controllers: [
@@ -19,6 +21,8 @@ import { UsersController } from './users.controller';
     UsersController,
     CtwaController,
     CtwaPublicController,
+    OmnichannelController,
+    WidgetPublicController,
   ],
   providers: [CryptoService],
 })

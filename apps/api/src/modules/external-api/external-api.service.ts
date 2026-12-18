@@ -3,12 +3,21 @@ import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
 import {
+  ActiveHandler,
+  MessageDirection,
   QUEUE_EXTERNAL_TRANSACTIONAL,
   RoutingPurpose,
   type UnifiedMessagePayload,
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { externalApiLogs } from '../../database/schema';
+import {
+  contacts,
+  conversations,
+  externalApiLogs,
+  messages,
+  waChannels,
+} from '../../database/schema';
+import { InboxGateway } from '../inbox/inbox.gateway';
 import { ExternalSendInvoiceDto, ExternalSendMessageDto } from './dto/external-api.dto';
 
 export interface TransactionalJobData {
@@ -23,6 +32,7 @@ export class ExternalApiService implements OnModuleDestroy {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly configService: ConfigService,
+    private readonly inboxGateway: InboxGateway,
   ) {
     this.transactionalQueue = new Queue<TransactionalJobData>(QUEUE_EXTERNAL_TRANSACTIONAL, {
       connection: {
@@ -173,6 +183,104 @@ export class ExternalApiService implements OnModuleDestroy {
       deduplicated: result.deduplicated,
       logId: result.log.id,
       status: result.log.status,
+    };
+  }
+
+  async createTicket(params: {
+    tenantId: string;
+    channelId?: string;
+    phone: string;
+    name?: string;
+    subject: string;
+    priority?: 'low' | 'normal' | 'high' | 'urgent';
+    description: string;
+  }) {
+    const cleanPhone = params.phone.replace(/[^0-9]/g, '');
+    const saved = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      let targetChannelId = params.channelId;
+      if (!targetChannelId) {
+        const [firstChannel] = await tx
+          .select({ id: waChannels.id })
+          .from(waChannels)
+          .limit(1);
+        targetChannelId = firstChannel?.id;
+      }
+
+      if (!targetChannelId) {
+        throw new Error('Belum ada saluran terdaftar untuk membuat tiket.');
+      }
+
+      const [contact] = await tx
+        .insert(contacts)
+        .values({
+          tenantId: params.tenantId,
+          phone: cleanPhone,
+          name: params.name?.trim() || null,
+          tags: ['Tiket-API'],
+        })
+        .onConflictDoUpdate({
+          target: [contacts.tenantId, contacts.phone],
+          set: {
+            name: params.name?.trim() || undefined,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+
+      const [conv] = await tx
+        .insert(conversations)
+        .values({
+          tenantId: params.tenantId,
+          contactId: contact.id,
+          channelId: targetChannelId,
+          activeHandler: ActiveHandler.HUMAN,
+          ticketStatus: 'open',
+          ticketSubject: params.subject.trim(),
+          ticketPriority: params.priority ?? 'normal',
+          handoverReason: `Tiket dibuat via API: ${params.subject.trim()}`,
+          lastMessageAt: new Date(),
+          unreadCount: 1,
+        })
+        .returning();
+
+      const [msg] = await tx
+        .insert(messages)
+        .values({
+          tenantId: params.tenantId,
+          conversationId: conv.id,
+          channelId: targetChannelId,
+          direction: MessageDirection.INBOUND,
+          senderType: 'customer',
+          content: `[Tiket: ${params.subject.trim()}]\n${params.description.trim()}`,
+        })
+        .returning();
+
+      await tx.insert(externalApiLogs).values({
+        tenantId: params.tenantId,
+        channelId: targetChannelId,
+        endpoint: '/api/v1/external/tickets',
+        requestPayload: {
+          phone: cleanPhone,
+          subject: params.subject,
+          priority: params.priority ?? 'normal',
+        },
+        status: 'sent',
+        responsePayload: { ticketId: conv.id },
+      });
+
+      return { ticketId: conv.id, contactId: contact.id, message: msg };
+    });
+
+    this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+      conversationId: saved.ticketId,
+      message: saved.message,
+    });
+
+    return {
+      ok: true,
+      ticketId: saved.ticketId,
+      contactId: saved.contactId,
+      status: 'open',
     };
   }
 

@@ -29,6 +29,7 @@ import {
   conversations,
   knowledgeChunks,
   messages,
+  omnichannelConnectors,
   tenants,
   users,
   waChannels,
@@ -425,10 +426,12 @@ export class InboxController {
         .select({
           id: conversations.id,
           channelId: conversations.channelId,
+          engineType: waChannels.engineType,
           phone: contacts.phone,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+        .innerJoin(waChannels, eq(conversations.channelId, waChannels.id))
         .where(eq(conversations.id, id))
         .limit(1);
       return row;
@@ -438,13 +441,33 @@ export class InboxController {
       throw new NotFoundException('Percakapan tidak ditemukan.');
     }
 
-    await this.channelRouter.sendMessage({
-      tenantId,
-      purpose: RoutingPurpose.CS_SUPPORT,
-      recipientPhone: conv.phone,
-      preferredChannelId: conv.channelId,
-      text: dto.text,
-    });
+    if (conv.engineType === 'TELEGRAM') {
+      const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const [conn] = await tx
+          .select({ config: omnichannelConnectors.config })
+          .from(omnichannelConnectors)
+          .where(eq(omnichannelConnectors.channelId, conv.channelId))
+          .limit(1);
+        return conn;
+      });
+      const botToken = String(connector?.config?.botToken ?? '').trim();
+      const chatId = conv.phone.replace(/^tg_/, '');
+      if (botToken && chatId) {
+        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text: dto.text }),
+        });
+      }
+    } else if (conv.engineType !== 'WEB_CHAT') {
+      await this.channelRouter.sendMessage({
+        tenantId,
+        purpose: RoutingPurpose.CS_SUPPORT,
+        recipientPhone: conv.phone,
+        preferredChannelId: conv.channelId,
+        text: dto.text,
+      });
+    }
 
     const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [msg] = await tx

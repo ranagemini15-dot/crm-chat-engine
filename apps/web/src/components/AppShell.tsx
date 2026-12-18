@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Clock,
   Command,
+  Globe,
   HelpCircle,
   LayoutDashboard,
   Lightbulb,
@@ -40,6 +41,7 @@ const NAV_GROUPS = [
     items: [
       { href: '/', label: 'Dashboard', icon: LayoutDashboard },
       { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone },
+      { href: '/omnichannel', label: 'Saluran Omnichannel', icon: Globe },
     ],
   },
   {

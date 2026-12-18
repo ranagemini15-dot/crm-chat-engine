@@ -156,6 +156,8 @@ export const conversations = pgTable('conversations', {
   handoverReason: text('handover_reason'),
   assignedAgentId: uuid('assigned_agent_id').references(() => users.id, { onDelete: 'set null' }),
   ticketStatus: varchar('ticket_status', { length: 24 }).notNull().default('open'),
+  ticketSubject: varchar('ticket_subject', { length: 200 }),
+  ticketPriority: varchar('ticket_priority', { length: 24 }).notNull().default('normal'),
   internalNotes: jsonb('internal_notes')
     .$type<Array<{ id: string; authorName: string; text: string; createdAt: string }>>()
     .notNull()
@@ -434,4 +436,20 @@ export const ctwaEvents = pgTable('ctwa_events', {
   eventType: varchar('event_type', { length: 32 }).notNull().default('lead'),
   referralData: jsonb('referral_data').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+
+export const omnichannelConnectors = pgTable('omnichannel_connectors', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  channelType: varchar('channel_type', { length: 40 }).notNull(),
+  name: varchar('name', { length: 150 }).notNull(),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
+  publicKey: varchar('public_key', { length: 100 }),
+  config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

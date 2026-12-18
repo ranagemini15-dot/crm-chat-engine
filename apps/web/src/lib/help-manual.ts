@@ -47,6 +47,20 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
+    id: 'omnichannel',
+    route: '/omnichannel',
+    title: 'Saluran & Integrasi Omnichannel',
+    category: 'Saluran & Broadcast',
+    summary:
+      'Hubungkan Embedded Live Chat (Web Chat), Telegram Bot, Meta CAPI, Ticket API, serta saluran sosial media/marketplace ke satu Inbox terpadu.',
+    steps: [
+      'Pilih kategori saluran atau cari nama saluran yang ingin disambungkan.',
+      'Untuk Embedded Live Chat: klik Kelola pada kartu Web Chat, isi sapaan & warna, lalu salin kode <script> untuk dipasang di website Anda.',
+      'Untuk Telegram Bot: masukkan Bot Token dari @BotFather, simpan, lalu klik Tes Koneksi & Set Webhook Telegram.',
+      'Untuk Ticket Creation API: gunakan endpoint POST /api/v1/external/tickets agar aplikasi eksternal bisa membuat tiket otomatis ke Inbox.',
+    ],
+  },
+  {
     id: 'inbox',
     route: '/inbox',
     title: 'Live Chat & AI (Inbox 3 Kolom)',

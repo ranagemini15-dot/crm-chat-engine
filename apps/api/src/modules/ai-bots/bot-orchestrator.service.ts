@@ -20,6 +20,7 @@ import {
   ctwaCampaigns,
   ctwaEvents,
   messages,
+  omnichannelConnectors,
   salesDeals,
   tenants,
   waChannels,
@@ -91,7 +92,10 @@ export class BotOrchestratorService {
     };
     nfmResponseJson?: Record<string, unknown>;
   }): Promise<{ handledBy: string; skippedLlm: boolean; replyText?: string }> {
-    const cleanPhone = params.phone.replace(/[^0-9]/g, '');
+    const cleanPhone =
+      params.phone.startsWith('web_') || params.phone.startsWith('tg_')
+        ? params.phone.replace(/[^a-zA-Z0-9_-]/g, '')
+        : params.phone.replace(/[^0-9]/g, '');
 
     // Upsert contact & conversation, and persist inbound message inside RLS transaction
     const { contact, conversation, inboundMsg } = await this.databaseService.runInTenantTransaction(
@@ -991,24 +995,57 @@ export class BotOrchestratorService {
       mediaType: 'image' | 'document';
     },
   ): Promise<void> {
-    try {
-      await this.channelRouter.sendMessage({
-        tenantId,
-        purpose,
-        recipientPhone: phone,
-        preferredChannelId: channelId,
-        text,
-        media: media
-          ? {
-              base64: media.base64,
-              mimeType: media.mimeType,
-              fileName: media.fileName,
-              caption: text,
-            }
-          : undefined,
+    const channelInfo = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [ch] = await tx
+        .select({ engineType: waChannels.engineType })
+        .from(waChannels)
+        .where(eq(waChannels.id, channelId))
+        .limit(1);
+      return ch;
+    });
+
+    if (channelInfo?.engineType === 'TELEGRAM') {
+      const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const [conn] = await tx
+          .select({ config: omnichannelConnectors.config })
+          .from(omnichannelConnectors)
+          .where(eq(omnichannelConnectors.channelId, channelId))
+          .limit(1);
+        return conn;
       });
-    } catch {
-      // Do not crash worker if Evolution API is unreachable in test/offline mode
+      const botToken = String(connector?.config?.botToken ?? '').trim();
+      const chatId = phone.replace(/^tg_/, '');
+      if (botToken && chatId) {
+        try {
+          await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, text }),
+          });
+        } catch {
+          // Non-fatal in offline/test mode
+        }
+      }
+    } else if (channelInfo?.engineType !== 'WEB_CHAT') {
+      try {
+        await this.channelRouter.sendMessage({
+          tenantId,
+          purpose,
+          recipientPhone: phone,
+          preferredChannelId: channelId,
+          text,
+          media: media
+            ? {
+                base64: media.base64,
+                mimeType: media.mimeType,
+                fileName: media.fileName,
+                caption: text,
+              }
+            : undefined,
+        });
+      } catch {
+        // Do not crash worker if Evolution API is unreachable in test/offline mode
+      }
     }
 
     const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {

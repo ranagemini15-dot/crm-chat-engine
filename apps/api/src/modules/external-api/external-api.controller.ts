@@ -48,4 +48,28 @@ export class ExternalApiController {
       dto,
     });
   }
+
+  @Post('tickets')
+  @HttpCode(HttpStatus.CREATED)
+  createTicket(
+    @Req() req: ExternalAuthRequest,
+    @Body()
+    body: {
+      phone: string;
+      name?: string;
+      subject: string;
+      priority?: 'low' | 'normal' | 'high' | 'urgent';
+      description: string;
+    },
+  ) {
+    return this.externalApiService.createTicket({
+      tenantId: req.tenantId!,
+      channelId: req.externalChannelId,
+      phone: body.phone,
+      name: body.name,
+      subject: body.subject,
+      priority: body.priority,
+      description: body.description,
+    });
+  }
 }
