@@ -112,6 +112,8 @@ export const contacts = pgTable('contacts', {
   leadScore: integer('lead_score').notNull().default(0),
   optInBroadcast: boolean('opt_in_broadcast').notNull().default(true),
   adSource: varchar('ad_source', { length: 150 }),
+  loyaltyPoints: integer('loyalty_points').notNull().default(0),
+  loyaltyTier: varchar('loyalty_tier', { length: 32 }).notNull().default('Silver'),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -494,5 +496,75 @@ export const automationWorkflowLogs = pgTable('automation_workflow_logs', {
   contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
   status: varchar('status', { length: 24 }).notNull().default('success'),
   summary: text('summary'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+
+export const commerceProducts = pgTable('commerce_products', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  sku: varchar('sku', { length: 80 }),
+  name: varchar('name', { length: 200 }).notNull(),
+  description: text('description'),
+  category: varchar('category', { length: 100 }),
+  priceAmount: integer('price_amount').notNull().default(0),
+  stockQty: integer('stock_qty').notNull().default(0),
+  imageUrl: text('image_url'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const commerceOrders = pgTable('commerce_orders', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  orderCode: varchar('order_code', { length: 40 }).notNull(),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  customerName: varchar('customer_name', { length: 150 }),
+  customerPhone: varchar('customer_phone', { length: 32 }).notNull(),
+  items: jsonb('items')
+    .$type<Array<{ productId?: string; name: string; qty: number; price: number }>>()
+    .notNull()
+    .default([]),
+  totalAmount: integer('total_amount').notNull().default(0),
+  pointsEarned: integer('points_earned').notNull().default(0),
+  paymentStatus: varchar('payment_status', { length: 32 }).notNull().default('unpaid'),
+  orderStatus: varchar('order_status', { length: 32 }).notNull().default('pending'),
+  notes: text('notes'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const loyaltyRewards = pgTable('loyalty_rewards', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  title: varchar('title', { length: 150 }).notNull(),
+  description: text('description'),
+  pointsRequired: integer('points_required').notNull().default(100),
+  voucherCode: varchar('voucher_code', { length: 60 }),
+  stockQty: integer('stock_qty').notNull().default(100),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const loyaltyTransactions = pgTable('loyalty_transactions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id')
+    .notNull()
+    .references(() => contacts.id, { onDelete: 'cascade' }),
+  pointsDelta: integer('points_delta').notNull(),
+  txType: varchar('tx_type', { length: 32 }).notNull(),
+  referenceId: uuid('reference_id'),
+  note: text('note'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

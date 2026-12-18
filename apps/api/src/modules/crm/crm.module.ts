@@ -1,10 +1,12 @@
 import { Module } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto.service';
 import { ContactsController } from './contacts.controller';
+import { CommerceController } from './commerce.controller';
 import { CtwaPublicController } from './ctwa-public.controller';
 import { CtwaController } from './ctwa.controller';
 import { DashboardController } from './dashboard.controller';
 import { ExternalLogsController } from './external-logs.controller';
+import { LoyaltyController } from './loyalty.controller';
 import { OmnichannelController } from './omnichannel.controller';
 import { ReportsController } from './reports.controller';
 import { SalesDealsController } from './sales-deals.controller';
@@ -25,6 +27,8 @@ import { WidgetPublicController } from './widget-public.controller';
     OmnichannelController,
     WidgetPublicController,
     ReportsController,
+    CommerceController,
+    LoyaltyController,
   ],
   providers: [CryptoService],
 })

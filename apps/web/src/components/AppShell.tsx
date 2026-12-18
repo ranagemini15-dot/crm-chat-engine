@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
+  Award,
   BarChart3,
   Bell,
   BookOpen,
@@ -28,6 +29,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Sun,
   Users,
@@ -52,6 +54,8 @@ const NAV_GROUPS = [
       { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
       { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone },
       { href: '/ctwa', label: 'Iklan WA (CTWA)', icon: MousePointerClick },
+      { href: '/commerce', label: 'Commerce & Order', icon: ShoppingBag },
+      { href: '/loyalty', label: 'Loyalty & Poin', icon: Award },
       { href: '/contacts', label: 'Kontak & Sales', icon: Users },
     ],
   },

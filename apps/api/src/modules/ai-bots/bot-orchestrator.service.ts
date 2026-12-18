@@ -19,6 +19,7 @@ import {
   conversations,
   ctwaCampaigns,
   ctwaEvents,
+  loyaltyRewards,
   messages,
   omnichannelConnectors,
   salesDeals,
@@ -400,6 +401,36 @@ export class BotOrchestratorService {
         ctwaResult.defaultGreeting,
       );
       return { handledBy: 'ctwa_auto', skippedLlm: true, replyText: ctwaResult.defaultGreeting };
+    }
+
+    // STEP 2.8: Instant Loyalty Points & Tier Check via WhatsApp
+    if (/^(cek\s*poin|poin\s*saya|loyalty|cek\s*member|tier\s*saya)$/i.test(params.text.trim())) {
+      const rewardsList = await this.databaseService.runInTenantTransaction(
+        params.tenantId,
+        async (tx) => {
+          return tx
+            .select({ title: loyaltyRewards.title, pointsRequired: loyaltyRewards.pointsRequired })
+            .from(loyaltyRewards)
+            .where(eq(loyaltyRewards.isActive, true))
+            .limit(5);
+        },
+      );
+      const rewardLines = rewardsList.length
+        ? `\n\n🎁 *Hadiah yang Bisa Ditukar:*\n${rewardsList
+            .map((r) => `• ${r.title} (${r.pointsRequired} poin)`)
+            .join('\n')}`
+        : '';
+      const loyaltyReply = `🌟 *Info Member Loyalty Anda*\n• Tier: *${contact.loyaltyTier || 'Silver'}*\n• Total Poin: *${contact.loyaltyPoints ?? 0} poin*${rewardLines}`;
+      await this.sendAndSaveBotReply(
+        params.tenantId,
+        conversation.id,
+        params.channelId,
+        cleanPhone,
+        'loyalty_bot',
+        RoutingPurpose.CS_SUPPORT,
+        loyaltyReply,
+      );
+      return { handledBy: 'loyalty_bot', skippedLlm: true, replyText: loyaltyReply };
     }
 
     // STEP 3: Check dynamic Intent Rules table first, then channel-bound bot, then fallback router

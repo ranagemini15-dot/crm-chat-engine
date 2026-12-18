@@ -153,6 +153,32 @@ export const HELP_TOPICS: HelpTopic[] = [
     ],
   },
   {
+    id: 'commerce',
+    route: '/commerce',
+    title: 'Commerce (Katalog & Pesanan)',
+    category: 'CRM & Integrasi',
+    summary:
+      'Kelola katalog produk, stok barang, dan catatan pesanan pelanggan yang otomatis terhubung ke Poin Loyalty.',
+    steps: [
+      'Klik + Tambah Produk pada tab Katalog Produk untuk mendaftarkan barang beserta harga dan stok.',
+      'Klik + Buat Pesanan untuk mencatat transaksi pelanggan; stok produk akan otomatis berkurang.',
+      'Saat pesanan ditandai Lunas, pelanggan otomatis mendapatkan Poin Loyalty (1 poin per Rp 10.000).',
+    ],
+  },
+  {
+    id: 'loyalty',
+    route: '/loyalty',
+    title: 'Loyalty (Poin, Tier & Reward)',
+    category: 'CRM & Integrasi',
+    summary:
+      'Kelola poin pelanggan, tier member otomatis (Silver, Gold, Platinum), dan katalog hadiah/voucher.',
+    steps: [
+      'Klik + Tambah Hadiah / Voucher untuk membuat reward yang bisa ditukar pelanggan.',
+      'Tier member otomatis naik sesuai jumlah poin: Silver (< 500), Gold (500–1.999), Platinum (>= 2.000).',
+      'Pelanggan bisa mengetik "cek poin" di WhatsApp untuk melihat saldo poin & daftar hadiah secara otomatis.',
+    ],
+  },
+  {
     id: 'contacts',
     route: '/contacts',
     title: 'Buku Kontak & Sales Pipeline',

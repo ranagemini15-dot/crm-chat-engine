@@ -168,3 +168,11 @@ Buka menu **Integrasi ERP / POS** (`/integrations`):
 
 * **Laporan & SLA (`/reports`):** Memantau rata-rata waktu respon pertama, kepatuhan SLA ($\le 15$ menit), grafik pesan harian, performa Sales/Marketing, **Agent Scorecard**, serta **Export CSV**.
 * **Automasi Workflow (`/workflows`):** Membuat alur otomatis **Trigger → Action** (misal: kata kunci komplain otomatis memberi tag, menaikkan prioritas tiket ke `urgent`, membuat deal, mengirim pesan WA, atau memanggil Webhook eksternal).
+
+
+---
+
+## 14. Commerce & Loyalty (`/commerce` & `/loyalty`)
+
+* **Commerce (`/commerce`):** Kelola **Katalog Produk** (SKU, harga, stok) dan **Pesanan (Orders)**. Saat pesanan ditandai **Lunas**, poin loyalty pelanggan bertambah otomatis (1 poin per Rp 10.000).
+* **Loyalty (`/loyalty`):** Kelola **Poin Pelanggan**, **Tier Member Otomatis** (`Silver`, `Gold`, `Platinum`), dan **Katalog Hadiah/Voucher**. Pelanggan dapat mengetik `cek poin` di WhatsApp untuk melihat saldo poin dan daftar hadiahnya secara instan.
