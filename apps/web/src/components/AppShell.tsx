@@ -439,7 +439,6 @@ export function AppShell({
           </div>
 
           <div className="flex items-center gap-2">
-            {action}
             <span className="hidden items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-medium text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 xl:inline-flex">
               <Clock className="h-3 w-3 text-emerald-600" />
               GMT+07:00
@@ -519,7 +518,27 @@ export function AppShell({
                 </div>
               );
             }
-            return children;
+            const PageIcon = matchedNav?.icon;
+            return (
+              <>
+                {action && (
+                  <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex items-center gap-2.5">
+                      {PageIcon && (
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+                          <PageIcon className="h-5 w-5" />
+                        </div>
+                      )}
+                      <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                        {title}
+                      </h2>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">{action}</div>
+                  </div>
+                )}
+                {children}
+              </>
+            );
           })()}
         </main>
       </div>
