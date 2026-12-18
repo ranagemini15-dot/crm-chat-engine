@@ -269,7 +269,18 @@ export class EvolutionApiClient {
       });
 
       const text = await response.text();
-      const parsed = text ? (JSON.parse(text) as unknown) : {};
+      let parsed: unknown = {};
+      if (text) {
+        try {
+          parsed = JSON.parse(text) as unknown;
+        } catch {
+          if (!response.ok) {
+            this.logger.error({ path, status: response.status, body: text }, 'Evolution API non-JSON error');
+            throw new Error(`Evolution API ${method} ${path} failed (${response.status}): ${text}`);
+          }
+          parsed = { rawText: text };
+        }
+      }
 
       if (!response.ok) {
         this.logger.error({ path, status: response.status, body: text }, 'Evolution API error');

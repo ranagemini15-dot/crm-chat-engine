@@ -344,7 +344,7 @@ export class SuperAdminController {
     }
 
     try {
-      const evoUrl = this.configService.get<string>('EVOLUTION_API_URL', 'http://localhost:8080');
+      const evoUrl = this.configService.get<string>('EVOLUTION_BASE_URL', 'http://localhost:8085');
       const res = await fetch(evoUrl);
       evolution = res.ok ? 'up' : 'down';
     } catch {
