@@ -58,6 +58,9 @@ interface QuickReplyItem {
 
 export default function InboxPage() {
   const [filter, setFilter] = useState<'all' | 'handover' | 'ai' | 'closed'>('all');
+  const [botRoleFilter, setBotRoleFilter] = useState<string>('');
+  const [botNameFilter, setBotNameFilter] = useState<string>('');
+  const [channelIdsFilter, setChannelIdsFilter] = useState<string[]>([]);
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [selected, setSelected] = useState<ConversationItem | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
@@ -74,6 +77,18 @@ export default function InboxPage() {
   const [trainNotice, setTrainNotice] = useState('');
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const bRole = sp.get('botRole') ?? '';
+      const bName = sp.get('botName') ?? '';
+      const chIds = (sp.get('channelIds') ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (bRole) setBotRoleFilter(bRole);
+      if (bName) setBotNameFilter(bName);
+      if (chIds.length > 0) setChannelIdsFilter(chIds);
+    }
     void apiFetch<Array<{ id: string; fullName: string; isActive: boolean }>>('/users')
       .then((list) => setAgents(list.filter((u) => u.isActive)))
       .catch(() => undefined);
@@ -266,37 +281,66 @@ export default function InboxPage() {
               </button>
             ))}
           </div>
+          {(botRoleFilter || channelIdsFilter.length > 0) && (
+            <div className="flex items-center justify-between gap-2 border-b border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+              <span className="truncate font-medium">
+                Filter Bot: {botNameFilter || botRoleFilter}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBotRoleFilter('');
+                  setBotNameFilter('');
+                  setChannelIdsFilter([]);
+                }}
+                className="shrink-0 font-semibold text-blue-700 hover:underline"
+              >
+                Tampilkan Semua
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 divide-y divide-slate-100 overflow-y-auto">
-            {conversations.length === 0 && (
-              <div className="p-6 text-center text-xs text-slate-500">
-                Belum ada percakapan di filter ini.
-              </div>
-            )}
-            {conversations.map((conv) => (
-              <button
-                key={conv.id}
-                onClick={() => setSelected(conv)}
-                className={`w-full p-3.5 text-left transition hover:bg-slate-50 ${
-                  selected?.id === conv.id ? 'bg-emerald-50/60' : ''
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="truncate text-sm font-semibold text-slate-900">
-                    {conv.contactName || conv.contactPhone}
-                  </span>
-                  <HandlerBadge handler={conv.activeHandler} />
-                </div>
-                <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
-                  <span>{conv.channelName}</span>
-                  {conv.unreadCount > 0 && (
-                    <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                      {conv.unreadCount}
+            {(() => {
+              const visibleConvs = conversations.filter((conv) => {
+                if (!botRoleFilter && channelIdsFilter.length === 0) return true;
+                const matchRole = botRoleFilter && conv.activeHandler === botRoleFilter;
+                const matchChannel =
+                  channelIdsFilter.length > 0 && channelIdsFilter.includes(conv.channelId);
+                return matchRole || matchChannel;
+              });
+              if (visibleConvs.length === 0) {
+                return (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    Belum ada percakapan di filter ini.
+                  </div>
+                );
+              }
+              return visibleConvs.map((conv) => (
+                <button
+                  key={conv.id}
+                  onClick={() => setSelected(conv)}
+                  className={`w-full p-3.5 text-left transition hover:bg-slate-50 ${
+                    selected?.id === conv.id ? 'bg-emerald-50/60' : ''
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-semibold text-slate-900">
+                      {conv.contactName || conv.contactPhone}
                     </span>
-                  )}
-                </div>
-              </button>
-            ))}
+                    <HandlerBadge handler={conv.activeHandler} />
+                  </div>
+                  <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
+                    <span>{conv.channelName}</span>
+                    {conv.unreadCount > 0 && (
+                      <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {conv.unreadCount}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              ));
+            })()}
           </div>
         </div>
 

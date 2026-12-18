@@ -446,27 +446,47 @@ export class BotOrchestratorService {
       return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
     }
 
-    const channelBoundBot = await this.databaseService.runInTenantTransaction(
+    const channelBoundBots = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
-        const [row] = await tx
+        return tx
           .select({ botRole: botConfigs.botRole })
           .from(botConfigs)
-          .where(and(eq(botConfigs.channelId, params.channelId), eq(botConfigs.isActive, true)))
-          .limit(1);
-        return row?.botRole;
+          .where(
+            and(
+              eq(botConfigs.isActive, true),
+              sql`(${botConfigs.channelId} = ${params.channelId} OR ${params.channelId} = ANY(${botConfigs.channelIds}))`,
+            ),
+          );
       },
     );
 
-    const targetBot =
-      matchedRule?.targetBotRole ??
-      channelBoundBot ??
-      (await this.classifyIntent(
-        params.tenantId,
-        params.text,
-        params.actionId,
-        activeHandler,
-      ));
+    const boundRoles = channelBoundBots.map((r) => r.botRole);
+    let targetBot: string;
+    if (boundRoles.length === 1) {
+      targetBot = boundRoles[0]!;
+    } else if (boundRoles.length > 1) {
+      if (matchedRule && boundRoles.includes(matchedRule.targetBotRole)) {
+        targetBot = matchedRule.targetBotRole;
+      } else {
+        const classified = await this.classifyIntent(
+          params.tenantId,
+          params.text,
+          params.actionId,
+          activeHandler,
+        );
+        targetBot = boundRoles.includes(classified) ? classified : boundRoles[0]!;
+      }
+    } else {
+      targetBot =
+        matchedRule?.targetBotRole ??
+        (await this.classifyIntent(
+          params.tenantId,
+          params.text,
+          params.actionId,
+          activeHandler,
+        ));
+    }
 
     // Check explicit human handover triggers before calling LLM
     const lowerText = params.text.toLowerCase();

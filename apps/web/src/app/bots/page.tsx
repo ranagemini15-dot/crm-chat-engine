@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import {
   Bot,
   Brain,
@@ -11,6 +12,7 @@ import {
   Globe,
   Image as ImageIcon,
   Loader2,
+  MessageSquare,
   Pencil,
   Play,
   Plus,
@@ -38,7 +40,9 @@ interface BotConfigItem {
   displayName?: string | null;
   description?: string | null;
   channelId?: string | null;
+  channelIds?: string[];
   channelName?: string | null;
+  channelNames?: string[];
   isActive: boolean;
   systemPrompt: string;
   modelName: string;
@@ -190,7 +194,7 @@ export default function BotsStudioPage() {
   const [showWizard, setShowWizard] = useState(false);
   const [wizardStep, setWizardStep] = useState(1);
   const [wizName, setWizName] = useState('');
-  const [wizChannelId, setWizChannelId] = useState('');
+  const [wizChannelIds, setWizChannelIds] = useState<string[]>([]);
   const [wizPrompt, setWizPrompt] = useState('');
   const [wizFiles, setWizFiles] = useState<File[]>([]);
   const [wizUseDb, setWizUseDb] = useState<'no' | 'yes'>('no');
@@ -560,7 +564,8 @@ export default function BotsStudioPage() {
         method: 'POST',
         body: JSON.stringify({
           displayName: wizName.trim(),
-          channelId: wizChannelId || undefined,
+          channelId: wizChannelIds[0] || undefined,
+          channelIds: wizChannelIds,
           systemPrompt:
             wizPrompt.trim() ||
             `Anda adalah asisten AI ${wizName.trim()} yang ramah, akurat, dan membantu.`,
@@ -630,6 +635,9 @@ export default function BotsStudioPage() {
           displayName: editingBot.displayName ?? editingBot.botRole,
           description: editingBot.description ?? '',
           channelId: editingBot.channelId ?? null,
+          channelIds:
+            editingBot.channelIds ??
+            (editingBot.channelId ? [editingBot.channelId] : []),
           isActive: editingBot.isActive,
           systemPrompt: editingBot.systemPrompt,
           modelName: editingBot.modelName || 'gemini-3.5-flash-lite',
@@ -1588,10 +1596,27 @@ export default function BotsStudioPage() {
           const mediaCount = mediaItems.filter(
             (m) => m.isActive && (m.botRole === bot.botRole || m.botRole === 'all'),
           ).length;
+          const botChannelIds =
+            bot.channelIds && bot.channelIds.length > 0
+              ? bot.channelIds
+              : bot.channelId
+                ? [bot.channelId]
+                : [];
+          const resolvedChannelNames =
+            bot.channelNames && bot.channelNames.length > 0
+              ? bot.channelNames
+              : botChannelIds
+                  .map((id) => channels.find((c) => c.id === id)?.name)
+                  .filter((n): n is string => Boolean(n));
           const linkedChannel =
-            bot.channelName ||
-            channels.find((c) => c.id === bot.channelId)?.name ||
-            'Otomatis (Router)';
+            resolvedChannelNames.length > 0
+              ? resolvedChannelNames.join(', ')
+              : bot.channelName || 'Otomatis (Router)';
+          const liveChatHref = `/inbox?botRole=${encodeURIComponent(bot.botRole)}${
+            botChannelIds.length > 0
+              ? `&channelIds=${encodeURIComponent(botChannelIds.join(','))}`
+              : ''
+          }&botName=${encodeURIComponent(bot.displayName || bot.botRole)}`;
 
           return (
             <div
@@ -1681,10 +1706,22 @@ export default function BotsStudioPage() {
                   <Brain className="h-3.5 w-3.5" />
                   Isi Otak &amp; Tes
                 </button>
+                <Link
+                  href={liveChatHref}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                  title="Buka jendela Live Chat pelanggan yang ditangani bot ini"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Live Chat
+                </Link>
                 <button
                   type="button"
                   onClick={() => {
-                    setEditingBot({ ...bot, toolsConfig: bot.toolsConfig ?? {} });
+                    setEditingBot({
+                      ...bot,
+                      channelIds: botChannelIds,
+                      toolsConfig: bot.toolsConfig ?? {},
+                    });
                     setEditTab('persona');
                     setEditApiKey('');
                   }}
@@ -1761,20 +1798,45 @@ export default function BotsStudioPage() {
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-semibold text-gray-700 dark:text-neutral-300">
-                      Koneksi Nomor WhatsApp
+                      Koneksi Nomor WhatsApp (Bisa Pilih Lebih dari 1)
                     </label>
-                    <select
-                      value={wizChannelId}
-                      onChange={(e) => setWizChannelId(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500 dark:border-neutral-700 dark:bg-neutral-800"
-                    >
-                      <option value="">Otomatis (Ikuti Router Utama)</option>
-                      {channels.map((ch) => (
-                        <option key={ch.id} value={ch.id}>
-                          {ch.name} {ch.phoneNumber ? `(${ch.phoneNumber})` : ''}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-gray-200 bg-white p-2.5 dark:border-neutral-700 dark:bg-neutral-800">
+                      {channels.length === 0 ? (
+                        <p className="text-xs text-gray-400">
+                          Belum ada nomor WA terdaftar (mengikuti Router Utama).
+                        </p>
+                      ) : (
+                        channels.map((ch) => {
+                          const checked = wizChannelIds.includes(ch.id);
+                          return (
+                            <label
+                              key={ch.id}
+                              className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:text-neutral-200 dark:hover:bg-neutral-700/50"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setWizChannelIds((prev) =>
+                                    checked
+                                      ? prev.filter((id) => id !== ch.id)
+                                      : [...prev, ch.id],
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                              />
+                              <span className="font-medium">{ch.name}</span>
+                              {ch.phoneNumber && (
+                                <span className="text-gray-400">({ch.phoneNumber})</span>
+                              )}
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                    <p className="mt-1 text-[11px] text-gray-500">
+                      Kosongkan jika mengikuti Router Utama, atau centang nomor WA khusus untuk bot ini.
+                    </p>
                   </div>
                   <div className="md:col-span-2">
                     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
@@ -1919,8 +1981,12 @@ export default function BotsStudioPage() {
                     </div>
                     <div>
                       <strong>Koneksi Nomor WA:</strong>{' '}
-                      {channels.find((c) => c.id === wizChannelId)?.name ??
-                        'Otomatis (Router Utama)'}
+                      {wizChannelIds.length > 0
+                        ? wizChannelIds
+                            .map((id) => channels.find((c) => c.id === id)?.name)
+                            .filter(Boolean)
+                            .join(', ')
+                        : 'Otomatis (Router Utama)'}
                     </div>
                     <div>
                       <strong>Dokumen Pengetahuan:</strong> {wizFiles.length} file siap dipelajari
@@ -2036,22 +2102,51 @@ export default function BotsStudioPage() {
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
-                        Koneksi Nomor WhatsApp
+                        Koneksi Nomor WhatsApp (Bisa Pilih Lebih dari 1)
                       </label>
-                      <select
-                        value={editingBot.channelId ?? ''}
-                        onChange={(e) =>
-                          setEditingBot({ ...editingBot, channelId: e.target.value || null })
-                        }
-                        className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-                      >
-                        <option value="">Otomatis (Ikuti Router Utama)</option>
-                        {channels.map((ch) => (
-                          <option key={ch.id} value={ch.id}>
-                            {ch.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-xl border border-gray-200 bg-white p-2.5 dark:border-neutral-700 dark:bg-neutral-800">
+                        {channels.length === 0 ? (
+                          <p className="text-xs text-gray-400">
+                            Belum ada nomor WA terdaftar (mengikuti Router Utama).
+                          </p>
+                        ) : (
+                          channels.map((ch) => {
+                            const currentIds =
+                              editingBot.channelIds && editingBot.channelIds.length > 0
+                                ? editingBot.channelIds
+                                : editingBot.channelId
+                                  ? [editingBot.channelId]
+                                  : [];
+                            const checked = currentIds.includes(ch.id);
+                            return (
+                              <label
+                                key={ch.id}
+                                className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-xs text-gray-700 hover:bg-gray-50 dark:text-neutral-200 dark:hover:bg-neutral-700/50"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    const nextIds = checked
+                                      ? currentIds.filter((id) => id !== ch.id)
+                                      : [...currentIds, ch.id];
+                                    setEditingBot({
+                                      ...editingBot,
+                                      channelIds: nextIds,
+                                      channelId: nextIds[0] ?? null,
+                                    });
+                                  }}
+                                  className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                                />
+                                <span className="font-medium">{ch.name}</span>
+                                {ch.phoneNumber && (
+                                  <span className="text-gray-400">({ch.phoneNumber})</span>
+                                )}
+                              </label>
+                            );
+                          })
+                        )}
+                      </div>
                     </div>
                   </div>
 

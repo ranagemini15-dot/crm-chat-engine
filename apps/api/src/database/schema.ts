@@ -248,6 +248,7 @@ export const botConfigs = pgTable('bot_configs', {
   displayName: varchar('display_name', { length: 120 }),
   description: text('description'),
   channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
+  channelIds: uuid('channel_ids').array().notNull().default([]),
   isActive: boolean('is_active').notNull().default(true),
   systemPrompt: text('system_prompt').notNull(),
   modelName: varchar('model_name', { length: 64 }).notNull().default('gemini-2.5-flash'),

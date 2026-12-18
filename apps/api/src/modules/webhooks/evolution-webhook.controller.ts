@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { z } from 'zod';
 import {
@@ -76,18 +76,21 @@ export class EvolutionWebhookController implements OnModuleDestroy {
     }
 
     const payload: EvolutionWebhookPayload = parsed.data;
-    const providedApiKey = headerApiKey || payload.apikey || '';
-    this.verifyApiKey(providedApiKey);
+    if (headerApiKey) {
+      this.verifyApiKey(headerApiKey);
+    }
 
-    const match = INSTANCE_NAME_REGEX.exec(payload.instance);
-    if (!match) {
+    const resolved = await this.resolveInstanceContext(payload.instance);
+    if (!resolved) {
+      if (this.expectedApiKey && payload.apikey) {
+        this.verifyApiKey(payload.apikey);
+      }
       throw new BadRequestException(
-        'Format nama instance harus mengikuti pola t_{tenant_short_id}_{channel_id}.',
+        `Instance "${payload.instance}" tidak terdaftar atau nonaktif.`,
       );
     }
 
-    const [, tenantShortId, channelId] = match;
-    const tenantId = await this.resolveTenantId(tenantShortId);
+    const { tenantId, channelId } = resolved;
 
     const job: InboundQueueJob = {
       traceId,
@@ -125,6 +128,41 @@ export class EvolutionWebhookController implements OnModuleDestroy {
     if (expectedBuf.length !== providedBuf.length || !timingSafeEqual(expectedBuf, providedBuf)) {
       throw new UnauthorizedException('API key webhook tidak valid.');
     }
+  }
+
+  private async resolveInstanceContext(
+    instanceName: string,
+  ): Promise<{ tenantId: string; channelId: string } | null> {
+    const cacheKey = `wa:instance:${instanceName}`;
+    const cached = await this.redisService.client.get(cacheKey);
+    if (cached) {
+      try {
+        return JSON.parse(cached) as { tenantId: string; channelId: string };
+      } catch {
+        // ignore stale cache
+      }
+    }
+
+    const result = await this.databaseService.db.execute(
+      sql`SELECT tenant_id, channel_id FROM resolve_channel_by_instance(${instanceName}) LIMIT 1`,
+    );
+    const row = result.rows?.[0] as { tenant_id?: string; channel_id?: string } | undefined;
+    if (row?.tenant_id && row?.channel_id) {
+      const resolved = { tenantId: row.tenant_id, channelId: row.channel_id };
+      await this.redisService.client.set(cacheKey, JSON.stringify(resolved), 'EX', 300);
+      return resolved;
+    }
+
+    const match = INSTANCE_NAME_REGEX.exec(instanceName);
+    if (!match) {
+      return null;
+    }
+
+    const [, tenantShortId, channelId] = match;
+    const tenantId = await this.resolveTenantId(tenantShortId);
+    const resolved = { tenantId, channelId };
+    await this.redisService.client.set(cacheKey, JSON.stringify(resolved), 'EX', 300);
+    return resolved;
   }
 
   private async resolveTenantId(shortId: string): Promise<string> {

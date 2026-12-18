@@ -85,11 +85,12 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       void this.forwardWebhookAsync(channel.webhookForwardUrl, job);
     }
 
-    // Forward inbound message to 3 AI Bot Orchestrator (only for message upsert events)
+    // Forward inbound message to 3 AI Bot Orchestrator (only for customer-sent message upsert events)
     if (
       phone &&
       inboundSelection &&
-      job.event.toUpperCase().includes('MESSAGES_UPSERT')
+      job.event.toUpperCase().includes('MESSAGES_UPSERT') &&
+      !this.isFromMeMessage(job.payload.data)
     ) {
       const channelRow = await this.databaseService.runInTenantTransaction(
         job.tenantId,
@@ -256,6 +257,16 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     } finally {
       clearTimeout(timeout);
     }
+  }
+
+  private isFromMeMessage(data: Record<string, unknown>): boolean {
+    const directKey = data.key as Record<string, unknown> | undefined;
+    if (directKey?.fromMe === true) {
+      return true;
+    }
+    const messagesArr = data.messages as Array<Record<string, unknown>> | undefined;
+    const firstKey = messagesArr?.[0]?.key as Record<string, unknown> | undefined;
+    return firstKey?.fromMe === true;
   }
 
   async onModuleDestroy(): Promise<void> {

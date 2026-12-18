@@ -33,6 +33,11 @@ class CreateDynamicBotDto {
   channelId?: string;
 
   @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  channelIds?: string[];
+
+  @IsOptional()
   @IsString()
   systemPrompt?: string;
 
@@ -61,6 +66,11 @@ class UpdateBotConfigDto {
   @IsOptional()
   @IsUUID()
   channelId?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @IsUUID(undefined, { each: true })
+  channelIds?: string[];
 
   @IsOptional()
   @IsBoolean()
@@ -106,22 +116,41 @@ export class BotsController {
   async list(@Req() req: AuthenticatedRequest) {
     const tenantId = req.tenantId!;
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx
-        .select({
-          id: botConfigs.id,
-          botRole: botConfigs.botRole,
-          displayName: botConfigs.displayName,
-          description: botConfigs.description,
-          channelId: botConfigs.channelId,
-          channelName: waChannels.name,
-          isActive: botConfigs.isActive,
-          systemPrompt: botConfigs.systemPrompt,
-          modelName: botConfigs.modelName,
-          toolsConfig: botConfigs.toolsConfig,
-          updatedAt: botConfigs.updatedAt,
-        })
-        .from(botConfigs)
-        .leftJoin(waChannels, eq(botConfigs.channelId, waChannels.id));
+      const [bots, channels] = await Promise.all([
+        tx
+          .select({
+            id: botConfigs.id,
+            botRole: botConfigs.botRole,
+            displayName: botConfigs.displayName,
+            description: botConfigs.description,
+            channelId: botConfigs.channelId,
+            channelIds: botConfigs.channelIds,
+            channelName: waChannels.name,
+            isActive: botConfigs.isActive,
+            systemPrompt: botConfigs.systemPrompt,
+            modelName: botConfigs.modelName,
+            toolsConfig: botConfigs.toolsConfig,
+            updatedAt: botConfigs.updatedAt,
+          })
+          .from(botConfigs)
+          .leftJoin(waChannels, eq(botConfigs.channelId, waChannels.id)),
+        tx.select({ id: waChannels.id, name: waChannels.name }).from(waChannels),
+      ]);
+
+      const channelMap = new Map(channels.map((c) => [c.id, c.name]));
+      return bots.map((b) => {
+        const ids =
+          b.channelIds && b.channelIds.length > 0
+            ? b.channelIds
+            : b.channelId
+              ? [b.channelId]
+              : [];
+        return {
+          ...b,
+          channelIds: ids,
+          channelNames: ids.map((id) => channelMap.get(id)).filter((n): n is string => Boolean(n)),
+        };
+      });
     });
   }
 
@@ -135,6 +164,14 @@ export class BotsController {
       .slice(0, 20);
     const botRole = `bot_${slug || 'custom'}_${randomBytes(2).toString('hex')}`.slice(0, 32);
 
+    const normalizedChannelIds =
+      dto.channelIds && dto.channelIds.length > 0
+        ? Array.from(new Set(dto.channelIds))
+        : dto.channelId
+          ? [dto.channelId]
+          : [];
+    const primaryChannelId = dto.channelId ?? normalizedChannelIds[0] ?? null;
+
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [created] = await tx
         .insert(botConfigs)
@@ -143,7 +180,8 @@ export class BotsController {
           botRole,
           displayName: dto.displayName,
           description: dto.description ?? null,
-          channelId: dto.channelId ?? null,
+          channelId: primaryChannelId,
+          channelIds: normalizedChannelIds,
           isActive: dto.isActive ?? true,
           systemPrompt:
             dto.systemPrompt ??
@@ -165,6 +203,17 @@ export class BotsController {
     const tenantId = req.tenantId!;
     const encryptedApiKeys = dto.apiKey ? this.cryptoService.encrypt(dto.apiKey) : undefined;
 
+    const normalizedChannelIds =
+      dto.channelIds !== undefined
+        ? Array.from(new Set(dto.channelIds))
+        : dto.channelId !== undefined
+          ? dto.channelId
+            ? [dto.channelId]
+            : []
+          : undefined;
+    const nextPrimaryChannelId =
+      normalizedChannelIds !== undefined ? (normalizedChannelIds[0] ?? null) : undefined;
+
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select()
@@ -180,7 +229,8 @@ export class BotsController {
             botRole: role,
             displayName: dto.displayName ?? role,
             description: dto.description ?? null,
-            channelId: dto.channelId ?? null,
+            channelId: nextPrimaryChannelId ?? null,
+            channelIds: normalizedChannelIds ?? [],
             isActive: dto.isActive ?? true,
             systemPrompt:
               dto.systemPrompt ?? `Anda adalah ${role} yang ramah dan membantu pelanggan.`,
@@ -197,7 +247,10 @@ export class BotsController {
         .set({
           displayName: dto.displayName ?? existing.displayName,
           description: dto.description !== undefined ? dto.description : existing.description,
-          channelId: dto.channelId !== undefined ? dto.channelId : existing.channelId,
+          channelId:
+            nextPrimaryChannelId !== undefined ? nextPrimaryChannelId : existing.channelId,
+          channelIds:
+            normalizedChannelIds !== undefined ? normalizedChannelIds : existing.channelIds,
           isActive: dto.isActive ?? existing.isActive,
           systemPrompt: dto.systemPrompt ?? existing.systemPrompt,
           modelName: dto.modelName ?? existing.modelName,
