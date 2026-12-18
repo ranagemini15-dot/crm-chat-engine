@@ -34,6 +34,7 @@ interface TenantItem {
     dailyBroadcastLimit?: number;
     monthlyAiTokens?: number;
     monthlyExternalApiCalls?: number;
+    logoUrl?: string;
   };
   isActive: boolean;
   createdAt: string;
@@ -109,8 +110,10 @@ export default function SuperAdminPage() {
   const [data, setData] = useState<SuperAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Edit Quota Modal
+  // Edit Tenant & Quota Modal
   const [editingTenant, setEditingTenant] = useState<TenantItem | null>(null);
+  const [editTenantName, setEditTenantName] = useState('');
+  const [editTenantLogoUrl, setEditTenantLogoUrl] = useState('');
   const [maxChannels, setMaxChannels] = useState(3);
   const [dailyBroadcastLimit, setDailyBroadcastLimit] = useState(1000);
   const [monthlyAiTokens, setMonthlyAiTokens] = useState(500000);
@@ -170,6 +173,8 @@ export default function SuperAdminPage() {
 
   function openEditQuotas(t: TenantItem) {
     setEditingTenant(t);
+    setEditTenantName(t.name);
+    setEditTenantLogoUrl(t.quotas?.logoUrl ?? '');
     setMaxChannels(t.quotas?.maxChannels ?? 3);
     setDailyBroadcastLimit(t.quotas?.dailyBroadcastLimit ?? 1000);
     setMonthlyAiTokens(t.quotas?.monthlyAiTokens ?? 500000);
@@ -193,6 +198,8 @@ export default function SuperAdminPage() {
       await apiFetch(`/super-admin/tenants/${editingTenant.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
+          name: editTenantName.trim() || editingTenant.name,
+          logoUrl: editTenantLogoUrl.trim(),
           quotas: {
             maxChannels: Number(maxChannels),
             dailyBroadcastLimit: Number(dailyBroadcastLimit),
@@ -201,7 +208,7 @@ export default function SuperAdminPage() {
           },
         }),
       });
-      toast(`Kuota "${editingTenant.name}" berhasil diperbarui.`, 'success');
+      toast(`Perusahaan & kuota "${editTenantName.trim() || editingTenant.name}" berhasil diperbarui.`, 'success');
       setEditingTenant(null);
       await loadOverview();
     } finally {
@@ -961,7 +968,7 @@ export default function SuperAdminPage() {
             <div className="flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Atur Kuota: {editingTenant.name}
+                  Kelola Perusahaan &amp; Kuota
                 </h3>
                 <p className="text-xs text-slate-500">Kode: {editingTenant.shortId}</p>
               </div>
@@ -970,6 +977,28 @@ export default function SuperAdminPage() {
               </button>
             </div>
             <form onSubmit={saveQuotas} className="mt-4 space-y-3 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nama Perusahaan
+                </label>
+                <input
+                  required
+                  value={editTenantName}
+                  onChange={(e) => setEditTenantName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  URL Logo Perusahaan (Opsional)
+                </label>
+                <input
+                  value={editTenantLogoUrl}
+                  onChange={(e) => setEditTenantLogoUrl(e.target.value)}
+                  placeholder="https://perusahaan.com/logo.png"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold text-slate-700">
                   Terapkan Template Master Paket

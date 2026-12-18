@@ -27,6 +27,8 @@ const quotasSchema = z.object({
 });
 
 const updateTenantSchema = z.object({
+  name: z.string().min(2).max(150).optional(),
+  logoUrl: z.string().max(500000).optional(),
   isActive: z.boolean().optional(),
   quotas: quotasSchema.partial().optional(),
 });
@@ -258,6 +260,20 @@ export class SuperAdminController {
 
     if (!res.rows[0]?.super_admin_update_tenant) {
       throw new NotFoundException('Tenant tidak ditemukan.');
+    }
+
+    if (parsed.data.name || parsed.data.logoUrl !== undefined) {
+      if (parsed.data.name) {
+        await this.databaseService.db.execute(
+          sql`UPDATE tenants SET name = ${parsed.data.name.trim()}, updated_at = NOW() WHERE id = ${id}::uuid`,
+        );
+      }
+      if (parsed.data.logoUrl !== undefined) {
+        const logoPatch = JSON.stringify({ logoUrl: parsed.data.logoUrl.trim() });
+        await this.databaseService.db.execute(
+          sql`UPDATE tenants SET quotas = COALESCE(quotas, '{}'::jsonb) || ${logoPatch}::jsonb, updated_at = NOW() WHERE id = ${id}::uuid`,
+        );
+      }
     }
 
     return { ok: true };

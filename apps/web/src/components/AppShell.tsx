@@ -162,6 +162,21 @@ export function AppShell({
         localStorage.setItem('crm_tenant', JSON.stringify(nextTenant));
       }
     });
+
+    const onTenantUpdated = () => {
+      const updated = localStorage.getItem('crm_tenant');
+      if (updated) {
+        try {
+          setTenantInfo(JSON.parse(updated) as { name: string; shortId?: string; logoUrl?: string });
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('crm-tenant-updated', onTenantUpdated);
+    return () => {
+      window.removeEventListener('crm-tenant-updated', onTenantUpdated);
+    };
   }, [router]);
 
   useEffect(() => {

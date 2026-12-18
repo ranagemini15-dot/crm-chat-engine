@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Bot, Clock, KeyRound, Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { Bot, Building2, Clock, KeyRound, Pencil, Plus, Save, Trash2, Upload } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
 import { apiFetch } from '@/lib/api';
@@ -38,6 +38,14 @@ interface SettingsResponse {
     endHour: number;
     followUpDelayHours: number;
   };
+  companyProfile?: {
+    name: string;
+    shortId: string;
+    logoUrl: string;
+    phone: string;
+    address: string;
+    website: string;
+  };
   hasAiApiKey?: boolean;
   aiApiKeyMasked?: string | null;
   aiKeys?: TenantAiKeyItem[];
@@ -64,6 +72,12 @@ export default function SettingsPage() {
   const [keySecret, setKeySecret] = useState('');
   const [keySaving, setKeySaving] = useState(false);
   const [bots, setBots] = useState<BotToggleItem[]>([]);
+  const [companyName, setCompanyName] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [companyPhone, setCompanyPhone] = useState('');
+  const [companyWebsite, setCompanyWebsite] = useState('');
+  const [companyAddress, setCompanyAddress] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
 
@@ -82,6 +96,15 @@ export default function SettingsPage() {
       setEndHour(settingsRes.businessHours.endHour ?? 20);
       setFollowUpDelayHours(settingsRes.businessHours.followUpDelayHours ?? 4);
     }
+    if (settingsRes?.companyProfile) {
+      setCompanyName(settingsRes.companyProfile.name || meRes?.tenant?.name || '');
+      setLogoUrl(settingsRes.companyProfile.logoUrl || '');
+      setCompanyPhone(settingsRes.companyProfile.phone || '');
+      setCompanyWebsite(settingsRes.companyProfile.website || '');
+      setCompanyAddress(settingsRes.companyProfile.address || '');
+    } else if (meRes?.tenant?.name) {
+      setCompanyName(meRes.tenant.name);
+    }
     setAiKeys(settingsRes?.aiKeys ?? []);
     setBots(botsRes);
   };
@@ -89,6 +112,55 @@ export default function SettingsPage() {
   useEffect(() => {
     void loadSettingsData();
   }, []);
+
+  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 400 * 1024) {
+      setNotice('Ukuran file logo maksimal 400KB agar tampilan tetap cepat.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setLogoUrl(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSaveCompanyProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!companyName.trim()) return;
+    setProfileSaving(true);
+    setNotice('');
+    try {
+      const res = await apiFetch<SettingsResponse>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          companyName: companyName.trim(),
+          logoUrl: logoUrl.trim(),
+          companyPhone: companyPhone.trim(),
+          companyWebsite: companyWebsite.trim(),
+          companyAddress: companyAddress.trim(),
+        }),
+      });
+      if (res.companyProfile) {
+        localStorage.setItem(
+          'crm_tenant',
+          JSON.stringify({
+            name: res.companyProfile.name,
+            shortId: res.companyProfile.shortId,
+            logoUrl: res.companyProfile.logoUrl || undefined,
+          }),
+        );
+        window.dispatchEvent(new Event('crm-tenant-updated'));
+      }
+      setNotice('Master Profil & Logo Perusahaan berhasil disimpan!');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -182,6 +254,140 @@ export default function SettingsPage() {
       )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {/* Master Profil & Logo Perusahaan */}
+        <form
+          onSubmit={handleSaveCompanyProfile}
+          className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-2"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Building2 className="h-5 w-5 text-blue-600" />
+              <div>
+                <h3 className="font-semibold text-gray-900 dark:text-white">
+                  Master Profil &amp; Logo Perusahaan
+                </h3>
+                <p className="text-xs text-gray-500 dark:text-neutral-400">
+                  Identitas perusahaan ini ditampilkan pada Sidebar, Topbar Workspace, dan menjadi konteks informasi bisnis bagi Bot AI.
+                </p>
+              </div>
+            </div>
+            {me?.tenant?.shortId && (
+              <span className="rounded-lg bg-slate-100 px-2.5 py-1 font-mono text-xs font-semibold text-slate-700 dark:bg-neutral-900 dark:text-neutral-300">
+                Kode Tenant: {me.tenant.shortId}
+              </span>
+            )}
+          </div>
+
+          <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-12">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-gray-50/70 p-4 text-center dark:border-neutral-700 dark:bg-neutral-900 md:col-span-4">
+              {logoUrl ? (
+                <img
+                  src={logoUrl}
+                  alt={companyName || 'Logo Perusahaan'}
+                  className="h-20 w-20 rounded-2xl border border-gray-200 bg-white object-contain p-1 shadow-xs"
+                />
+              ) : (
+                <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xl font-bold uppercase text-white shadow-xs">
+                  {(companyName || 'CRM')
+                    .split(' ')
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0])
+                    .join('') || 'CR'}
+                </div>
+              )}
+              <label className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
+                <Upload className="h-3.5 w-3.5" />
+                Upload Logo (Maks 400KB)
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleLogoFileChange}
+                  className="hidden"
+                />
+              </label>
+              {logoUrl && (
+                <button
+                  type="button"
+                  onClick={() => setLogoUrl('')}
+                  className="mt-1.5 text-[11px] font-medium text-rose-600 hover:underline"
+                >
+                  Hapus Logo
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 text-sm sm:grid-cols-2 md:col-span-8">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Nama Perusahaan / Workspace
+                </label>
+                <input
+                  required
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="Misal: PT Maju Jaya Sentosa"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  URL Logo (Opsional jika tidak upload)
+                </label>
+                <input
+                  value={logoUrl}
+                  onChange={(e) => setLogoUrl(e.target.value)}
+                  placeholder="https://perusahaan.com/logo.png"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Nomor Telepon / CS Kantor
+                </label>
+                <input
+                  value={companyPhone}
+                  onChange={(e) => setCompanyPhone(e.target.value)}
+                  placeholder="022-xxxxxxx / 0812xxxxxxxx"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Website Perusahaan
+                </label>
+                <input
+                  value={companyWebsite}
+                  onChange={(e) => setCompanyWebsite(e.target.value)}
+                  placeholder="https://www.perusahaan.co.id"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Alamat Lengkap Kantor / Toko
+                </label>
+                <input
+                  value={companyAddress}
+                  onChange={(e) => setCompanyAddress(e.target.value)}
+                  placeholder="Jl. Soekarno Hatta No. 123, Bandung"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div className="sm:col-span-2 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" />
+                  {profileSaving ? 'Menyimpan...' : 'Simpan Profil Perusahaan'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </form>
+
         {/* Jam Kerja Dinamis & Follow-Up */}
         <form
           onSubmit={handleSaveSettings}

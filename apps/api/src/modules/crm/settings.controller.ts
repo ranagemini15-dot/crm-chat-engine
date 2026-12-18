@@ -39,6 +39,26 @@ class UpdateSettingsDto {
   @IsOptional()
   @IsString()
   aiApiKey?: string;
+
+  @IsOptional()
+  @IsString()
+  companyName?: string;
+
+  @IsOptional()
+  @IsString()
+  logoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  companyPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  companyAddress?: string;
+
+  @IsOptional()
+  @IsString()
+  companyWebsite?: string;
 }
 
 class CreateAiKeyDto {
@@ -88,15 +108,21 @@ export class SettingsController {
   }
 
   private async ensureMigratedAiKeys(tenantId: string): Promise<{
+    name: string;
+    shortId: string;
     timezone: string;
     businessHours: { startHour: number; endHour: number; followUpDelayHours: number };
+    quotas: Record<string, unknown>;
     encryptedAiApiKey: string | null;
     aiApiKeys: TenantAiApiKeyItem[];
   }> {
     const [tenant] = await this.databaseService.db
       .select({
+        name: tenants.name,
+        shortId: tenants.shortId,
         timezone: tenants.timezone,
         businessHours: tenants.businessHours,
+        quotas: tenants.quotas,
         encryptedAiApiKey: tenants.encryptedAiApiKey,
         aiApiKeys: tenants.aiApiKeys,
       })
@@ -122,8 +148,11 @@ export class SettingsController {
     }
 
     return {
+      name: tenant?.name ?? '',
+      shortId: tenant?.shortId ?? '',
       timezone: tenant?.timezone ?? 'Asia/Jakarta',
       businessHours: tenant?.businessHours ?? { startHour: 8, endHour: 20, followUpDelayHours: 4 },
+      quotas: (tenant?.quotas as unknown as Record<string, unknown>) ?? {},
       encryptedAiApiKey: tenant?.encryptedAiApiKey ?? null,
       aiApiKeys: keys,
     };
@@ -146,6 +175,14 @@ export class SettingsController {
     return {
       timezone: data.timezone,
       businessHours: data.businessHours,
+      companyProfile: {
+        name: data.name,
+        shortId: data.shortId,
+        logoUrl: typeof data.quotas.logoUrl === 'string' ? data.quotas.logoUrl : '',
+        phone: typeof data.quotas.companyPhone === 'string' ? data.quotas.companyPhone : '',
+        address: typeof data.quotas.companyAddress === 'string' ? data.quotas.companyAddress : '',
+        website: typeof data.quotas.companyWebsite === 'string' ? data.quotas.companyWebsite : '',
+      },
       hasAiApiKey: Boolean(activeKey || data.encryptedAiApiKey),
       aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? data.encryptedAiApiKey),
       aiKeys: this.formatKeysForResponse(data.aiApiKeys),
@@ -161,25 +198,47 @@ export class SettingsController {
       nextEncryptedAiKey = trimmed ? this.cryptoService.encrypt(trimmed) : null;
     }
 
+    const nextQuotas = {
+      ...existing.quotas,
+      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl.trim() } : {}),
+      ...(dto.companyPhone !== undefined ? { companyPhone: dto.companyPhone.trim() } : {}),
+      ...(dto.companyAddress !== undefined ? { companyAddress: dto.companyAddress.trim() } : {}),
+      ...(dto.companyWebsite !== undefined ? { companyWebsite: dto.companyWebsite.trim() } : {}),
+    } as typeof tenants.$inferInsert.quotas;
+
     const [updated] = await this.databaseService.db
       .update(tenants)
       .set({
+        name: dto.companyName?.trim() || existing.name,
         timezone: dto.timezone ?? existing.timezone,
         businessHours: dto.businessHours ?? existing.businessHours,
+        quotas: nextQuotas,
         encryptedAiApiKey: nextEncryptedAiKey,
         updatedAt: new Date(),
       })
       .where(eq(tenants.id, req.tenantId!))
       .returning({
+        name: tenants.name,
+        shortId: tenants.shortId,
         timezone: tenants.timezone,
         businessHours: tenants.businessHours,
+        quotas: tenants.quotas,
         encryptedAiApiKey: tenants.encryptedAiApiKey,
         aiApiKeys: tenants.aiApiKeys,
       });
 
+    const updatedQuotas = (updated.quotas as unknown as Record<string, unknown>) ?? {};
     return {
       timezone: updated.timezone,
       businessHours: updated.businessHours,
+      companyProfile: {
+        name: updated.name,
+        shortId: updated.shortId,
+        logoUrl: typeof updatedQuotas.logoUrl === 'string' ? updatedQuotas.logoUrl : '',
+        phone: typeof updatedQuotas.companyPhone === 'string' ? updatedQuotas.companyPhone : '',
+        address: typeof updatedQuotas.companyAddress === 'string' ? updatedQuotas.companyAddress : '',
+        website: typeof updatedQuotas.companyWebsite === 'string' ? updatedQuotas.companyWebsite : '',
+      },
       hasAiApiKey: Boolean(updated.encryptedAiApiKey || (updated.aiApiKeys ?? []).some((k) => k.isActive)),
       aiApiKeyMasked: this.maskKey(updated.encryptedAiApiKey),
       aiKeys: this.formatKeysForResponse(updated.aiApiKeys ?? []),
