@@ -12,9 +12,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsArray, IsBoolean, IsEmail, IsOptional, IsString } from 'class-validator';
-import { desc, eq, ilike, or, sql } from 'drizzle-orm';
+import { desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, waChannels } from '../../database/schema';
+import { contacts, tenants, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 
@@ -58,8 +58,48 @@ class UpdateContactDto {
 }
 
 class ImportCsvDto {
+  @IsOptional()
   @IsString()
-  csvContent!: string;
+  csvContent?: string;
+
+  @IsOptional()
+  @IsString()
+  targetGroup?: string;
+
+  @IsOptional()
+  @IsArray()
+  rows?: Array<{
+    phone: string;
+    name?: string;
+    email?: string;
+    tags?: string[];
+  }>;
+}
+
+class BulkGroupDto {
+  @IsArray()
+  contactIds!: string[];
+
+  @IsString()
+  groupName!: string;
+
+  @IsOptional()
+  @IsString()
+  mode?: 'add' | 'replace';
+}
+
+class UpdateContactWebhookDto {
+  @IsOptional()
+  @IsString()
+  webhookUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  webhookSecret?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoSync?: boolean;
 }
 
 @Controller('contacts')
@@ -181,51 +221,105 @@ export class ContactsController {
   @Post('import-csv')
   async importCsv(@Req() req: AuthenticatedRequest, @Body() dto: ImportCsvDto) {
     const tenantId = req.tenantId!;
-    const lines = dto.csvContent
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-
+    const targetGroup = dto.targetGroup?.trim() || '';
     const parsedRows: Array<{ phone: string; name?: string; email?: string; tags: string[] }> = [];
-    for (let i = 0; i < lines.length; i++) {
-      const cols = lines[i].split(',').map((c) => c.trim());
-      if (i === 0 && cols[0].toLowerCase() === 'phone') continue;
-      const phone = cols[0].replace(/[^0-9]/g, '');
-      if (!phone) continue;
-      parsedRows.push({
-        phone,
-        name: cols[1] || undefined,
-        email: cols[2] || undefined,
-        tags: cols[3] ? cols[3].split(';').map((t) => t.trim()).filter(Boolean) : [],
-      });
+
+    if (Array.isArray(dto.rows) && dto.rows.length > 0) {
+      for (const r of dto.rows) {
+        const phone = String(r.phone ?? '').replace(/[^0-9]/g, '');
+        if (!phone || phone.length < 7) continue;
+        const baseTags = Array.isArray(r.tags) ? r.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+        const mergedTags = targetGroup
+          ? Array.from(new Set([...baseTags, targetGroup]))
+          : Array.from(new Set(baseTags));
+        parsedRows.push({
+          phone,
+          name: r.name?.trim() || undefined,
+          email: r.email?.trim() || undefined,
+          tags: mergedTags,
+        });
+      }
+    } else if (dto.csvContent) {
+      const lines = dto.csvContent
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+
+      for (let i = 0; i < lines.length; i++) {
+        const cols = lines[i].split(/[,;\t]/).map((c) => c.trim().replace(/^"|"$/g, ''));
+        if (i === 0 && /^(phone|telepon|no_hp|nomor|hp|wa)$/i.test(cols[0] ?? '')) continue;
+        const phone = (cols[0] ?? '').replace(/[^0-9]/g, '');
+        if (!phone || phone.length < 7) continue;
+        const baseTags = cols[3]
+          ? cols[3].split(/[;|]/).map((t) => t.trim()).filter(Boolean)
+          : [];
+        const mergedTags = targetGroup
+          ? Array.from(new Set([...baseTags, targetGroup]))
+          : Array.from(new Set(baseTags));
+        parsedRows.push({
+          phone,
+          name: cols[1] || undefined,
+          email: cols[2] || undefined,
+          tags: mergedTags,
+        });
+      }
     }
 
     let imported = 0;
+    const savedContacts: Array<{ phone: string; name: string | null; email: string | null; tags: string[] }> = [];
     await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       for (const item of parsedRows) {
-        await tx
-          .insert(contacts)
-          .values({
-            tenantId,
-            phone: item.phone,
-            name: item.name ?? null,
-            email: item.email ?? null,
-            tags: item.tags,
-            optInBroadcast: true,
-          })
-          .onConflictDoUpdate({
-            target: [contacts.tenantId, contacts.phone],
-            set: {
+        const [existing] = await tx
+          .select({ id: contacts.id, tags: contacts.tags })
+          .from(contacts)
+          .where(eq(contacts.phone, item.phone))
+          .limit(1);
+
+        if (existing) {
+          const combinedTags = Array.from(new Set([...(existing.tags ?? []), ...item.tags]));
+          const [upd] = await tx
+            .update(contacts)
+            .set({
               name: item.name ?? sql`contacts.name`,
               email: item.email ?? sql`contacts.email`,
+              tags: combinedTags,
               updatedAt: new Date(),
-            },
-          });
+            })
+            .where(eq(contacts.id, existing.id))
+            .returning({
+              phone: contacts.phone,
+              name: contacts.name,
+              email: contacts.email,
+              tags: contacts.tags,
+            });
+          if (upd) savedContacts.push(upd);
+        } else {
+          const [ins] = await tx
+            .insert(contacts)
+            .values({
+              tenantId,
+              phone: item.phone,
+              name: item.name ?? null,
+              email: item.email ?? null,
+              tags: item.tags,
+              optInBroadcast: true,
+            })
+            .returning({
+              phone: contacts.phone,
+              name: contacts.name,
+              email: contacts.email,
+              tags: contacts.tags,
+            });
+          if (ins) savedContacts.push(ins);
+        }
         imported++;
       }
     });
 
-    // Keep unused imports clean
+    if (savedContacts.length > 0) {
+      void this.dispatchContactWebhookAsync(tenantId, 'contacts.imported', savedContacts);
+    }
+
     void ilike;
     void or;
 
@@ -331,6 +425,219 @@ export class ContactsController {
       }
       return { updated };
     });
+  }
+
+  @Post('bulk-group')
+  async bulkGroup(@Req() req: AuthenticatedRequest, @Body() dto: BulkGroupDto) {
+    const groupName = dto.groupName.trim();
+    if (!groupName || !dto.contactIds?.length) return { updated: 0 };
+
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const rows = await tx
+        .select({ id: contacts.id, tags: contacts.tags })
+        .from(contacts)
+        .where(inArray(contacts.id, dto.contactIds));
+
+      let updated = 0;
+      for (const row of rows) {
+        const nextTags =
+          dto.mode === 'replace'
+            ? [groupName]
+            : Array.from(new Set([...(row.tags ?? []), groupName]));
+        await tx
+          .update(contacts)
+          .set({ tags: nextTags, updatedAt: new Date() })
+          .where(eq(contacts.id, row.id));
+        updated++;
+      }
+      return { updated, groupName };
+    });
+  }
+
+  @Get('sync-webhook')
+  async getSyncWebhook(@Req() req: AuthenticatedRequest) {
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, req.tenantId!))
+      .limit(1);
+    const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    return {
+      webhookUrl: typeof q.contactSyncWebhookUrl === 'string' ? q.contactSyncWebhookUrl : '',
+      webhookSecret:
+        typeof q.contactSyncWebhookSecret === 'string' ? q.contactSyncWebhookSecret : '',
+      autoSync: Boolean(q.contactAutoSync),
+    };
+  }
+
+  @Patch('sync-webhook')
+  async updateSyncWebhook(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: UpdateContactWebhookDto,
+  ) {
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, req.tenantId!))
+      .limit(1);
+    const existing = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    const nextQuotas = {
+      ...existing,
+      ...(dto.webhookUrl !== undefined
+        ? { contactSyncWebhookUrl: dto.webhookUrl.trim() }
+        : {}),
+      ...(dto.webhookSecret !== undefined
+        ? { contactSyncWebhookSecret: dto.webhookSecret.trim() }
+        : {}),
+      ...(dto.autoSync !== undefined ? { contactAutoSync: dto.autoSync } : {}),
+    } as typeof tenants.$inferInsert.quotas;
+
+    await this.databaseService.db
+      .update(tenants)
+      .set({ quotas: nextQuotas, updatedAt: new Date() })
+      .where(eq(tenants.id, req.tenantId!));
+
+    return { ok: true };
+  }
+
+  @Post('sync-webhook/push')
+  async pushContactsToWebhook(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { group?: string; contactIds?: string[] },
+  ) {
+    const tenantId = req.tenantId!;
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    const webhookUrl =
+      typeof q.contactSyncWebhookUrl === 'string' ? q.contactSyncWebhookUrl.trim() : '';
+    const webhookSecret =
+      typeof q.contactSyncWebhookSecret === 'string' ? q.contactSyncWebhookSecret.trim() : '';
+
+    if (!webhookUrl) {
+      return {
+        ok: false,
+        pushedCount: 0,
+        message: 'URL Webhook aplikasi utama (Syspro/ERP) belum diisi.',
+      };
+    }
+
+    const list = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      if (body.contactIds && body.contactIds.length > 0) {
+        return tx
+          .select({
+            id: contacts.id,
+            phone: contacts.phone,
+            name: contacts.name,
+            email: contacts.email,
+            tags: contacts.tags,
+            leadScore: contacts.leadScore,
+            optInBroadcast: contacts.optInBroadcast,
+          })
+          .from(contacts)
+          .where(inArray(contacts.id, body.contactIds));
+      }
+      return tx
+        .select({
+          id: contacts.id,
+          phone: contacts.phone,
+          name: contacts.name,
+          email: contacts.email,
+          tags: contacts.tags,
+          leadScore: contacts.leadScore,
+          optInBroadcast: contacts.optInBroadcast,
+        })
+        .from(contacts)
+        .limit(500);
+    });
+
+    const filtered =
+      body.group && body.group !== 'ALL'
+        ? list.filter((c) => c.tags.includes(body.group!))
+        : list;
+
+    try {
+      const res = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(webhookSecret
+            ? {
+                'X-Webhook-Secret': webhookSecret,
+                Authorization: `Bearer ${webhookSecret}`,
+              }
+            : {}),
+        },
+        body: JSON.stringify({
+          event: 'contacts.sync',
+          tenantId,
+          syncedAt: new Date().toISOString(),
+          total: filtered.length,
+          contacts: filtered,
+        }),
+        signal: AbortSignal.timeout(10000),
+      });
+
+      return {
+        ok: res.ok,
+        statusCode: res.status,
+        pushedCount: filtered.length,
+        message: res.ok
+          ? `${filtered.length} kontak berhasil disinkronkan ke aplikasi utama.`
+          : `Aplikasi utama merespons HTTP ${res.status}.`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        pushedCount: 0,
+        message:
+          err instanceof Error
+            ? `Gagal menghubungi webhook: ${err.message}`
+            : 'Gagal menghubungi webhook aplikasi utama.',
+      };
+    }
+  }
+
+  private async dispatchContactWebhookAsync(
+    tenantId: string,
+    event: string,
+    contactList: Array<{ phone: string; name: string | null; email: string | null; tags: string[] }>,
+  ) {
+    try {
+      const [tenant] = await this.databaseService.db
+        .select({ quotas: tenants.quotas })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .limit(1);
+      const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+      if (!q.contactAutoSync || typeof q.contactSyncWebhookUrl !== 'string' || !q.contactSyncWebhookUrl.trim()) {
+        return;
+      }
+      const secret =
+        typeof q.contactSyncWebhookSecret === 'string' ? q.contactSyncWebhookSecret.trim() : '';
+      await fetch(q.contactSyncWebhookUrl.trim(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(secret
+            ? { 'X-Webhook-Secret': secret, Authorization: `Bearer ${secret}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          event,
+          tenantId,
+          syncedAt: new Date().toISOString(),
+          total: contactList.length,
+          contacts: contactList,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+    } catch {
+      // Non-blocking background sync
+    }
   }
 
   @Delete(':id')

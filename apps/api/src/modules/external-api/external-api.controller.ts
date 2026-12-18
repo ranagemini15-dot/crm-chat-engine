@@ -1,10 +1,12 @@
 import {
   Body,
   Controller,
+  Get,
   Headers,
   HttpCode,
   HttpStatus,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -70,6 +72,39 @@ export class ExternalApiController {
       subject: body.subject,
       priority: body.priority,
       description: body.description,
+    });
+  }
+
+  @Get('contacts')
+  listContacts(
+    @Req() req: ExternalAuthRequest,
+    @Query('group') group?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.externalApiService.listContacts({
+      tenantId: req.tenantId!,
+      group: group?.trim() || undefined,
+      limit: limit ? Math.min(Number(limit) || 200, 1000) : 200,
+    });
+  }
+
+  @Post('contacts/sync')
+  @HttpCode(HttpStatus.OK)
+  syncContactsFromApp(
+    @Req() req: ExternalAuthRequest,
+    @Body()
+    body: {
+      contacts: Array<{
+        phone: string;
+        name?: string;
+        email?: string;
+        tags?: string[];
+      }>;
+    },
+  ) {
+    return this.externalApiService.syncContactsFromApp({
+      tenantId: req.tenantId!,
+      contacts: Array.isArray(body.contacts) ? body.contacts : [],
     });
   }
 }

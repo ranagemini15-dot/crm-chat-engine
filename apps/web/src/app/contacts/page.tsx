@@ -2,10 +2,15 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { useUiFeedback } from '@/components/UiFeedback';
 import {
   Briefcase,
+  Check,
+  Copy,
+  Download,
   Folder,
+  FolderPlus,
   MessageSquare,
   Pencil,
   Plus,
@@ -15,11 +20,13 @@ import {
   Upload,
   User,
   Users,
+  Webhook,
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
-import { apiFetch } from '@/lib/api';
+import { PasswordInput } from '@/components/PasswordInput';
+import { API_BASE_URL, apiFetch } from '@/lib/api';
 
 interface ContactItem {
   id: string;
@@ -50,7 +57,7 @@ const KANBAN_STAGES = [
 ];
 
 export default function ContactsAndSalesPage() {
-  const { confirmDialog, toast } = useUiFeedback();
+  const { alertDialog, confirmDialog, toast } = useUiFeedback();
   const [tab, setTab] = useState<'contacts' | 'pipeline'>('contacts');
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [deals, setDeals] = useState<DealItem[]>([]);
@@ -61,10 +68,33 @@ export default function ContactsAndSalesPage() {
   const [selectedContact, setSelectedContact] = useState<ContactItem | null>(null);
   const [detailTab, setDetailTab] = useState<'overview' | 'deals'>('overview');
 
+  // Bulk selection & group management
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [bulkGroupTarget, setBulkGroupTarget] = useState('');
+  const [showCreateGroup, setShowCreateGroup] = useState(false);
+  const [newGroupModalName, setNewGroupModalName] = useState('');
+
+  // Excel / CSV Import
   const [showCsv, setShowCsv] = useState(false);
+  const [importMode, setImportMode] = useState<'file' | 'csv'>('file');
+  const [importFileName, setImportFileName] = useState('');
+  const [importTargetGroup, setImportTargetGroup] = useState('');
+  const [importRows, setImportRows] = useState<
+    Array<{ phone: string; name?: string; email?: string; tags?: string[] }>
+  >([]);
+  const [importing, setImporting] = useState(false);
   const [csvText, setCsvText] = useState(
     'phone,name,email,tags\n6281234567890,Budi Santoso,budi@toko.id,vip;promo',
   );
+
+  // Syspro / External Webhook Contact Sync
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [autoSync, setAutoSync] = useState(false);
+  const [syncSaving, setSyncSaving] = useState(false);
+  const [pushingSync, setPushingSync] = useState(false);
+  const [copiedId, setCopiedId] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
@@ -97,12 +127,200 @@ export default function ContactsAndSalesPage() {
 
   const handleImportCsv = async (e: React.FormEvent) => {
     e.preventDefault();
-    await apiFetch('/contacts/import-csv', {
+    setImporting(true);
+    try {
+      const payload =
+        importMode === 'file'
+          ? { rows: importRows, targetGroup: importTargetGroup.trim() || undefined }
+          : { csvContent: csvText, targetGroup: importTargetGroup.trim() || undefined };
+      const res = await apiFetch<{ imported: number }>('/contacts/import-csv', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setShowCsv(false);
+      setImportRows([]);
+      setImportFileName('');
+      await loadAll();
+      await alertDialog({
+        variant: 'success',
+        title: 'Import Kontak Berhasil',
+        message: `${res.imported} kontak berhasil diimpor${importTargetGroup.trim() ? ` ke grup "${importTargetGroup.trim()}"` : ''}.`,
+      });
+    } catch (err) {
+      await alertDialog({
+        variant: 'error',
+        title: 'Gagal Import Kontak',
+        message: err instanceof Error ? err.message : 'Pastikan format Excel/CSV valid.',
+      });
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleExcelFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImportFileName(file.name);
+    const buffer = await file.arrayBuffer();
+    const workbook = XLSX.read(buffer, { type: 'array' });
+    const firstSheet = workbook.SheetNames[0];
+    if (!firstSheet) return;
+    const sheet = workbook.Sheets[firstSheet];
+    const jsonRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
+
+    const normalized = jsonRows
+      .map((row) => {
+        const lowerMap: Record<string, string> = {};
+        for (const [k, v] of Object.entries(row)) {
+          lowerMap[k.trim().toLowerCase()] = String(v ?? '').trim();
+        }
+        const rawPhone =
+          lowerMap.phone ||
+          lowerMap.telepon ||
+          lowerMap.no_hp ||
+          lowerMap.nomor ||
+          lowerMap.hp ||
+          lowerMap.wa ||
+          lowerMap.whatsapp ||
+          Object.values(lowerMap)[0] ||
+          '';
+        const phone = rawPhone.replace(/[^0-9]/g, '');
+        const name = lowerMap.name || lowerMap.nama || lowerMap.pelanggan || '';
+        const email = lowerMap.email || '';
+        const rawTags = lowerMap.tags || lowerMap.grup || lowerMap.group || '';
+        const tags = rawTags
+          ? rawTags
+              .split(/[;|,]/)
+              .map((t) => t.trim())
+              .filter(Boolean)
+          : [];
+        return { phone, name: name || undefined, email: email || undefined, tags };
+      })
+      .filter((r) => r.phone.length >= 7);
+
+    setImportRows(normalized);
+  };
+
+  const handleDownloadTemplate = () => {
+    const ws = XLSX.utils.json_to_sheet([
+      { phone: '6281234567890', name: 'Budi Santoso', email: 'budi@toko.id', grup: 'Reseller;VIP' },
+      { phone: '6289876543210', name: 'Siti Aminah', email: 'siti@toko.id', grup: 'Pelanggan Baru' },
+    ]);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Template_Kontak');
+    XLSX.writeFile(wb, 'template-import-kontak-crm.xlsx');
+  };
+
+  const handleExportExcel = () => {
+    const source =
+      selectedIds.length > 0
+        ? visibleContacts.filter((c) => selectedIds.includes(c.id))
+        : visibleContacts;
+    const rows = source.map((c) => ({
+      phone: c.phone,
+      name: c.name ?? '',
+      email: c.email ?? '',
+      grup: c.tags.join(';'),
+      lead_score: c.leadScore,
+      izin_broadcast: c.optInBroadcast ? 'YA' : 'TIDAK',
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Kontak_CRM');
+    XLSX.writeFile(wb, `kontak-crm-${selectedGroup.toLowerCase()}.xlsx`);
+    toast(`${rows.length} kontak diekspor ke Excel.`, 'success');
+  };
+
+  const handleCreateGroupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const gName = newGroupModalName.trim();
+    if (!gName) return;
+    if (selectedIds.length > 0) {
+      await apiFetch('/contacts/bulk-group', {
+        method: 'POST',
+        body: JSON.stringify({ contactIds: selectedIds, groupName: gName, mode: 'add' }),
+      });
+      setSelectedIds([]);
+      await loadAll();
+    }
+    setSelectedGroup(gName);
+    setShowCreateGroup(false);
+    setNewGroupModalName('');
+    toast(
+      selectedIds.length > 0
+        ? `Grup "${gName}" dibuat & ${selectedIds.length} kontak ditambahkan.`
+        : `Grup "${gName}" siap digunakan. Centang kontak atau impor Excel ke grup ini.`,
+      'success',
+    );
+  };
+
+  const handleBulkAssignGroup = async () => {
+    if (!bulkGroupTarget.trim() || selectedIds.length === 0) return;
+    const res = await apiFetch<{ updated: number }>('/contacts/bulk-group', {
       method: 'POST',
-      body: JSON.stringify({ csvContent: csvText }),
+      body: JSON.stringify({
+        contactIds: selectedIds,
+        groupName: bulkGroupTarget.trim(),
+        mode: 'add',
+      }),
     });
-    setShowCsv(false);
+    setSelectedIds([]);
+    setBulkGroupTarget('');
     await loadAll();
+    toast(`${res.updated} kontak ditambahkan ke grup.`, 'success');
+  };
+
+  const openSyncModal = async () => {
+    setShowSyncModal(true);
+    try {
+      const cfg = await apiFetch<{
+        webhookUrl: string;
+        webhookSecret: string;
+        autoSync: boolean;
+      }>('/contacts/sync-webhook');
+      setWebhookUrl(cfg.webhookUrl || '');
+      setWebhookSecret(cfg.webhookSecret || '');
+      setAutoSync(cfg.autoSync);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveSyncWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSyncSaving(true);
+    try {
+      await apiFetch('/contacts/sync-webhook', {
+        method: 'PATCH',
+        body: JSON.stringify({ webhookUrl, webhookSecret, autoSync }),
+      });
+      toast('Pengaturan Webhook Sinkronisasi Kontak disimpan.', 'success');
+    } finally {
+      setSyncSaving(false);
+    }
+  };
+
+  const handlePushSyncNow = async () => {
+    setPushingSync(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; pushedCount: number; message: string }>(
+        '/contacts/sync-webhook/push',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            group: selectedGroup,
+            contactIds: selectedIds.length > 0 ? selectedIds : undefined,
+          }),
+        },
+      );
+      await alertDialog({
+        variant: res.ok ? 'success' : 'warning',
+        title: res.ok ? 'Sinkronisasi ke Aplikasi Utama Berhasil' : 'Sinkronisasi Belum Berhasil',
+        message: res.message,
+      });
+    } finally {
+      setPushingSync(false);
+    }
   };
 
   const handleAddContact = async (e: React.FormEvent) => {
@@ -202,11 +420,39 @@ export default function ContactsAndSalesPage() {
             {syncingWa ? 'Menarik Kontak...' : 'Tarik Kontak dari WA'}
           </button>
           <button
-            onClick={() => setShowCsv(true)}
+            type="button"
+            onClick={() => {
+              setImportTargetGroup(selectedGroup !== 'ALL' ? selectedGroup : '');
+              setShowCsv(true);
+            }}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
           >
             <Upload className="h-3.5 w-3.5" />
             Import Excel / CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowCreateGroup(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+            Buat Grup
+          </button>
+          <button
+            type="button"
+            onClick={() => void openSyncModal()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+          >
+            <Webhook className="h-3.5 w-3.5" />
+            Sync Syspro / Webhook
           </button>
           <button
             onClick={() => {
@@ -330,6 +576,36 @@ export default function ContactsAndSalesPage() {
               </span>
             </div>
 
+            {selectedIds.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-2.5 text-xs">
+                <span className="font-semibold text-blue-800">
+                  {selectedIds.length} kontak dipilih
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={bulkGroupTarget}
+                    onChange={(e) => setBulkGroupTarget(e.target.value)}
+                    placeholder="Nama grup tujuan..."
+                    className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleBulkAssignGroup()}
+                    className="rounded-lg bg-blue-600 px-3 py-1 font-semibold text-white hover:bg-blue-700"
+                  >
+                    Masukkan ke Grup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds([])}
+                    className="rounded-lg px-2 py-1 text-slate-600 hover:bg-white"
+                  >
+                    Batal
+                  </button>
+                </div>
+              </div>
+            )}
+
             {visibleContacts.length === 0 ? (
               <div className="p-6">
                 <EmptyState
@@ -345,6 +621,21 @@ export default function ContactsAndSalesPage() {
                 <table className="min-w-full divide-y divide-gray-200 dark:divide-neutral-700">
                   <thead className="bg-gray-50 dark:bg-neutral-700/50">
                     <tr>
+                      <th className="w-10 px-4 py-3">
+                        <input
+                          type="checkbox"
+                          checked={
+                            visibleContacts.length > 0 &&
+                            visibleContacts.every((c) => selectedIds.includes(c.id))
+                          }
+                          onChange={(e) =>
+                            setSelectedIds(
+                              e.target.checked ? visibleContacts.map((c) => c.id) : [],
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                        />
+                      </th>
                       <th className="px-6 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Pelanggan
                       </th>
@@ -372,6 +663,23 @@ export default function ContactsAndSalesPage() {
                         }}
                         className="cursor-pointer hover:bg-gray-50/80 dark:hover:bg-neutral-700/40"
                       >
+                        <td
+                          className="px-4 py-4"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(c.id)}
+                            onChange={(e) =>
+                              setSelectedIds((prev) =>
+                                e.target.checked
+                                  ? [...prev, c.id]
+                                  : prev.filter((id) => id !== c.id),
+                              )
+                            }
+                            className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
+                          />
+                        </td>
                         <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900 dark:text-neutral-100">
                           {c.name || 'Tanpa Nama'}
                         </td>
@@ -648,16 +956,91 @@ export default function ContactsAndSalesPage() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleImportCsv}
-            className="w-full max-w-lg rounded-2xl bg-white p-6 dark:bg-neutral-900"
+            className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900"
           >
-            <h3 className="text-lg font-semibold dark:text-white">Import Kontak dari CSV</h3>
-            <textarea
-              rows={6}
-              value={csvText}
-              onChange={(e) => setCsvText(e.target.value)}
-              className="mt-3 w-full rounded-xl border border-slate-200 p-3 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
-            />
-            <div className="mt-4 flex justify-end gap-2">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-neutral-800">
+              <div>
+                <h3 className="text-lg font-semibold dark:text-white">
+                  Import Kontak Excel / CSV
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Mendukung file `.xlsx`, `.xls`, `.csv`, atau tempel teks CSV langsung.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleDownloadTemplate}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+              >
+                <Download className="h-3.5 w-3.5" /> Template Excel
+              </button>
+            </div>
+
+            <div className="mt-4 flex gap-2 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setImportMode('file')}
+                className={`rounded-lg px-3 py-1.5 ${
+                  importMode === 'file'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                Upload File Excel / CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportMode('csv')}
+                className={`rounded-lg px-3 py-1.5 ${
+                  importMode === 'csv'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                Tempel Teks CSV
+              </button>
+            </div>
+
+            <div className="mt-3">
+              <label className="mb-1 block text-xs font-semibold text-slate-700 dark:text-neutral-300">
+                Masukkan ke Grup Otomatis (Opsional)
+              </label>
+              <input
+                value={importTargetGroup}
+                onChange={(e) => setImportTargetGroup(e.target.value)}
+                placeholder="Misal: Reseller Jatim / Customer Syspro"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+              />
+            </div>
+
+            {importMode === 'file' ? (
+              <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-center dark:border-neutral-700 dark:bg-neutral-800/50">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50">
+                  <Upload className="h-4 w-4 text-emerald-600" />
+                  Pilih File .xlsx / .xls / .csv
+                  <input
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    onChange={(e) => void handleExcelFileUpload(e)}
+                    className="hidden"
+                  />
+                </label>
+                {importFileName && (
+                  <p className="mt-2 text-xs font-medium text-emerald-700">
+                    File: {importFileName} &bull; <strong>{importRows.length}</strong> baris nomor valid siap diimpor
+                  </p>
+                )}
+              </div>
+            ) : (
+              <textarea
+                rows={6}
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                className="mt-3 w-full rounded-xl border border-slate-200 p-3 font-mono text-xs dark:border-neutral-700 dark:bg-neutral-800"
+              />
+            )}
+
+            <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setShowCsv(false)}
@@ -667,12 +1050,163 @@ export default function ContactsAndSalesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm text-white"
+                disabled={importing || (importMode === 'file' && importRows.length === 0)}
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
               >
-                Import Sekarang
+                {importing ? 'Mengimpor...' : 'Import Sekarang'}
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showCreateGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form
+            onSubmit={handleCreateGroupSubmit}
+            className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900"
+          >
+            <h3 className="text-lg font-semibold dark:text-white">Buat Grup Kontak Baru</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Kelompokkan kontak pelanggan untuk broadcast tertarget &amp; sinkronisasi aplikasi utama.
+            </p>
+            <input
+              required
+              value={newGroupModalName}
+              onChange={(e) => setNewGroupModalName(e.target.value)}
+              placeholder="Misal: Reseller VIP, Customer Syspro, Event 2026"
+              className="mt-4 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowCreateGroup(false)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Simpan Grup
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showSyncModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-neutral-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Integrasi &amp; Sinkronisasi Kontak (Syspro POS / ERP / Webhook)
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Sinkronkan kontak dua arah antara CRM ini dan aplikasi utama Anda.
+                </p>
+              </div>
+              <button onClick={() => setShowSyncModal(false)}>
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSyncWebhook} className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700 dark:text-neutral-300">
+                  URL Webhook Penerima di Aplikasi Utama (Syspro / ERP / n8n)
+                </label>
+                <input
+                  value={webhookUrl}
+                  onChange={(e) => setWebhookUrl(e.target.value)}
+                  placeholder="https://syspro.perusahaan.com/api/crm/contacts-webhook"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-700 dark:text-neutral-300">
+                  Secret / Bearer Token Webhook (Opsional)
+                </label>
+                <PasswordInput
+                  value={webhookSecret}
+                  onChange={(e) => setWebhookSecret(e.target.value)}
+                  placeholder="Token autentikasi X-Webhook-Secret"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                />
+              </div>
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-neutral-700 dark:bg-neutral-800">
+                <input
+                  type="checkbox"
+                  checked={autoSync}
+                  onChange={(e) => setAutoSync(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-blue-600"
+                />
+                <span>
+                  Otomatis kirim webhook setiap ada kontak baru masuk / diimpor dari Excel
+                </span>
+              </label>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={pushingSync}
+                  onClick={() => void handlePushSyncNow()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${pushingSync ? 'animate-spin' : ''}`} />
+                  {pushingSync
+                    ? 'Mengirim...'
+                    : `Sinkronkan Sekarang (${selectedIds.length > 0 ? `${selectedIds.length} Terpilih` : selectedGroup === 'ALL' ? 'Semua' : selectedGroup})`}
+                </button>
+                <button
+                  type="submit"
+                  disabled={syncSaving}
+                  className="rounded-xl border border-slate-200 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {syncSaving ? 'Menyimpan...' : 'Simpan Pengaturan'}
+                </button>
+              </div>
+            </form>
+
+            <div className="mt-5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-[11px] dark:border-neutral-700 dark:bg-neutral-800">
+              <div className="font-bold text-slate-800 dark:text-neutral-200">
+                Endpoint API untuk Aplikasi Utama (Gunakan Header X-Number-Key):
+              </div>
+              <div className="mt-2 space-y-1.5 font-mono text-slate-600 dark:text-neutral-300">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">GET {API_BASE_URL}/external/contacts</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(`${API_BASE_URL}/external/contacts`);
+                      setCopiedId('get');
+                      setTimeout(() => setCopiedId(''), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                  >
+                    {copiedId === 'get' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    Salin
+                  </button>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate">POST {API_BASE_URL}/external/contacts/sync</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(`${API_BASE_URL}/external/contacts/sync`);
+                      setCopiedId('post');
+                      setTimeout(() => setCopiedId(''), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 text-blue-600 hover:underline"
+                  >
+                    {copiedId === 'post' ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                    Salin
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
     </AppShell>

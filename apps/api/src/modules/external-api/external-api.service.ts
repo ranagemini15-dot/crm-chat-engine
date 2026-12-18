@@ -284,6 +284,77 @@ export class ExternalApiService implements OnModuleDestroy {
     };
   }
 
+  async listContacts(params: { tenantId: string; group?: string; limit: number }) {
+    const rows = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      return tx
+        .select({
+          id: contacts.id,
+          phone: contacts.phone,
+          name: contacts.name,
+          email: contacts.email,
+          tags: contacts.tags,
+          leadScore: contacts.leadScore,
+          optInBroadcast: contacts.optInBroadcast,
+          updatedAt: contacts.updatedAt,
+        })
+        .from(contacts)
+        .limit(params.limit);
+    });
+
+    const filtered = params.group
+      ? rows.filter((c) => c.tags.includes(params.group!))
+      : rows;
+
+    return { ok: true, total: filtered.length, contacts: filtered };
+  }
+
+  async syncContactsFromApp(params: {
+    tenantId: string;
+    contacts: Array<{ phone: string; name?: string; email?: string; tags?: string[] }>;
+  }) {
+    let synced = 0;
+    await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      for (const item of params.contacts) {
+        const cleanPhone = String(item.phone ?? '').replace(/[^0-9]/g, '');
+        if (!cleanPhone || cleanPhone.length < 7) continue;
+        const cleanTags = Array.isArray(item.tags)
+          ? item.tags.map((t) => String(t).trim()).filter(Boolean)
+          : [];
+
+        const [existing] = await tx
+          .select({ id: contacts.id, tags: contacts.tags })
+          .from(contacts)
+          .where(eq(contacts.phone, cleanPhone))
+          .limit(1);
+
+        if (existing) {
+          const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...cleanTags]));
+          await tx
+            .update(contacts)
+            .set({
+              name: item.name?.trim() || undefined,
+              email: item.email?.trim() || undefined,
+              tags: mergedTags,
+              updatedAt: new Date(),
+            })
+            .where(eq(contacts.id, existing.id));
+        } else {
+          await tx.insert(contacts).values({
+            tenantId: params.tenantId,
+            phone: cleanPhone,
+            name: item.name?.trim() || null,
+            email: item.email?.trim() || null,
+            tags: cleanTags,
+            optInBroadcast: true,
+          });
+        }
+        synced++;
+      }
+    });
+
+    return { ok: true, synced };
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.transactionalQueue.close();
   }
