@@ -60,7 +60,7 @@ const DELAY_PRESETS = [
 ];
 
 export default function ChannelsPage() {
-  const { confirmDialog, toast } = useUiFeedback();
+  const { alertDialog, confirmDialog, toast } = useUiFeedback();
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>('');
@@ -196,17 +196,26 @@ export default function ChannelsPage() {
   };
 
   const handleSyncContactsChannel = async (ch: ChannelItem) => {
-    const res = await apiFetch<{ synced: number; totalFetched: number }>(
-      `/channels/${ch.id}/sync-contacts`,
-      { method: 'POST' },
-    );
-    toast(
-      `Sinkronisasi selesai: ${res.synced} kontak baru disimpan (dari ${res.totalFetched} kontak WA).`,
-      'success',
-    );
-    setNotice(
-      `Sinkronisasi selesai untuk "${ch.name}": ${res.synced} kontak baru ditambahkan ke Buku Kontak.`,
-    );
+    try {
+      const res = await apiFetch<{ synced: number; totalFetched: number }>(
+        `/channels/${ch.id}/sync-contacts`,
+        { method: 'POST' },
+      );
+      await alertDialog({
+        variant: res.synced > 0 ? 'success' : 'info',
+        title: 'Sinkronisasi Kontak WhatsApp',
+        message: `Sinkronisasi selesai untuk "${ch.name}": ${res.synced} kontak baru disimpan (dari ${res.totalFetched} kontak WA).`,
+      });
+    } catch (err) {
+      await alertDialog({
+        variant: 'error',
+        title: 'Gagal Sinkronisasi Kontak',
+        message:
+          err instanceof Error
+            ? err.message
+            : 'Tidak dapat mengambil kontak WhatsApp saat ini. Pastikan perangkat terhubung.',
+      });
+    }
   };
 
   return (

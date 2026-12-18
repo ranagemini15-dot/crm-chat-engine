@@ -1,14 +1,23 @@
 'use client';
 
-import { createContext, useCallback, useContext, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 
 type ToastType = 'success' | 'error' | 'info';
+type AlertVariant = 'info' | 'success' | 'warning' | 'error';
 
 interface ToastItem {
   id: number;
   message: string;
   type: ToastType;
+}
+
+interface AlertOptions {
+  title?: string;
+  message: string;
+  detail?: string;
+  variant?: AlertVariant;
+  confirmLabel?: string;
 }
 
 interface ConfirmOptions {
@@ -21,14 +30,47 @@ interface ConfirmOptions {
 
 interface UiFeedbackContextValue {
   toast: (message: string, type?: ToastType) => void;
+  alertDialog: (options: AlertOptions | string) => Promise<void>;
   confirmDialog: (options: ConfirmOptions | string) => Promise<boolean>;
 }
 
 const UiFeedbackContext = createContext<UiFeedbackContextValue | null>(null);
 
+const ALERT_STYLES: Record<
+  AlertVariant,
+  { badge: string; button: string; defaultTitle: string; Icon: typeof Info }
+> = {
+  info: {
+    badge: 'bg-blue-50 text-blue-600 ring-1 ring-blue-200/70',
+    button: 'bg-blue-600 hover:bg-blue-700',
+    defaultTitle: 'Informasi Sistem',
+    Icon: Info,
+  },
+  success: {
+    badge: 'bg-emerald-50 text-emerald-600 ring-1 ring-emerald-200/70',
+    button: 'bg-emerald-600 hover:bg-emerald-700',
+    defaultTitle: 'Berhasil',
+    Icon: CheckCircle2,
+  },
+  warning: {
+    badge: 'bg-amber-50 text-amber-600 ring-1 ring-amber-200/70',
+    button: 'bg-amber-600 hover:bg-amber-700',
+    defaultTitle: 'Peringatan',
+    Icon: AlertTriangle,
+  },
+  error: {
+    badge: 'bg-rose-50 text-rose-600 ring-1 ring-rose-200/70',
+    button: 'bg-rose-600 hover:bg-rose-700',
+    defaultTitle: 'Terjadi Kendala',
+    Icon: XCircle,
+  },
+};
+
 export function UiFeedbackProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [alertState, setAlertState] = useState<AlertOptions | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmOptions | null>(null);
+  const alertResolverRef = useRef<(() => void) | null>(null);
   const resolverRef = useRef<((value: boolean) => void) | null>(null);
 
   const toast = useCallback((message: string, type: ToastType = 'info') => {
@@ -37,6 +79,23 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3500);
+  }, []);
+
+  const alertDialog = useCallback((options: AlertOptions | string): Promise<void> => {
+    const normalized: AlertOptions =
+      typeof options === 'string' ? { message: options, variant: 'info' } : options;
+    setAlertState(normalized);
+    return new Promise<void>((resolve) => {
+      alertResolverRef.current = resolve;
+    });
+  }, []);
+
+  const closeAlert = useCallback(() => {
+    setAlertState(null);
+    if (alertResolverRef.current) {
+      alertResolverRef.current();
+      alertResolverRef.current = null;
+    }
   }, []);
 
   const confirmDialog = useCallback((options: ConfirmOptions | string): Promise<boolean> => {
@@ -48,16 +107,30 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
     });
   }, []);
 
-  const closeConfirm = (result: boolean) => {
+  const closeConfirm = useCallback((result: boolean) => {
     setConfirmState(null);
     if (resolverRef.current) {
       resolverRef.current(result);
       resolverRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (!alertState && !confirmState) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (alertState) closeAlert();
+        if (confirmState) closeConfirm(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [alertState, confirmState, closeAlert, closeConfirm]);
+
+  const alertCfg = alertState ? ALERT_STYLES[alertState.variant ?? 'info'] : null;
 
   return (
-    <UiFeedbackContext.Provider value={{ toast, confirmDialog }}>
+    <UiFeedbackContext.Provider value={{ toast, alertDialog, confirmDialog }}>
       {children}
 
       {/* Floating Toasts */}
@@ -91,39 +164,88 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
         ))}
       </div>
 
-      {/* Modern Confirmation Modal */}
+      {/* Standard System Alert / Warning Modal */}
+      {alertState && alertCfg && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${alertCfg.badge}`}
+              >
+                <alertCfg.Icon className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  {alertState.title || alertCfg.defaultTitle}
+                </h3>
+                <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-neutral-300">
+                  {alertState.message}
+                </p>
+                {alertState.detail && (
+                  <div className="mt-2.5 rounded-xl border border-slate-200/80 bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300">
+                    {alertState.detail}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end">
+              <button
+                type="button"
+                autoFocus
+                onClick={closeAlert}
+                className={`rounded-xl px-5 py-2 text-xs font-semibold text-white shadow-xs transition ${alertCfg.button}`}
+              >
+                {alertState.confirmLabel || 'Mengerti'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Standard Confirmation Modal */}
       {confirmState && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <div className="flex items-start gap-3">
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="flex items-start gap-3.5">
               <div
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${
                   confirmState.danger !== false
-                    ? 'bg-rose-50 text-rose-600'
-                    : 'bg-blue-50 text-blue-600'
+                    ? 'bg-rose-50 text-rose-600 ring-1 ring-rose-200/70'
+                    : 'bg-blue-50 text-blue-600 ring-1 ring-blue-200/70'
                 }`}
               >
                 <AlertTriangle className="h-5 w-5" />
               </div>
-              <div>
-                <h3 className="text-base font-bold text-slate-900">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
                   {confirmState.title || 'Konfirmasi Tindakan'}
                 </h3>
-                <p className="mt-1 text-sm text-slate-600">{confirmState.message}</p>
+                <p className="mt-1 whitespace-pre-line text-sm leading-relaxed text-slate-600 dark:text-neutral-300">
+                  {confirmState.message}
+                </p>
               </div>
             </div>
             <div className="mt-6 flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => closeConfirm(false)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
               >
                 {confirmState.cancelLabel || 'Batal'}
               </button>
               <button
                 type="button"
+                autoFocus
                 onClick={() => closeConfirm(true)}
-                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white ${
+                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition ${
                   confirmState.danger !== false
                     ? 'bg-rose-600 hover:bg-rose-700'
                     : 'bg-blue-600 hover:bg-blue-700'
@@ -144,6 +266,7 @@ export function useUiFeedback(): UiFeedbackContextValue {
   if (!ctx) {
     return {
       toast: () => {},
+      alertDialog: async () => {},
       confirmDialog: async () => true,
     };
   }

@@ -83,3 +83,23 @@ Menu Sidebar dikelompokkan secara intuitif:
    * Halaman khusus yang ramah developer maupun pemilik bisnis: daftar `API Key` & `Number Key`, **Tester Kirim Nota/Pesan Langsung** (form uji coba kirim pesan/PDF), dokumentasi contoh siap pakai (cURL, PHP/Laravel, Node.js, n8n), dan **Log Pengiriman API** (melihat status nota POS yang sukses/gagal terkirim).
 8. **Pengaturan & Tim (Admin Panel):**
    * Manajemen User/Tim, Pengaturan Zona Waktu & Alert Nomor Offline, serta Info Paket/Kuota SaaS.
+
+---
+
+## 4. Standar Modal Peringatan, Konfirmasi & Notifikasi (`UiFeedback`)
+
+Seluruh halaman dan komponen frontend **wajib** menggunakan sistem dialog standar dari [UiFeedback.tsx](file:///d:/AntiGravity/crm-chat-engine/apps/web/src/components/UiFeedback.tsx) melalui hook `useUiFeedback()`. **Dilarang keras** menggunakan `window.alert()`, `window.confirm()`, atau `window.prompt()` bawaan browser.
+
+1. **`alertDialog({ title, message, detail?, variant, confirmLabel? })` — Modal Peringatan & Informasi Standar:**
+   * Digunakan untuk seluruh **peringatan (`warning`)**, **error sistem/validasi (`error`)**, **informasi penting (`info`)**, dan **hasil aksi penting (`success`)** yang perlu dibaca dan dikonfirmasi pengguna.
+   * **Varian Ikon & Warna Standar:**
+     * `info`: Royal Blue (`bg-blue-50 text-blue-600`, tombol `bg-blue-600`)
+     * `success`: Emerald (`bg-emerald-50 text-emerald-600`, tombol `bg-emerald-600`)
+     * `warning`: Amber (`bg-amber-50 text-amber-600`, tombol `bg-amber-600`)
+     * `error`: Soft Rose (`bg-rose-50 text-rose-600`, tombol `bg-rose-600`)
+   * **Struktur Visual Modal:** Backdrop `bg-slate-900/50 backdrop-blur-xs`, kontainer `max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl`, ikon badge `h-10 w-10 rounded-xl`, judul tegas, pesan Bahasa Indonesia yang manusiawi & solutif, tombol tutup/mengerti di kanan bawah, serta mendukung tombol `Escape`.
+2. **`confirmDialog({ title, message, confirmLabel?, cancelLabel?, danger? })` — Modal Konfirmasi Tindakan:**
+   * Wajib dipakai sebelum tindakan destruktif (hapus data, putus koneksi `Disconnect`, suspend tenant) atau perubahan krusial.
+   * `danger: true` (default) memakai aksen merah (`bg-rose-600`), sedangkan konfirmasi non-destruktif (`danger: false`) memakai Royal Blue (`bg-blue-600`).
+3. **`toast(message, type)` — Notifikasi Ringan Non-Blocking:**
+   * Hanya digunakan untuk umpan balik singkat yang tidak menghambat alur kerja (misal *"Berhasil disalin!"*).
