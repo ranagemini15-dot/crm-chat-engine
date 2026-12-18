@@ -7,6 +7,7 @@ import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
 import { type TenantAiApiKeyItem, tenants } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 class BusinessHoursDto {
   @IsInt()
@@ -67,7 +68,8 @@ class UpdateAiKeyDto {
 }
 
 @Controller('settings')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin')
 export class SettingsController {
   constructor(
     private readonly databaseService: DatabaseService,

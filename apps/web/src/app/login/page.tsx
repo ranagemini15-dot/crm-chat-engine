@@ -75,6 +75,12 @@ export default function LoginPage() {
             {loading ? 'Memproses...' : 'Masuk Sekarang'}
           </button>
         </form>
+        <p className="mt-5 text-center text-xs text-slate-500">
+          Belum punya workspace perusahaan?{' '}
+          <a href="/register" className="font-semibold text-blue-600 hover:underline">
+            Daftar Baru
+          </a>
+        </p>
       </div>
     </div>
   );

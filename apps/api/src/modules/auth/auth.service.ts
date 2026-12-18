@@ -1,5 +1,5 @@
-import { scryptSync, timingSafeEqual } from 'crypto';
-import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { randomBytes, scryptSync, timingSafeEqual } from 'crypto';
+import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { eq, sql } from 'drizzle-orm';
@@ -14,6 +14,84 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService,
   ) {}
+
+  async registerTenant(params: {
+    companyName: string;
+    fullName: string;
+    email: string;
+    password: string;
+  }) {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const shortId = `${params.companyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 6) || 'org'}_${randomBytes(3).toString('hex')}`;
+    const apiKey = `wb_${randomBytes(16).toString('hex')}`;
+    const salt = randomBytes(16).toString('hex');
+    const passwordHash = `${salt}:${scryptSync(params.password, salt, 64).toString('hex')}`;
+
+    let row: {
+      tenant_id: string;
+      user_id: string;
+      email: string;
+      full_name: string;
+      role: string;
+    } | undefined;
+
+    try {
+      const res = await this.databaseService.db.execute<{
+        tenant_id: string;
+        user_id: string;
+        email: string;
+        full_name: string;
+        role: string;
+      }>(
+        sql`SELECT * FROM register_tenant_workspace(${params.companyName.trim()}, ${shortId}, ${apiKey}, ${params.fullName.trim()}, ${cleanEmail}, ${passwordHash})`,
+      );
+      row = res.rows[0];
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('EMAIL_EXISTS')) {
+        throw new BadRequestException('Email tersebut sudah terdaftar.');
+      }
+      throw err;
+    }
+
+    if (!row) {
+      throw new BadRequestException('Gagal mendaftarkan workspace baru.');
+    }
+
+    const payload: JwtUserPayload = {
+      sub: row.user_id,
+      tenantId: row.tenant_id,
+      email: row.email,
+      role: row.role,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload, {
+      secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+      expiresIn: '12h',
+    });
+
+    const refreshToken = await this.jwtService.signAsync(
+      { ...payload, type: 'refresh' },
+      {
+        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        expiresIn: '7d',
+      },
+    );
+
+    return {
+      accessToken,
+      refreshToken,
+      user: {
+        id: row.user_id,
+        tenantId: row.tenant_id,
+        email: row.email,
+        fullName: row.full_name,
+        role: row.role,
+      },
+    };
+  }
 
   async login(email: string, password: string) {
     const res = await this.databaseService.db.execute<{

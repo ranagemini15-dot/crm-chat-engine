@@ -20,6 +20,7 @@ import {
   contacts,
 } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 const actionSchema = z.object({
   type: z.enum([
@@ -49,7 +50,8 @@ const workflowSchema = z.object({
 });
 
 @Controller('workflows')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class WorkflowsController {
   constructor(private readonly databaseService: DatabaseService) {}
 

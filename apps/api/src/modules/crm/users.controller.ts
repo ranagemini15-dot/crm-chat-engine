@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -15,8 +16,9 @@ import {
 import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
 import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
-import { users } from '../../database/schema';
+import { auditLogs, users } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 class CreateUserDto {
   @IsString()
@@ -30,8 +32,8 @@ class CreateUserDto {
   password!: string;
 
   @IsOptional()
-  @IsIn(['owner', 'admin', 'agent'])
-  role?: 'owner' | 'admin' | 'agent';
+  @IsIn(['owner', 'admin', 'supervisor', 'agent'])
+  role?: 'owner' | 'admin' | 'supervisor' | 'agent';
 
   @IsOptional()
   @IsBoolean()
@@ -53,8 +55,8 @@ class UpdateUserDto {
   password?: string;
 
   @IsOptional()
-  @IsIn(['owner', 'admin', 'agent'])
-  role?: 'owner' | 'admin' | 'agent';
+  @IsIn(['owner', 'admin', 'supervisor', 'agent'])
+  role?: 'owner' | 'admin' | 'supervisor' | 'agent';
 
   @IsOptional()
   @IsBoolean()
@@ -62,7 +64,8 @@ class UpdateUserDto {
 }
 
 @Controller('users')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin')
 export class UsersController {
   constructor(private readonly databaseService: DatabaseService) {}
 
@@ -85,6 +88,17 @@ export class UsersController {
         })
         .from(users)
         .orderBy(desc(users.createdAt));
+    });
+  }
+
+  @Get('audit-logs')
+  async getAuditLogs(@Req() req: AuthenticatedRequest) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      return tx
+        .select()
+        .from(auditLogs)
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(100);
     });
   }
 
@@ -121,6 +135,17 @@ export class UsersController {
           isActive: users.isActive,
           createdAt: users.createdAt,
         });
+
+      await tx.insert(auditLogs).values({
+        tenantId,
+        actorUserId: req.user?.sub ?? null,
+        actorEmail: req.user?.email ?? null,
+        action: 'user.created',
+        targetType: 'user',
+        targetId: created.id,
+        metadata: { email: created.email, role: created.role },
+      });
+
       return created;
     });
   }
@@ -135,6 +160,9 @@ export class UsersController {
       const [existing] = await tx.select().from(users).where(eq(users.id, id)).limit(1);
       if (!existing) {
         throw new NotFoundException('Pengguna tidak ditemukan.');
+      }
+      if (existing.role === 'owner' && req.user?.role !== 'owner') {
+        throw new ForbiddenException('Hanya Owner yang dapat mengubah akun Owner.');
       }
 
       const [updated] = await tx
@@ -156,6 +184,17 @@ export class UsersController {
           isActive: users.isActive,
           createdAt: users.createdAt,
         });
+
+      await tx.insert(auditLogs).values({
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub ?? null,
+        actorEmail: req.user?.email ?? null,
+        action: 'user.updated',
+        targetType: 'user',
+        targetId: updated.id,
+        metadata: { email: updated.email, role: updated.role, isActive: updated.isActive },
+      });
+
       return updated;
     });
   }
@@ -166,13 +205,26 @@ export class UsersController {
       throw new BadRequestException('Tidak dapat menghapus akun yang sedang Anda gunakan.');
     }
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const deleted = await tx
-        .delete(users)
-        .where(eq(users.id, id))
-        .returning({ id: users.id });
-      if (deleted.length === 0) {
+      const [existing] = await tx.select({ role: users.role, email: users.email }).from(users).where(eq(users.id, id)).limit(1);
+      if (!existing) {
         throw new NotFoundException('Pengguna tidak ditemukan.');
       }
+      if (existing.role === 'owner') {
+        throw new ForbiddenException('Akun Owner utama tidak dapat dihapus.');
+      }
+
+      await tx.delete(users).where(eq(users.id, id));
+
+      await tx.insert(auditLogs).values({
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub ?? null,
+        actorEmail: req.user?.email ?? null,
+        action: 'user.deleted',
+        targetType: 'user',
+        targetId: id,
+        metadata: { email: existing.email },
+      });
+
       return { deleted: true, id };
     });
   }

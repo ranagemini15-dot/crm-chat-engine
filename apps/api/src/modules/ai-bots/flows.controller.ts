@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, waFlows, waFlowSubmissions } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 const flowStepSchema = z.object({
   key: z
@@ -51,7 +52,8 @@ const waFlowSchema = z.object({
 });
 
 @Controller('flows')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class FlowsController {
   constructor(private readonly databaseService: DatabaseService) {}
 

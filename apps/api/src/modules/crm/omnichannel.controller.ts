@@ -18,6 +18,7 @@ import { ChannelStatus } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { omnichannelConnectors, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 const connectorSchema = z.object({
   channelType: z.enum([
@@ -36,7 +37,8 @@ const connectorSchema = z.object({
 });
 
 @Controller('omnichannel')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class OmnichannelController {
   constructor(private readonly databaseService: DatabaseService) {}
 

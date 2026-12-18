@@ -39,21 +39,28 @@ import {
 import { apiFetch, clearAuthSession, getAuthToken, getStoredUser, type StoredUser } from '@/lib/api';
 import { findHelpTopicByRoute, HELP_TOPICS } from '@/lib/help-manual';
 
-const NAV_GROUPS = [
+interface NavItem {
+  href: string;
+  label: string;
+  icon: typeof LayoutDashboard;
+  allowedRoles?: string[];
+}
+
+const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
   {
     group: 'Utama',
     items: [
       { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone },
-      { href: '/omnichannel', label: 'Saluran Omnichannel', icon: Globe },
+      { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/omnichannel', label: 'Saluran Omnichannel', icon: Globe, allowedRoles: ['owner', 'admin', 'supervisor'] },
     ],
   },
   {
     group: 'Komunikasi & Sales',
     items: [
       { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
-      { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone },
-      { href: '/ctwa', label: 'Iklan WA (CTWA)', icon: MousePointerClick },
+      { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/ctwa', label: 'Iklan WA (CTWA)', icon: MousePointerClick, allowedRoles: ['owner', 'admin', 'supervisor'] },
       { href: '/commerce', label: 'Commerce & Order', icon: ShoppingBag },
       { href: '/loyalty', label: 'Loyalty & Poin', icon: Award },
       { href: '/contacts', label: 'Kontak & Sales', icon: Users },
@@ -62,19 +69,19 @@ const NAV_GROUPS = [
   {
     group: 'Otomatisasi & Sistem',
     items: [
-      { href: '/bots', label: 'Otak AI (Bot Studio)', icon: Bot },
-      { href: '/flows', label: 'WhatsApp Flows', icon: Workflow },
-      { href: '/workflows', label: 'Automasi Workflow', icon: GitBranch },
+      { href: '/bots', label: 'Otak AI (Bot Studio)', icon: Bot, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/flows', label: 'WhatsApp Flows', icon: Workflow, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/workflows', label: 'Automasi Workflow', icon: GitBranch, allowedRoles: ['owner', 'admin', 'supervisor'] },
       { href: '/reports', label: 'Laporan & SLA', icon: BarChart3 },
-      { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug },
-      { href: '/settings', label: 'Pengaturan', icon: Settings },
+      { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug, allowedRoles: ['owner', 'admin'] },
+      { href: '/settings', label: 'Pengaturan', icon: Settings, allowedRoles: ['owner', 'admin'] },
     ],
   },
   {
     group: 'Admin Panel',
     items: [
       { href: '/help', label: 'Buku Panduan', icon: BookOpen },
-      { href: '/users', label: 'Manajemen User', icon: ShieldCheck },
+      { href: '/users', label: 'Manajemen User', icon: ShieldCheck, allowedRoles: ['owner', 'admin'] },
     ],
   },
 ];
@@ -245,7 +252,14 @@ export function AppShell({
         </div>
 
         <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
-          {NAV_GROUPS.map((section) => (
+          {NAV_GROUPS.map((section) => {
+            const visibleItems = section.items.filter(
+              (item) =>
+                !item.allowedRoles ||
+                item.allowedRoles.includes((user.role || 'agent').toLowerCase()),
+            );
+            if (visibleItems.length === 0) return null;
+            return (
             <div key={section.group}>
               {!collapsed && (
                 <div className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -253,7 +267,7 @@ export function AppShell({
                 </div>
               )}
               <ul className="space-y-1">
-                {section.items.map((item) => {
+                {visibleItems.map((item) => {
                   const Icon = item.icon;
                   const active =
                     item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
@@ -300,7 +314,8 @@ export function AppShell({
                 })}
               </ul>
             </div>
-          ))}
+            );
+          })}
         </nav>
 
         <div className="border-t border-slate-100 p-3.5 dark:border-neutral-800">
@@ -310,8 +325,13 @@ export function AppShell({
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1">
-                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
-                  {user.fullName}
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                    {user.fullName}
+                  </span>
+                  <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-blue-700">
+                    {user.role || 'agent'}
+                  </span>
                 </div>
                 <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                   {user.email}

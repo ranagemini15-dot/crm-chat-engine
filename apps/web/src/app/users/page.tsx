@@ -9,13 +9,24 @@ interface UserItem {
   id: string;
   fullName: string;
   email: string;
-  role: 'owner' | 'admin' | 'agent' | string;
+  role: 'owner' | 'admin' | 'supervisor' | 'agent' | string;
   isActive: boolean;
+  createdAt: string;
+}
+
+interface AuditLogItem {
+  id: string;
+  actorEmail: string | null;
+  action: string;
+  targetType: string | null;
+  targetId: string | null;
+  metadata: Record<string, unknown>;
   createdAt: string;
 }
 
 export default function UsersPage() {
   const [users, setUsers] = useState<UserItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string>('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -25,14 +36,18 @@ export default function UsersPage() {
   const [editingUser, setEditingUser] = useState<UserItem | null>(null);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'owner' | 'admin' | 'agent'>('agent');
+  const [role, setRole] = useState<'owner' | 'admin' | 'supervisor' | 'agent'>('agent');
   const [password, setPassword] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [saving, setSaving] = useState(false);
 
   const loadUsers = async () => {
-    const res = await apiFetch<UserItem[]>('/users');
+    const [res, logsRes] = await Promise.all([
+      apiFetch<UserItem[]>('/users'),
+      apiFetch<AuditLogItem[]>('/users/audit-logs').catch(() => []),
+    ]);
     setUsers(res);
+    setAuditLogs(logsRes ?? []);
   };
 
   useEffect(() => {
@@ -56,7 +71,7 @@ export default function UsersPage() {
     setEditingUser(u);
     setFullName(u.fullName);
     setEmail(u.email);
-    setRole((u.role as 'owner' | 'admin' | 'agent') || 'agent');
+    setRole((u.role as 'owner' | 'admin' | 'supervisor' | 'agent') || 'agent');
     setPassword('');
     setIsActive(u.isActive);
     setError('');
@@ -260,6 +275,58 @@ export default function UsersPage() {
         </div>
       </div>
 
+      {/* Security Audit Log */}
+      <div className="mt-6 rounded-2xl border border-slate-200/80 bg-white dark:border-neutral-800 dark:bg-neutral-900">
+        <div className="border-b border-slate-200 px-6 py-4 dark:border-neutral-800">
+          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+            Audit Log Keamanan & RBAC
+          </h3>
+          <p className="text-xs text-slate-500">
+            Catatan aktivitas sensitif (pendaftaran workspace, tambah/ubah/hapus user & peran)
+          </p>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-slate-100 bg-slate-50/70 text-slate-500">
+              <tr>
+                <th className="px-6 py-2.5">Waktu</th>
+                <th className="px-6 py-2.5">Aktor</th>
+                <th className="px-6 py-2.5">Aksi</th>
+                <th className="px-6 py-2.5">Detail</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {auditLogs.length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="px-6 py-6 text-center text-slate-400">
+                    Belum ada catatan audit.
+                  </td>
+                </tr>
+              ) : (
+                auditLogs.slice(0, 20).map((log) => (
+                  <tr key={log.id}>
+                    <td className="px-6 py-2.5 text-slate-500">
+                      {new Date(log.createdAt).toLocaleString('id-ID')}
+                    </td>
+                    <td className="px-6 py-2.5 font-medium text-slate-800">
+                      {log.actorEmail || 'system'}
+                    </td>
+                    <td className="px-6 py-2.5">
+                      <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
+                        {log.action}
+                      </span>
+                    </td>
+                    <td className="px-6 py-2.5 text-slate-600">
+                      {JSON.stringify(log.metadata)}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       {showModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
           <form
@@ -312,10 +379,13 @@ export default function UsersPage() {
                 <label className="mb-1 block text-xs font-medium text-slate-700">Role</label>
                 <select
                   value={role}
-                  onChange={(e) => setRole(e.target.value as 'owner' | 'admin' | 'agent')}
+                  onChange={(e) =>
+                    setRole(e.target.value as 'owner' | 'admin' | 'supervisor' | 'agent')
+                  }
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
                 >
                   <option value="agent">Agent (CS / Sales)</option>
+                  <option value="supervisor">Supervisor (Operasional & Bot)</option>
                   <option value="admin">Admin</option>
                   <option value="owner">Owner</option>
                 </select>
