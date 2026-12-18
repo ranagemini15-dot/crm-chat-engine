@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Plus, RefreshCw, Send, Sparkles } from 'lucide-react';
+import { AlertTriangle, Calendar, Plus, RefreshCw, Send, Sparkles } from 'lucide-react';
 import type { CtaAction, CtaFallbackMode, CtaType } from '@crm/shared';
 import { AppShell } from '@/components/AppShell';
 import { CampaignStatusBadge } from '@/components/StatusPill';
@@ -14,6 +14,7 @@ interface CampaignItem {
   totalTargets: number;
   sentCount: number;
   failedCount: number;
+  createdAt?: string;
 }
 
 interface ChannelOption {
@@ -40,6 +41,35 @@ export default function BroadcastsPage() {
   const [minDelaySec, setMinDelaySec] = useState(15);
   const [maxDelaySec, setMaxDelaySec] = useState(45);
   const [notice, setNotice] = useState('');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [activePreset, setActivePreset] = useState<'all' | 'today' | '7d' | '30d' | 'month'>('all');
+
+  const applyDatePreset = (preset: 'all' | 'today' | '7d' | '30d' | 'month') => {
+    setActivePreset(preset);
+    if (preset === 'all') {
+      setStartDate('');
+      setEndDate('');
+      return;
+    }
+    const now = new Date();
+    const end = now.toISOString().slice(0, 10);
+    const startObj = new Date(now);
+    if (preset === '7d') startObj.setDate(now.getDate() - 7);
+    else if (preset === '30d') startObj.setDate(now.getDate() - 30);
+    else if (preset === 'month') startObj.setDate(1);
+    setStartDate(startObj.toISOString().slice(0, 10));
+    setEndDate(end);
+  };
+
+  const filteredCampaigns = campaigns.filter((c) => {
+    if (!startDate && !endDate) return true;
+    if (!c.createdAt) return true;
+    const d = c.createdAt.slice(0, 10);
+    if (startDate && d < startDate) return false;
+    if (endDate && d > endDate) return false;
+    return true;
+  });
 
   const loadData = async () => {
     const [cRes, chRes] = await Promise.all([
@@ -406,40 +436,149 @@ export default function BroadcastsPage() {
           </div>
         </div>
       ) : (
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="border-b border-slate-100 text-xs text-slate-500">
-                <th className="pb-3">Nama Kampanye</th>
-                <th className="pb-3">Terkirim / Target</th>
-                <th className="pb-3">Status</th>
-                <th className="pb-3 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {campaigns.map((c) => (
-                <tr key={c.id}>
-                  <td className="py-3 font-medium text-slate-900">{c.name}</td>
-                  <td className="py-3 text-slate-600">
-                    {c.sentCount}/{c.totalTargets} (Gagal: {c.failedCount})
-                  </td>
-                  <td className="py-3">
-                    <CampaignStatusBadge status={c.status} />
-                  </td>
-                  <td className="py-3 text-right">
-                    {c.failedCount > 0 && (
-                      <button
-                        onClick={() => handleRetryFailed(c.id)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700"
-                      >
-                        <RefreshCw className="h-3 w-3" /> Kirim Ulang Gagal
-                      </button>
-                    )}
-                  </td>
-                </tr>
+        <div className="space-y-4">
+          {/* Date Filter & Preset Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-5 py-3.5 shadow-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-600">
+                <Calendar className="h-4 w-4 text-emerald-600" />
+                Filter Tanggal:
+              </span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => {
+                  setStartDate(e.target.value);
+                  setActivePreset('all');
+                }}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+              />
+              <span className="text-slate-400">s/d</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={(e) => {
+                  setEndDate(e.target.value);
+                  setActivePreset('all');
+                }}
+                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+              />
+              {(startDate || endDate) && (
+                <button
+                  type="button"
+                  onClick={() => applyDatePreset('all')}
+                  className="rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200"
+                >
+                  Reset
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="mr-1 text-slate-400">Preset:</span>
+              {[
+                { id: 'all', label: 'Semua' },
+                { id: 'today', label: 'Hari Ini' },
+                { id: '7d', label: '7 Hari' },
+                { id: '30d', label: '30 Hari' },
+                { id: 'month', label: 'Bulan Ini' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() =>
+                    applyDatePreset(p.id as 'all' | 'today' | '7d' | '30d' | 'month')
+                  }
+                  className={`rounded-lg px-2.5 py-1 font-medium transition ${
+                    activePreset === p.id
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {p.label}
+                </button>
               ))}
-            </tbody>
-          </table>
+            </div>
+          </div>
+
+          <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <th className="px-5 py-3.5">Judul Campaign</th>
+                  <th className="px-5 py-3.5">Progres Pengiriman</th>
+                  <th className="px-5 py-3.5">Status</th>
+                  <th className="px-5 py-3.5 text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredCampaigns.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-5 py-12 text-center">
+                      <Send className="mx-auto h-8 w-8 text-slate-300" />
+                      <p className="mt-2 text-xs text-slate-500">
+                        Belum ada aktivitas campaign broadcast pada rentang ini.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setShowWizard(true)}
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Mulai Broadcast Pertama
+                      </button>
+                    </td>
+                  </tr>
+                ) : (
+                  filteredCampaigns.map((c) => {
+                    const pct =
+                      c.totalTargets > 0
+                        ? Math.round((c.sentCount / c.totalTargets) * 100)
+                        : 0;
+                    return (
+                      <tr key={c.id} className="hover:bg-slate-50/60">
+                        <td className="px-5 py-3.5">
+                          <div className="font-semibold text-slate-900">{c.name}</div>
+                          {c.createdAt && (
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              {new Date(c.createdAt).toLocaleString('id-ID')}
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <div className="w-44">
+                            <div className="flex justify-between text-xs tabular-nums text-slate-600">
+                              <span>
+                                {c.sentCount}/{c.totalTargets} (Gagal: {c.failedCount})
+                              </span>
+                              <span className="font-semibold">{pct}%</span>
+                            </div>
+                            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                              <div
+                                className="h-full rounded-full bg-emerald-600 transition-all"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <CampaignStatusBadge status={c.status} />
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          {c.failedCount > 0 && (
+                            <button
+                              onClick={() => handleRetryFailed(c.id)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100"
+                            >
+                              <RefreshCw className="h-3 w-3" /> Kirim Ulang Gagal
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </AppShell>

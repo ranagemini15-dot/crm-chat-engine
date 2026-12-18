@@ -5,3 +5,5 @@ dist/
 *.log
 .DS_Store
 infra/volumes/
+apps/api/uploads/
+*.tsbuildinfo

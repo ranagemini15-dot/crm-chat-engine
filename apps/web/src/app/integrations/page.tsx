@@ -25,6 +25,8 @@ export default function IntegrationsPage() {
   const [logs, setLogs] = useState<ExternalLogItem[]>([]);
   const [selectedKey, setSelectedKey] = useState('');
   const [copied, setCopied] = useState(false);
+  const [copiedHeader, setCopiedHeader] = useState(false);
+  const [codeTab, setCodeTab] = useState<'curl' | 'php' | 'node' | 'n8n'>('curl');
 
   // Tester form
   const [testPhone, setTestPhone] = useState('');
@@ -46,14 +48,63 @@ export default function IntegrationsPage() {
     void loadData();
   }, []);
 
+  const nk = selectedKey || 'nk_kunci_nomor_anda';
   const curlSnippet = `curl -X POST ${API_BASE_URL}/external/send-invoice \\
   -H "Content-Type: application/json" \\
-  -H "X-Number-Key: ${selectedKey || 'nk_kunci_nomor_anda'}" \\
+  -H "X-Number-Key: ${nk}" \\
   -H "Idempotency-Key: INV-2026-001" \\
   -d '{"phone":"628123456789","invoiceNumber":"INV-2026-001","pdfUrl":"https://pos.anda.com/nota.pdf"}'`;
 
+  const phpSnippet = `<?php
+$response = Http::withHeaders([
+    'X-Number-Key' => '${nk}',
+    'Idempotency-Key' => 'INV-2026-001',
+])->post('${API_BASE_URL}/external/send-invoice', [
+    'phone' => '628123456789',
+    'invoiceNumber' => 'INV-2026-001',
+    'pdfUrl' => 'https://pos.anda.com/nota.pdf',
+]);`;
+
+  const nodeSnippet = `await fetch('${API_BASE_URL}/external/send-invoice', {
+  method: 'POST',
+  headers: {
+    'Content-Type': 'application/json',
+    'X-Number-Key': '${nk}',
+    'Idempotency-Key': 'INV-2026-001',
+  },
+  body: JSON.stringify({
+    phone: '628123456789',
+    invoiceNumber: 'INV-2026-001',
+    pdfUrl: 'https://pos.anda.com/nota.pdf',
+  }),
+});`;
+
+  const n8nSnippet = JSON.stringify(
+    {
+      method: 'POST',
+      url: `${API_BASE_URL}/external/send-invoice`,
+      headers: { 'X-Number-Key': nk, 'Idempotency-Key': '={{ $json.invoiceNumber }}' },
+      body: {
+        phone: '={{ $json.phone }}',
+        invoiceNumber: '={{ $json.invoiceNumber }}',
+        pdfUrl: '={{ $json.pdfUrl }}',
+      },
+    },
+    null,
+    2,
+  );
+
+  const activeSnippet =
+    codeTab === 'php'
+      ? phpSnippet
+      : codeTab === 'node'
+        ? nodeSnippet
+        : codeTab === 'n8n'
+          ? n8nSnippet
+          : curlSnippet;
+
   const handleCopyCurl = async () => {
-    await navigator.clipboard.writeText(curlSnippet);
+    await navigator.clipboard.writeText(activeSnippet);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
@@ -86,6 +137,131 @@ export default function IntegrationsPage() {
 
   return (
     <AppShell title="Integrasi ERP / POS">
+      {/* Kredensial Header Bar + Payload Reference */}
+      <div className="mb-6 space-y-5">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Kredensial Koneksi POS / ERP (X-Number-Key)
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Gunakan header <code className="font-mono text-emerald-700">X-Number-Key</code> untuk mengautentikasi request kirim nota/pesan dari Laravel, Node.js, Python, atau n8n.
+              </p>
+            </div>
+            <select
+              value={selectedKey}
+              onChange={(e) => setSelectedKey(e.target.value)}
+              className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700"
+            >
+              {channels.map((c) => (
+                <option key={c.id} value={c.numberKey}>
+                  {c.name} ({c.numberKey})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl bg-slate-900 px-4 py-3 font-mono text-xs text-emerald-300">
+            <span className="truncate">
+              X-Number-Key: {selectedKey || 'nk_belum_ada_nomor'}
+            </span>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!selectedKey) return;
+                await navigator.clipboard.writeText(`X-Number-Key: ${selectedKey}`);
+                setCopiedHeader(true);
+                setTimeout(() => setCopiedHeader(false), 2000);
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-800 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-700"
+            >
+              {copiedHeader ? (
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedHeader ? 'Disalin!' : 'Salin'}
+            </button>
+          </div>
+        </div>
+
+        {/* Body Payload Table */}
+        <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white">
+              POST
+            </span>
+            <code className="font-mono text-xs font-semibold text-slate-800">
+              /api/v1/external/send-invoice
+            </code>
+            <span className="text-xs text-slate-400">atau</span>
+            <code className="font-mono text-xs font-semibold text-slate-800">
+              /api/v1/external/send-message
+            </code>
+          </div>
+          <p className="mt-1 text-xs text-slate-500">
+            Prioritas tinggi (antrean transaksional): nota POS &amp; invoice ERP langsung dikirim tanpa mengantre di belakang broadcast massal.
+          </p>
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-100 text-[11px] uppercase tracking-wider text-slate-500">
+                  <th className="pb-2.5">Field</th>
+                  <th className="pb-2.5">Tipe</th>
+                  <th className="pb-2.5">Wajib</th>
+                  <th className="pb-2.5">Keterangan &amp; Contoh</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {[
+                  {
+                    field: 'phone',
+                    type: 'string',
+                    req: true,
+                    desc: 'Nomor WhatsApp tujuan (contoh: "628123456789")',
+                  },
+                  {
+                    field: 'invoiceNumber',
+                    type: 'string',
+                    req: true,
+                    desc: 'Nomor nota/invoice (contoh: "INV-2026-001")',
+                  },
+                  {
+                    field: 'pdfUrl / mediaUrl',
+                    type: 'string',
+                    req: false,
+                    desc: 'URL file PDF nota atau gambar lampiran (https://...)',
+                  },
+                  {
+                    field: 'message',
+                    type: 'string',
+                    req: false,
+                    desc: 'Teks pengantar nota. Mendukung Spintax {Halo|Hai} dan emotikon.',
+                  },
+                ].map((row) => (
+                  <tr key={row.field}>
+                    <td className="py-2.5 font-mono font-semibold text-emerald-700">{row.field}</td>
+                    <td className="py-2.5 text-slate-500">{row.type}</td>
+                    <td className="py-2.5">
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                          row.req
+                            ? 'bg-rose-50 text-rose-600'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {row.req ? 'YA' : 'Opsional'}
+                      </span>
+                    </td>
+                    <td className="py-2.5 text-slate-600">{row.desc}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Left: Snippet + Number Key */}
         <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
@@ -108,14 +284,36 @@ export default function IntegrationsPage() {
             ))}
           </select>
 
-          <div className="relative mt-4 rounded-xl bg-slate-900 p-4 text-xs text-emerald-300">
-            <pre className="overflow-x-auto whitespace-pre-wrap">{curlSnippet}</pre>
+          <div className="mt-4 flex flex-wrap gap-1.5">
+            {[
+              { id: 'curl', label: 'cURL' },
+              { id: 'php', label: 'PHP / Laravel' },
+              { id: 'node', label: 'Node.js' },
+              { id: 'n8n', label: 'n8n HTTP' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setCodeTab(t.id as 'curl' | 'php' | 'node' | 'n8n')}
+                className={`rounded-lg px-3 py-1 text-xs font-semibold transition ${
+                  codeTab === t.id
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative mt-3 rounded-xl bg-slate-900 p-4 text-xs text-emerald-300">
+            <pre className="overflow-x-auto whitespace-pre-wrap">{activeSnippet}</pre>
             <button
               onClick={handleCopyCurl}
               className="mt-3 inline-flex items-center gap-1 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
             >
               {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Berhasil Disalin!' : 'Salin Contoh'}
+              {copied ? 'Berhasil Disalin!' : 'Salin Kode'}
             </button>
           </div>
         </div>

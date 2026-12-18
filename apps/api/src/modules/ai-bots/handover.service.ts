@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { ActiveHandler, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, conversations } from '../../database/schema';
+import { contacts, conversations, users } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
@@ -24,12 +24,26 @@ export class HandoverService {
     reason: string;
     notifyCustomer?: boolean;
   }): Promise<void> {
+    let assignedAgent: { id: string; fullName: string } | undefined;
+
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      const activeAgents = await tx
+        .select({ id: users.id, fullName: users.fullName })
+        .from(users)
+        .where(eq(users.isActive, true));
+
+      if (activeAgents.length > 0) {
+        const rrIdx = await this.redisService.client.incr(`handover_rr:${params.tenantId}`);
+        assignedAgent = activeAgents[(rrIdx - 1) % activeAgents.length];
+      }
+
       await tx
         .update(conversations)
         .set({
           activeHandler: ActiveHandler.HUMAN,
           handoverReason: params.reason,
+          ticketStatus: 'open',
+          ...(assignedAgent ? { assignedAgentId: assignedAgent.id } : {}),
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, params.conversationId));
@@ -61,6 +75,8 @@ export class HandoverService {
       phone: params.phone,
       reason: params.reason,
       activeHandler: ActiveHandler.HUMAN,
+      assignedAgentId: assignedAgent?.id ?? null,
+      assignedAgentName: assignedAgent?.fullName ?? null,
     });
   }
 

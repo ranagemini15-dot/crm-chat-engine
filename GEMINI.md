@@ -31,16 +31,17 @@ Dokumen ini adalah **Single Source of Truth** bagi AI Agent (di chat maupun di A
 
 ---
 
-## 3. Skema UI/UX & Design System (Ramah Pengguna Non-Teknis)
+## 3. Skema UI/UX & Design System (Mekari Qontak Workspace)
 
-Antarmuka mengadopsi **Gaya Khas "Emerald Command Workspace"**: bersih, lega (*generous whitespace*), kontras jelas, dan dirancang agar staf admin/kasir/CS non-teknis bisa langsung paham dalam 5 detik pertama tanpa pelatihan rumit.
+Antarmuka mengadopsi **Gaya Khas "Mekari Qontak Workspace"**: bersih, lega (*generous whitespace*), sidebar terang profesional, kontras jelas, dan dirancang agar staf admin/kasir/CS non-teknis bisa langsung paham dalam 5 detik pertama tanpa pelatihan rumit.
 
 ### A. Visual & Token Desain
 * **Framework:** Next.js App Router + Tailwind CSS + `shadcn/ui` + Lucide Icons.
-* **Tema:** Default Light Canvas + **Dark Navy Sidebar (`#0F172A`)** untuk menciptakan hierarki navigasi yang tegas dan tidak melelahkan mata.
+* **Tema:** Default Light Canvas (`#F8FAFC`) + **Light Clean Sidebar (`#FFFFFF`)** dengan garis pemisah tipis (`border-slate-200`) ala Mekari Qontak.
 * **Palet Warna Khas:**
-  * **Primary Action & Active Menu:** Emerald Green (`#059669` / `#10B981`) — hangat, familiar dengan WhatsApp, dan jelas sebagai tombol aksi utama.
-  * **Hero Welcome Banner:** Gradient Emerald-Teal (`from-emerald-600 to-teal-700`) di bagian atas Dashboard.
+  * **Primary Action & Active Menu:** Royal Blue (`#2563EB`) dengan sorotan menu aktif biru lembut (`bg-blue-50 text-blue-700`).
+  * **Hero Welcome Banner:** Gradient Royal Blue-Indigo (`from-blue-600 to-indigo-700`) di bagian atas Dashboard.
+  * **WhatsApp & Connected Indicator:** Emerald Green (`#059669`) tetap digunakan khusus untuk indikator WhatsApp *Terhubung (Online)* dan tombol *Scan QR*.
   * **Canvas Background:** Soft Slate (`#F8FAFC`) dengan kartu putih (`#FFFFFF`), sudut membulat lembut (`rounded-2xl`), dan border tipis (`border-slate-200/80`).
   * **Status Pill (Indikator Warna Universal):**
     * `Terhubung (Online)`: Hijau (`bg-emerald-50 text-emerald-700` + dot hijau berdenyut)
@@ -50,13 +51,13 @@ Antarmuka mengadopsi **Gaya Khas "Emerald Command Workspace"**: bersih, lega (*g
     * **Badge Penangan Chat:** `Bot Sales` (Indigo) | `Bot Marketing` (Amber) | `Bot CS` (Sky) | `Admin` (Emerald)
 
 ### B. Prinsip Ramah Pengguna Non-Teknis (*Low-Level UX Rules*)
-1. **Satu Layar, Satu Fokus Aksi:** Tombol aksi utama di kanan atas selalu berwarna hijau solid dengan ikon `+` (misal: `+ Tambah Nomor`, `+ Buat Broadcast`, `+ Tambah Kontak`).
+1. **Satu Layar, Satu Fokus Aksi:** Tombol aksi utama di kanan atas selalu berwarna Royal Blue solid (`bg-blue-600`) dengan ikon `+` (misal: `+ Tambah Nomor`, `+ Buat Broadcast`, `+ Tambah Kontak`).
 2. **Panduan Langkah-demi-Langkah (*Step Wizard*):** Pembuatan Broadcast dan penyambungan Nomor WA menggunakan langkah bernomor (`1. Pilih Penerima` $\rightarrow$ `2. Tulis Pesan & Tombol` $\rightarrow$ `3. Atur Jadwal & Kirim`), bukan satu form panjang yang menakutkan.
 3. **Copy-Paste 1 Klik + Tooltip Penjelasan:** Semua `API Key`, `Number Key`, dan contoh integrasi POS/ERP memiliki tombol salin 1 klik dengan notifikasi *"Berhasil disalin!"*.
 4. **Live Preview Real-Time:** Saat mengetik pesan broadcast atau tombol CTA, pengguna langsung melihat tampilan gelembung chat WhatsApp asli di sisi kanan layar.
 5. **Status Error yang Manusiawi:** Jangan tampilkan kode error HTTP/JSON mentah ke user. Ubah menjadi pesan solusi (misal: *"Nomor WA pengirim terputus. Silakan klik 'Scan QR' lalu klik 'Kirim Ulang yang Gagal'"*).
 
-### C. Struktur Navigasi Utama (Dark Left Sidebar + Topbar)
+### C. Struktur Navigasi Utama (Light Clean Sidebar + Topbar)
 Topbar menampilkan: Judul Halaman, **Indikator Zona Waktu (`GMT+07:00 WIB` + tombol Ubah)**, Notifikasi Alert (jika ada nomor *Offline* atau chat butuh bantuan Admin), dan Profil User + tombol Keluar.
 
 Menu Sidebar dikelompokkan secara intuitif:
@@ -69,7 +70,7 @@ Menu Sidebar dikelompokkan secara intuitif:
    * Header dengan tombol operasional praktis: **`Sinkronkan Status`**, **`Update Webhook URL`**, dan **`+ Tambah Nomor Baru`**.
    * **Grid Kartu Perangkat (3 Kolom):** Setiap kartu menampilkan Nama Nomor, Status Pill (`Terhubung/Offline`), Badge Engine (`Resmi Cloud API` / `Personal QR`), **`Number Key` (`nk_...`) + tombol salin**, tombol cepat **`Atur Jeda`**, status **`Webhook Forward` (Aktif/Nonaktif + tombol atur)**, nama Pemilik/Tim, dan tombol besar **`Scan QR`** (untuk Baileys) atau **`Pengaturan Cloud`** (untuk Cloud API).
 3. **Live Chat / Inbox:**
-   * Layout **3 Kolom** sederhana: Daftar Chat (Kiri) + Ruang Chat dengan preview tombol CTA & saklar besar **"Ambil Alih Chat (Matikan Bot)"** (Tengah) + Info Singkat Pelanggan & Riwayat Nota/Deal (Kanan).
+   * Layout **3 Kolom** ala Mekari Qontak: Daftar Chat dengan avatar inisial & status tiket (Kiri) + Ruang Chat dengan tombol **`Resolve Tiket`**, saklar **"Ambil Alih Chat (Matikan Bot)"**, serta composer dengan 2 tab: **`Balas WA`** vs **`Catatan Internal`** berlatar kuning lembut (Tengah) + Info Singkat Pelanggan, Analisa AI & Properti Tiket (Kanan).
 4. **Broadcast / Blast:**
    * Daftar kampanye dengan filter status, tombol **Kirim Ulang yang Gagal**, dan laporan klik tombol CTA.
    * *Campaign Wizard (2 Kolom):* Kiri untuk form bertahap + *Interactive CTA Builder*, Kanan untuk **Live WhatsApp Preview**.

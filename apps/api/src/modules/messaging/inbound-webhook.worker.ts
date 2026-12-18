@@ -104,12 +104,16 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       );
 
       if (channelRow) {
+        const referral = this.extractCtwaReferral(job.payload.data);
+        const nfmResponseJson = this.extractNfmFlowResponse(job.payload.data);
         await this.botOrchestrator.handleInboundMessage({
           tenantId: job.tenantId,
           channelId: channelRow.id,
           phone,
           text: inboundSelection,
           actionId: resolvedActionId,
+          referral,
+          nfmResponseJson,
         });
       }
     }
@@ -170,6 +174,58 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       return firstVote[0];
     }
 
+    const interactive = message.interactiveResponseMessage as Record<string, unknown> | undefined;
+    const nativeFlow = interactive?.nativeFlowResponseMessage as Record<string, unknown> | undefined;
+    if (typeof nativeFlow?.paramsJson === 'string') {
+      return '[WhatsApp Flow Submitted]';
+    }
+
+    return undefined;
+  }
+
+  private extractCtwaReferral(data: Record<string, unknown>): {
+    sourceId?: string;
+    sourceUrl?: string;
+    headline?: string;
+    body?: string;
+    ctwaClid?: string;
+  } | undefined {
+    const directRef = data.referral as Record<string, unknown> | undefined;
+    const message = data.message as Record<string, unknown> | undefined;
+    const extended = message?.extendedTextMessage as Record<string, unknown> | undefined;
+    const contextInfo =
+      (extended?.contextInfo as Record<string, unknown> | undefined) ??
+      (message?.contextInfo as Record<string, unknown> | undefined);
+    const adReply = contextInfo?.externalAdReply as Record<string, unknown> | undefined;
+
+    const source = directRef ?? adReply;
+    if (!source) return undefined;
+
+    return {
+      sourceId: typeof source.sourceId === 'string' ? source.sourceId : undefined,
+      sourceUrl: typeof source.sourceUrl === 'string' ? source.sourceUrl : undefined,
+      headline:
+        typeof source.headline === 'string'
+          ? source.headline
+          : typeof source.title === 'string'
+            ? source.title
+            : undefined,
+      body: typeof source.body === 'string' ? source.body : undefined,
+      ctwaClid: typeof source.ctwaClid === 'string' ? source.ctwaClid : undefined,
+    };
+  }
+
+  private extractNfmFlowResponse(data: Record<string, unknown>): Record<string, unknown> | undefined {
+    const message = data.message as Record<string, unknown> | undefined;
+    const interactive = message?.interactiveResponseMessage as Record<string, unknown> | undefined;
+    const nativeFlow = interactive?.nativeFlowResponseMessage as Record<string, unknown> | undefined;
+    if (typeof nativeFlow?.paramsJson === 'string') {
+      try {
+        return JSON.parse(nativeFlow.paramsJson) as Record<string, unknown>;
+      } catch {
+        return undefined;
+      }
+    }
     return undefined;
   }
 

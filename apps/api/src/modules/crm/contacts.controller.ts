@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -13,8 +14,9 @@ import {
 import { IsArray, IsBoolean, IsEmail, IsOptional, IsString } from 'class-validator';
 import { desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
-import { contacts } from '../../database/schema';
+import { contacts, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 
 class CreateContactDto {
   @IsString()
@@ -63,7 +65,10 @@ class ImportCsvDto {
 @Controller('contacts')
 @UseGuards(JwtAuthGuard)
 export class ContactsController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly evolutionClient: EvolutionApiClient,
+  ) {}
 
   @Get()
   async list(
@@ -225,5 +230,120 @@ export class ContactsController {
     void or;
 
     return { imported };
+  }
+
+  @Post('sync-wa')
+  async syncFromWhatsApp(@Req() req: AuthenticatedRequest) {
+    const tenantId = req.tenantId!;
+    const channels = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      return tx
+        .select({
+          id: waChannels.id,
+          instanceName: waChannels.instanceName,
+          engineType: waChannels.engineType,
+          status: waChannels.status,
+        })
+        .from(waChannels);
+    });
+
+    const baileysChannels = channels.filter((c) => c.engineType === 'WHATSAPP_BAILEYS');
+    let totalChecked = 0;
+    let syncedCount = 0;
+
+    for (const ch of baileysChannels) {
+      const waList = await this.evolutionClient.fetchContacts(ch.instanceName);
+      totalChecked += waList.length;
+
+      await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        for (const item of waList) {
+          const jid = item.remoteJid || item.id || '';
+          if (!jid.endsWith('@s.whatsapp.net')) continue;
+          const phone = jid.replace(/@s\.whatsapp\.net$/, '').replace(/[^0-9]/g, '');
+          if (!phone || phone.length < 8) continue;
+
+          await tx
+            .insert(contacts)
+            .values({
+              tenantId,
+              phone,
+              name: item.pushName?.trim() || null,
+              tags: [],
+              optInBroadcast: true,
+            })
+            .onConflictDoUpdate({
+              target: [contacts.tenantId, contacts.phone],
+              set: {
+                name: item.pushName?.trim() || sql`contacts.name`,
+                updatedAt: new Date(),
+              },
+            });
+          syncedCount++;
+        }
+      });
+    }
+
+    return { syncedCount, totalChecked, instancesChecked: baileysChannels.length };
+  }
+
+  @Post('groups/rename')
+  async renameGroup(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { oldName: string; newName: string },
+  ) {
+    const oldName = body.oldName.trim();
+    const newName = body.newName.trim();
+    if (!oldName || !newName) return { updated: 0 };
+
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const rows = await tx.select().from(contacts);
+      let updated = 0;
+      for (const c of rows) {
+        if (c.tags.includes(oldName)) {
+          const nextTags = Array.from(
+            new Set(c.tags.map((t) => (t === oldName ? newName : t))),
+          );
+          await tx
+            .update(contacts)
+            .set({ tags: nextTags, updatedAt: new Date() })
+            .where(eq(contacts.id, c.id));
+          updated++;
+        }
+      }
+      return { updated };
+    });
+  }
+
+  @Delete('groups/:name')
+  async deleteGroup(@Req() req: AuthenticatedRequest, @Param('name') name: string) {
+    const target = decodeURIComponent(name).trim();
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const rows = await tx.select().from(contacts);
+      let updated = 0;
+      for (const c of rows) {
+        if (c.tags.includes(target)) {
+          const nextTags = c.tags.filter((t) => t !== target);
+          await tx
+            .update(contacts)
+            .set({ tags: nextTags, updatedAt: new Date() })
+            .where(eq(contacts.id, c.id));
+          updated++;
+        }
+      }
+      return { updated };
+    });
+  }
+
+  @Delete(':id')
+  async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const deleted = await tx
+        .delete(contacts)
+        .where(eq(contacts.id, id))
+        .returning({ id: contacts.id });
+      if (deleted.length === 0) {
+        throw new NotFoundException('Kontak tidak ditemukan.');
+      }
+      return { deleted: true, id };
+    });
   }
 }

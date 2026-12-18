@@ -204,10 +204,53 @@ export class EvolutionApiClient {
     return this.extractSendResult(raw);
   }
 
+  async sendNativeFlow(
+    instanceName: string,
+    phone: string,
+    flow: {
+      metaFlowId: string;
+      headerText: string;
+      bodyText: string;
+      ctaText: string;
+    },
+  ): Promise<EvolutionSendResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/message/sendButtons/${encodeURIComponent(instanceName)}`,
+      'POST',
+      {
+        number: phone,
+        title: flow.headerText,
+        description: flow.bodyText,
+        buttons: [
+          {
+            type: 'flow',
+            displayText: flow.ctaText,
+            flowId: flow.metaFlowId,
+            flowAction: 'navigate',
+          },
+        ],
+      },
+    );
+    return this.extractSendResult(raw);
+  }
+
   private extractSendResult(raw: Record<string, unknown>): EvolutionSendResult {
     const key = raw.key as Record<string, unknown> | undefined;
     const messageId = typeof key?.id === 'string' ? key.id : undefined;
     return { messageId, raw };
+  }
+
+  async fetchContacts(
+    instanceName: string,
+  ): Promise<Array<{ id?: string; remoteJid?: string; pushName?: string }>> {
+    try {
+      const res = await this.request<
+        Array<{ id?: string; remoteJid?: string; pushName?: string }>
+      >(`/chat/findContacts/${encodeURIComponent(instanceName)}`, 'POST', {});
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    }
   }
 
   private async request<T>(path: string, method: 'GET' | 'POST', body?: unknown): Promise<T> {

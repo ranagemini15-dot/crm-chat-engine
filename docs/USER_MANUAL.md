@@ -1,0 +1,154 @@
+# Buku Panduan Pengguna (Manual Book) — CRMChatEngineBroadcast
+
+Dokumen ini adalah panduan resmi penggunaan aplikasi **CRMChatEngineBroadcast** untuk Admin, Staf Sales, Customer Service, serta Tim Integrasi IT/ERP.
+
+> **Tips Cepat:** Di dalam aplikasi web (`http://localhost:3000`), Anda dapat menekan tombol **`F1`** di keyboard kapan saja untuk membuka **Pusat Bantuan Kontekstual** sesuai halaman yang sedang Anda buka, atau membuka menu **Buku Panduan** (`/help`).
+
+---
+
+## Daftar Isi
+1. [Persiapan & Menjalankan Sistem (Tim Teknis)](#1-persiapan--menjalankan-sistem-tim-teknis)
+2. [Login & Dashboard Utama](#2-login--dashboard-utama)
+3. [Menghubungkan Nomor WhatsApp (Hybrid Engine)](#3-menghubungkan-nomor-whatsapp-hybrid-engine)
+4. [Live Chat & AI (Inbox 3 Kolom)](#4-live-chat--ai-inbox-3-kolom)
+5. [Broadcast / Blast Massal Anti-Ban](#5-broadcast--blast-massal-anti-ban)
+6. [Iklan WhatsApp (Click-to-WhatsApp Ads / CTWA)](#6-iklan-whatsapp-click-to-whatsapp-ads--ctwa)
+7. [WhatsApp Flows (Formulir Otomatis)](#7-whatsapp-flows-formulir-otomatis)
+8. [Buku Kontak & Sales Pipeline](#8-buku-kontak--sales-pipeline)
+9. [Otak AI (Bot Studio, RAG PDF, DB/API Live & Galeri)](#9-otak-ai-bot-studio-rag-pdf-dbapi-live--galeri)
+10. [Integrasi ERP / POS (Nota & Invoice Otomatis)](#10-integrasi-erp--pos-nota--invoice-otomatis)
+11. [Pengaturan & Manajemen User](#11-pengaturan--manajemen-user)
+
+---
+
+## 1. Persiapan & Menjalankan Sistem (Tim Teknis)
+
+1. Salin `.env.example` menjadi `.env` dan sesuaikan kredensial PostgreSQL, Redis, MinIO, Evolution API, dan JWT Secret.
+2. Jalankan stack Docker (PostgreSQL `pgvector`, Redis, MinIO, Evolution API):
+   ```bash
+   docker compose -f infra/docker-compose.yml up -d
+   ```
+3. Install dependencies, jalankan migrasi database, dan seed Tenant #1:
+   ```bash
+   pnpm install
+   pnpm db:migrate
+   pnpm db:seed
+   ```
+4. Jalankan backend API (`:3001`) dan frontend Web (`:3000`):
+   ```bash
+   pnpm dev:api
+   pnpm dev:web
+   ```
+
+---
+
+## 2. Login & Dashboard Utama
+
+* **URL Dashboard:** `http://localhost:3000`
+* **Pintasan Keyboard:**
+  * `F1` — Membuka **Pusat Bantuan Pengguna** sesuai halaman aktif.
+  * `Ctrl + K` (atau `Cmd + K`) — Membuka pencarian cepat menu dan kontak.
+* **Fitur Dashboard:**
+  * **Hero Banner:** Menampilkan sapaan akun, tombol salin **API Key** 1-klik, dan indikator **Zona Waktu** (`GMT+07:00`).
+  * **4 KPI Cards:** Total Nomor WA (serta jumlah yang *Terhubung*), Total Kontak, Campaign Blast, dan Pesan Terkirim.
+  * **Status Nomor WA & Riwayat Broadcast:** Memantau nomor yang *Offline* dan progres kampanye beserta tombol **Kirim Ulang Gagal**.
+
+---
+
+## 3. Menghubungkan Nomor WhatsApp (Hybrid Engine)
+
+Buka menu **Nomor WhatsApp** (`/channels`):
+1. Klik **`+ Tambah Nomor Baru`**.
+2. Pilih tipe engine:
+   * **Personal (Scan QR / Baileys):** Cocok untuk CS, Sales follow-up, dan operasional harian. Setelah dibuat, klik **`Scan QR`** lalu pindai lewat *WhatsApp HP → Perangkat Tertaut*.
+   * **Resmi (Cloud API):** Cocok untuk Broadcast skala besar, OTP, dan tombol interaktif resmi Meta.
+3. **Number Key (`nk_...`):** Salin kode ini pada kartu perangkat untuk dipakai di integrasi ERP/POS.
+4. **Atur Jeda:** Pilih preset jeda pengiriman aman (Aman / Normal / Cepat) agar nomor Personal tidak mudah diblokir WhatsApp.
+5. **Sinkronkan Status:** Klik tombol di header atas untuk menyinkronkan status koneksi aktual dari Evolution API.
+
+---
+
+## 4. Live Chat & AI (Inbox 3 Kolom)
+
+Buka menu **Live Chat & AI** (`/inbox`):
+* **Kolom Kiri:** Daftar percakapan dengan filter **Semua**, **Butuh Admin (Handover)**, **Ditangani AI**, dan **Selesai**.
+* **Kolom Tengah:** Riwayat chat real-time.
+  * Klik **`Ambil Alih Chat (Matikan AI)`** saat Admin ingin menangani langsung pelanggan.
+  * Gunakan tab **`Balas WA`** untuk mengirim teks, lampiran gambar/dokumen, atau *Quick Reply*.
+  * Gunakan tab **`Catatan Internal`** (latar kuning lembut) untuk mencatat koordinasi tim internal tanpa terkirim ke WhatsApp pelanggan.
+  * Klik **`Resolve Tiket`** jika masalah selesai, atau **`Kembalikan ke AI Bot`**.
+* **Kolom Kanan:** Info pelanggan, tag, skor ketertarikan AI, dan status tiket.
+
+---
+
+## 5. Broadcast / Blast Massal Anti-Ban
+
+Buka menu **Broadcast / Blast** (`/broadcasts`):
+1. Klik **`+ Buat Broadcast`**.
+2. **Langkah 1 — Target Penerima:** Pilih tag/grup kontak (hanya kontak dengan izin *opt-in* yang akan dikirimi pesan).
+3. **Langkah 2 — Tulis Pesan & Tombol CTA:**
+   * Gunakan variabel `{{name}}` untuk menyebut nama pelanggan.
+   * Gunakan format *Spintax* `{Halo|Hai|Selamat pagi}` agar variasi kalimat berbeda di tiap penerima.
+   * Tambahkan tombol **CTA** (*URL Link*, *Balasan Cepat*, *Salin Kode*, *Telepon*) sambil melihat **Live Preview WhatsApp** di sisi kanan.
+4. **Langkah 3 — Jadwal & Kirim:** Pilih nomor pengirim dan jalankan kampanye. Jika ada yang gagal, klik **`Kirim Ulang yang Gagal`**.
+
+---
+
+## 6. Iklan WhatsApp (Click-to-WhatsApp Ads / CTWA)
+
+Buka menu **Iklan WA (CTWA)** (`/ctwa`):
+1. Klik **`+ Buat Tautan Iklan`**.
+2. Isi **Nama Kampanye**, pilih **Platform** (*Facebook Ads, Instagram Ads, TikTok Ads, Google Ads*), isi **Tag Kontak Otomatis** (misal `CTWA-Ramadan`), dan pilih **Nomor WA Penerima**.
+3. Opsional: Hubungkan dengan **WhatsApp Flow** agar calon pembeli dari iklan langsung masuk ke alur formulir order otomatis.
+4. Salin **Tautan Pelacakan** (`/ad/<kode>`) dan pasang pada URL iklan Anda.
+5. Sistem otomatis menghitung **Total Klik**, **Lead Chat Masuk**, dan **Rasio Klik → Chat**, serta menandai sumber iklan pada kontak.
+
+---
+
+## 7. WhatsApp Flows (Formulir Otomatis)
+
+Buka menu **WhatsApp Flows** (`/flows`):
+1. Klik **`+ Buat Flow Baru`**.
+2. Tentukan **Nama Formulir** dan **Kata Kunci Pemicu** (misal: `pesan, order, daftar`).
+3. Pilih mode pengiriman:
+   * **Formulir Chat Bertahap:** Berjalan di **semua nomor WA** (termasuk Scan QR) dengan tanya-jawab terstruktur.
+   * **Native Meta Flow:** Mengirim formulir interaktif resmi Meta (khusus nomor Cloud API dengan `Meta Flow ID`).
+4. Tambahkan langkah pertanyaan (*Teks, Angka, Pilihan Ganda, Email, No. HP, Tanggal*).
+5. Aktifkan opsi **Otomatis buat kartu Deal baru di Sales Pipeline** agar hasil formulir langsung masuk ke papan Kanban Sales.
+6. Klik **`Lihat Data Masuk`** pada kartu Flow untuk meninjau seluruh jawaban pelanggan.
+
+---
+
+## 8. Buku Kontak & Sales Pipeline
+
+Buka menu **Kontak & Sales** (`/contacts`):
+* **Tab Kontak & Grup:** Cari kontak, kelola grup/tag, import CSV/Excel, atau klik **`Tarik Kontak dari WA`** untuk sinkronisasi kontak dari nomor WA terhubung.
+* **Tab Pipeline Sales:** Papan Kanban interaktif (*Baru*, *Kualifikasi*, *Penawaran*, *Menang*, *Kalah*) beserta total nilai transaksi per tahap.
+
+---
+
+## 9. Otak AI (Bot Studio, RAG PDF, DB/API Live & Galeri)
+
+Buka menu **Otak AI (Bot Studio)** (`/bots`):
+1. **Buat / Edit Bot:** Klik **`+ Buat Bot Baru`** atau **`Edit`** pada kartu bot untuk mengatur Nama Bot, Persona/Karakter (misal aturan sapaan, batasan harga), dan Nomor WA yang terhubung.
+2. **Isi Otak Dokumen (PDF / TXT):** Unggah katalog produk atau SOP. Pastikan status berubah menjadi **Siap Digunakan**. Anda juga dapat mengklik dokumen untuk meninjau isinya.
+3. **Koneksi Database & REST API Live:** Hubungkan bot ke database PostgreSQL/MySQL/MariaDB atau endpoint REST API eksternal (misal cek harga, stok, status pengiriman SO) dengan pemetaan kolom bahasa manusia dan tombol tes **Play**.
+4. **Galeri Media Universal:** Unggah brosur/gambar/PDF katalog yang bisa dikirim otomatis oleh bot ketika pelanggan meminta gambar produk.
+5. **Simulasi Tes Bot:** Uji percakapan bot langsung di dalam panel studio sebelum digunakan ke pelanggan.
+
+---
+
+## 10. Integrasi ERP / POS (Nota & Invoice Otomatis)
+
+Buka menu **Integrasi ERP / POS** (`/integrations`):
+* Gunakan header **`X-API-Key`** atau **`X-Number-Key` (`nk_...`)** untuk mengirim pesan transaksional atau nota PDF melalui endpoint:
+  * `POST /api/v1/external/send-message`
+  * `POST /api/v1/external/send-invoice` (mendukung `idempotency_key` untuk mencegah pengiriman nota ganda saat *retry*).
+* Pesan transaksional diproses di antrean prioritas tinggi (`external-transactional`) agar tidak terhambat di belakang kampanye broadcast massal.
+
+---
+
+## 11. Pengaturan & Manajemen User
+
+* **Pengaturan (`/settings`):** Atur Zona Waktu, Jam Kerja & Jam Istirahat follow-up otomatis bot, serta kelola **Gemini API Key** secara dinamis.
+* **Manajemen User (`/users`):** Tambah akun Admin/Agen baru, atur peran, dan aktif/nonaktifkan akses tim.

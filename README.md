@@ -68,3 +68,10 @@ crm-chat-engine-broadcast/
 3. **Fase 3 — Broadcast Engine & CTA Tracker:** BullMQ worker dengan Spintax, *throttling* per nomor, *Number Pooling*, status granular + *Retry Failed*, dan *short-link redirector* untuk analitik CTR tombol CTA.
 4. **Fase 4 — AI Multi-Agent (Sales, Marketing, CS):** Intent Router, RAG `pgvector`, *Function Calling* (cek stok, buat payment link), dan mekanisme *Human Handover*.
 5. **Fase 5 — SaaS Commercialization:** Billing/Subscription, *QuotaGuard* enforcement, dan halaman onboarding mandiri untuk klien baru.
+
+---
+
+## 5. Dokumentasi & Buku Panduan Pengguna (Manual Book)
+
+* **Buku Panduan Lengkap:** Lihat [docs/USER_MANUAL.md](docs/USER_MANUAL.md) untuk panduan operasional lengkap (Dashboard, Hybrid WA, Live Chat, Broadcast, Click-to-WhatsApp Ads, WhatsApp Flows, Bot Studio, Integrasi ERP/POS, dan Pengaturan).
+* **Bantuan Dalam Aplikasi (`F1`):** Di dashboard web, tekan tombol **`F1`** kapan saja (atau klik **Bantuan F1** di topbar / menu **Buku Panduan** `/help`) untuk membuka panduan kontekstual sesuai halaman aktif.

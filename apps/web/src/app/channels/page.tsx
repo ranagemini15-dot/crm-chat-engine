@@ -4,15 +4,18 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
-  Link2,
+  Phone,
   Plus,
   QrCode,
   RefreshCw,
-  Timer,
+  ShieldCheck,
+  SlidersHorizontal,
+  Trash2,
+  User,
   Webhook,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { ChannelStatusPill, EngineBadge } from '@/components/StatusPill';
+import { ChannelStatusPill } from '@/components/StatusPill';
 import { apiFetch } from '@/lib/api';
 
 interface ChannelItem {
@@ -32,6 +35,7 @@ interface ChannelItem {
   poolGroup: string | null;
   warmupDailyLimit: number;
   status: string;
+  createdAt?: string;
 }
 
 const DELAY_PRESETS = [
@@ -161,6 +165,13 @@ export default function ChannelsPage() {
     setNotice('Pengaturan Webhook Forward disimpan.');
   };
 
+  const handleDeleteChannel = async (ch: ChannelItem) => {
+    if (!window.confirm(`Hapus nomor WhatsApp "${ch.name}"?`)) return;
+    await apiFetch(`/channels/${ch.id}`, { method: 'DELETE' });
+    await loadChannels();
+    setNotice(`Nomor "${ch.name}" berhasil dihapus.`);
+  };
+
   return (
     <AppShell
       title="Nomor WhatsApp"
@@ -198,85 +209,168 @@ export default function ChannelsPage() {
       )}
 
       <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
-        {channels.map((ch) => (
-          <div
-            key={ch.id}
-            className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm"
-          >
-            <div>
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">{ch.name}</h3>
-                  <p className="text-xs text-slate-500">{ch.phoneNumber || ch.instanceName}</p>
-                </div>
-                <ChannelStatusPill status={ch.status} />
-              </div>
+        {channels.map((ch) => {
+          const delaySecText = ch.delayConfig
+            ? `Jeda ${Math.round(ch.delayConfig.minDelayMs / 1000)}-${Math.round(ch.delayConfig.maxDelayMs / 1000)}d`
+            : `Batas ${ch.warmupDailyLimit}/hari`;
+          const createdText = ch.createdAt
+            ? new Date(ch.createdAt).toLocaleString('id-ID', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : '-';
 
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <EngineBadge engineType={ch.engineType} />
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs text-slate-600">
-                  Batas Harian: {ch.warmupDailyLimit} pesan
-                </span>
-              </div>
-
-              {/* Number Key Copy */}
-              <div className="mt-4 rounded-xl bg-slate-50 p-3">
-                <div className="text-[11px] font-medium text-slate-500">
-                  Kunci Nomor (Number Key) untuk POS/ERP
+          return (
+            <div
+              key={ch.id}
+              className="flex flex-col justify-between rounded-2xl border border-slate-200/80 bg-white p-5 shadow-xs transition duration-200 hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md dark:border-neutral-800 dark:bg-neutral-800"
+            >
+              <div className="space-y-3">
+                {/* Header: Icon + Name + Phone + Status Pill */}
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-3 overflow-hidden">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10 dark:text-emerald-400">
+                      <Phone className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                        {ch.name}
+                      </h3>
+                      <p className="truncate text-xs text-slate-500 dark:text-neutral-400">
+                        {ch.phoneNumber || 'Belum Terdeteksi'}
+                      </p>
+                    </div>
+                  </div>
+                  <ChannelStatusPill status={ch.status} />
                 </div>
-                <div className="mt-1 flex items-center justify-between gap-2">
-                  <code className="truncate text-xs font-semibold text-slate-800">
-                    {ch.numberKey}
-                  </code>
+
+                {/* Row 1: Number Key Copy Bar */}
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5 dark:bg-neutral-900">
+                  <span className="shrink-0 text-[11px] font-medium text-slate-500">
+                    Number Key:
+                  </span>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <code className="truncate font-mono text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                      {ch.numberKey}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText(ch.id, ch.numberKey)}
+                      title="Salin Number Key"
+                      className="rounded-md p-1 text-slate-400 transition hover:bg-white hover:text-emerald-600"
+                    >
+                      {copiedId === ch.id ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Row 2: Engine Badge + Delay Summary + Atur Jeda */}
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/80 px-3.5 py-2 dark:border-neutral-700">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                        ch.engineType === 'WHATSAPP_CLOUD'
+                          ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200/80'
+                          : 'bg-slate-100 text-slate-700 ring-1 ring-slate-200/80'
+                      }`}
+                    >
+                      <User className="h-3 w-3" />
+                      {ch.engineType === 'WHATSAPP_CLOUD' ? 'Resmi Cloud' : 'Personal'}
+                    </span>
+                    <span className="truncate text-[11px] text-slate-500">{delaySecText}</span>
+                  </div>
                   <button
-                    onClick={() => copyText(ch.id, ch.numberKey)}
-                    className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-1 text-xs font-medium text-slate-700 shadow-sm hover:bg-slate-100"
+                    type="button"
+                    onClick={() => setDelayTarget(ch)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-700 transition hover:bg-amber-100"
                   >
-                    {copiedId === ch.id ? (
-                      <>
-                        <Check className="h-3 w-3 text-emerald-600" /> Disalin!
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3 w-3" /> Salin
-                      </>
-                    )}
+                    <ShieldCheck className="h-3 w-3" />
+                    Atur Jeda
                   </button>
                 </div>
+
+                {/* Row 3: Webhook Forward Strip */}
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/50 px-3.5 py-2.5 dark:border-indigo-900/40 dark:bg-indigo-950/20">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <Webhook className="h-4 w-4 shrink-0 text-indigo-600" />
+                    <div className="min-w-0">
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-400">
+                        Webhook Forward:
+                      </div>
+                      <div className="truncate text-[11px] italic text-slate-500">
+                        {ch.webhookForwardUrl ? ch.webhookForwardUrl : 'Nonaktif'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForwardTarget(ch);
+                      setForwardUrl(ch.webhookForwardUrl ?? '');
+                    }}
+                    title="Atur Webhook Forward"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-200 bg-white text-indigo-600 transition hover:bg-indigo-50"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                {/* Row 4: Metadata Box */}
+                <div className="space-y-1 rounded-xl bg-slate-50/80 px-3.5 py-2.5 text-[11px] dark:bg-neutral-900/70">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Instance:</span>
+                    <span className="truncate font-mono font-medium text-slate-700 dark:text-neutral-300">
+                      {ch.instanceName}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-500">Dibuat Pada:</span>
+                    <span className="tabular-nums font-medium text-slate-700 dark:text-neutral-300">
+                      {createdText}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Footer CTA: Full-width Scan QR / Cloud + Delete */}
+              <div className="mt-4 flex items-center gap-2 pt-1">
+                {ch.engineType === 'WHATSAPP_BAILEYS' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenQr(ch)}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+                  >
+                    <QrCode className="h-4 w-4" />
+                    Scan QR
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDelayTarget(ch)}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-sky-700"
+                  >
+                    Pengaturan Cloud API
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleDeleteChannel(ch)}
+                  title="Hapus Nomor"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-400 transition hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
               </div>
             </div>
-
-            <div className="mt-4 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-              <button
-                onClick={() => setDelayTarget(ch)}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Timer className="h-3.5 w-3.5" />
-                Atur Jeda
-              </button>
-              <button
-                onClick={() => {
-                  setForwardTarget(ch);
-                  setForwardUrl(ch.webhookForwardUrl ?? '');
-                }}
-                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Link2 className="h-3.5 w-3.5" />
-                Webhook Forward
-              </button>
-
-              {ch.engineType === 'WHATSAPP_BAILEYS' && (
-                <button
-                  onClick={() => handleOpenQr(ch)}
-                  className="ml-auto inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                >
-                  <QrCode className="h-3.5 w-3.5" />
-                  Scan QR
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Modal Tambah Nomor */}

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { Bot, Clock, KeyRound, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiFetch } from '@/lib/api';
 
@@ -15,50 +16,449 @@ interface MeResponse {
   } | null;
 }
 
+interface TenantAiKeyItem {
+  id: string;
+  label: string;
+  maskedKey: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
+interface BotToggleItem {
+  botRole: string;
+  displayName?: string | null;
+  isActive: boolean;
+}
+
+interface SettingsResponse {
+  timezone: string;
+  businessHours: {
+    startHour: number;
+    endHour: number;
+    followUpDelayHours: number;
+  };
+  hasAiApiKey?: boolean;
+  aiApiKeyMasked?: string | null;
+  aiKeys?: TenantAiKeyItem[];
+}
+
 export default function SettingsPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [timezone, setTimezone] = useState('Asia/Jakarta');
+  const [startHour, setStartHour] = useState(8);
+  const [endHour, setEndHour] = useState(20);
+  const [followUpDelayHours, setFollowUpDelayHours] = useState(4);
+  const [aiKeys, setAiKeys] = useState<TenantAiKeyItem[]>([]);
+  const [showKeyForm, setShowKeyForm] = useState(false);
+  const [editingKeyId, setEditingKeyId] = useState<string | null>(null);
+  const [keyLabel, setKeyLabel] = useState('');
+  const [keySecret, setKeySecret] = useState('');
+  const [keySaving, setKeySaving] = useState(false);
+  const [bots, setBots] = useState<BotToggleItem[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState('');
+
+  const loadSettingsData = async () => {
+    const [meRes, settingsRes, botsRes] = await Promise.all([
+      apiFetch<MeResponse>('/auth/me'),
+      apiFetch<SettingsResponse>('/settings'),
+      apiFetch<BotToggleItem[]>('/bots').catch(() => []),
+    ]);
+    setMe(meRes);
+    if (settingsRes?.timezone) setTimezone(settingsRes.timezone);
+    if (settingsRes?.businessHours) {
+      setStartHour(settingsRes.businessHours.startHour ?? 8);
+      setEndHour(settingsRes.businessHours.endHour ?? 20);
+      setFollowUpDelayHours(settingsRes.businessHours.followUpDelayHours ?? 4);
+    }
+    setAiKeys(settingsRes?.aiKeys ?? []);
+    setBots(botsRes);
+  };
 
   useEffect(() => {
-    void apiFetch<MeResponse>('/auth/me').then(setMe);
+    void loadSettingsData();
   }, []);
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setNotice('');
+    try {
+      await apiFetch<SettingsResponse>('/settings', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          timezone,
+          businessHours: { startHour, endHour, followUpDelayHours },
+        }),
+      });
+      setNotice('Jam kerja & zona waktu berhasil disimpan!');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveAiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKeySaving(true);
+    setNotice('');
+    try {
+      if (editingKeyId) {
+        const res = await apiFetch<{ aiKeys: TenantAiKeyItem[] }>(
+          `/settings/ai-keys/${editingKeyId}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({
+              label: keyLabel.trim(),
+              ...(keySecret.trim() ? { apiKey: keySecret.trim() } : {}),
+            }),
+          },
+        );
+        setAiKeys(res.aiKeys);
+        setNotice('API Key AI berhasil diperbarui.');
+      } else {
+        const res = await apiFetch<{ aiKeys: TenantAiKeyItem[] }>('/settings/ai-keys', {
+          method: 'POST',
+          body: JSON.stringify({
+            label: keyLabel.trim(),
+            apiKey: keySecret.trim(),
+            isActive: true,
+          }),
+        });
+        setAiKeys(res.aiKeys);
+        setNotice('API Key AI baru berhasil ditambahkan dan diaktifkan.');
+      }
+      setShowKeyForm(false);
+      setEditingKeyId(null);
+      setKeyLabel('');
+      setKeySecret('');
+    } finally {
+      setKeySaving(false);
+    }
+  };
+
+  const handleToggleAiKey = async (item: TenantAiKeyItem) => {
+    const res = await apiFetch<{ aiKeys: TenantAiKeyItem[] }>(`/settings/ai-keys/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !item.isActive }),
+    });
+    setAiKeys(res.aiKeys);
+  };
+
+  const handleDeleteAiKey = async (id: string) => {
+    const res = await apiFetch<{ aiKeys: TenantAiKeyItem[] }>(`/settings/ai-keys/${id}`, {
+      method: 'DELETE',
+    });
+    setAiKeys(res.aiKeys);
+    setNotice('API Key berhasil dihapus.');
+  };
+
+  const handleToggleBot = async (bot: BotToggleItem) => {
+    await apiFetch(`/bots/${bot.botRole}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isActive: !bot.isActive }),
+    });
+    setBots((prev) =>
+      prev.map((b) => (b.botRole === bot.botRole ? { ...b, isActive: !b.isActive } : b)),
+    );
+  };
 
   return (
     <AppShell title="Pengaturan">
+      {notice && (
+        <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {notice}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-6">
-          <h3 className="font-semibold text-slate-900">Profil Organisasi & Zona Waktu</h3>
-          <div className="mt-4 space-y-3 text-sm">
-            <div className="flex justify-between border-b border-slate-100 pb-2">
-              <span className="text-slate-500">Nama Workspace</span>
-              <span className="font-medium text-slate-900">{me?.tenant?.name ?? '-'}</span>
+        {/* Jam Kerja Dinamis & Follow-Up */}
+        <form
+          onSubmit={handleSaveSettings}
+          className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800"
+        >
+          <div className="flex items-center gap-2">
+            <Clock className="h-5 w-5 text-emerald-600" />
+            <h3 className="font-semibold text-gray-900 dark:text-white">
+              Jam Kerja Bot &amp; Jeda Follow-Up Otomatis
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-gray-500 dark:text-neutral-400">
+            Di luar jam kerja, bot tidak akan mengganggu pelanggan dengan pesan follow-up dan
+            otomatis menjadwalkannya ke pagi hari berikutnya.
+          </p>
+
+          <div className="mt-4 space-y-3.5 text-sm">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                Zona Waktu
+              </label>
+              <select
+                value={timezone}
+                onChange={(e) => setTimezone(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+              >
+                <option value="Asia/Jakarta">Asia/Jakarta (GMT+07:00 WIB)</option>
+                <option value="Asia/Makassar">Asia/Makassar (GMT+08:00 WITA)</option>
+                <option value="Asia/Jayapura">Asia/Jayapura (GMT+09:00 WIT)</option>
+              </select>
             </div>
-            <div className="flex justify-between border-b border-slate-100 pb-2">
-              <span className="text-slate-500">Kode Tenant</span>
-              <span className="font-mono text-slate-900">{me?.tenant?.shortId ?? '-'}</span>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Jam Mulai (0-23)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={23}
+                  value={startHour}
+                  onChange={(e) => setStartHour(Number(e.target.value))}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Jam Selesai (1-24)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={24}
+                  value={endHour}
+                  onChange={(e) => setEndHour(Number(e.target.value))}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Follow-Up (Jam)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={72}
+                  value={followUpDelayHours}
+                  onChange={(e) => setFollowUpDelayHours(Number(e.target.value))}
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
             </div>
-            <div className="flex justify-between border-b border-slate-100 pb-2">
-              <span className="text-slate-500">Zona Waktu</span>
-              <span className="font-medium text-slate-900">
-                {me?.tenant?.timezone ?? 'Asia/Jakarta'} (GMT+07:00)
-              </span>
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? 'Menyimpan...' : 'Simpan Jam Kerja'}
+            </button>
+          </div>
+        </form>
+
+        {/* CRUD AI API Key Entitas */}
+        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <KeyRound className="h-5 w-5 text-emerald-600" />
+              <h3 className="font-semibold text-gray-900 dark:text-white">
+                Manajemen AI API Key (Gemini)
+              </h3>
             </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">Prefix Kunci API</span>
-              <span className="font-mono text-slate-900">{me?.tenant?.apiKeyPrefix ?? '-'}</span>
-            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingKeyId(null);
+                setKeyLabel('');
+                setKeySecret('');
+                setShowKeyForm(!showKeyForm);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {showKeyForm ? 'Tutup' : 'Tambah Key'}
+            </button>
+          </div>
+          <p className="mt-1 text-xs text-gray-500 dark:text-neutral-400">
+            Kelola kunci Gemini API per entitas (terenkripsi AES-256-GCM). Aktifkan salah satu sebagai kunci utama.
+          </p>
+
+          {showKeyForm && (
+            <form
+              onSubmit={handleSaveAiKey}
+              className="mt-4 space-y-2.5 rounded-xl border border-gray-200 bg-gray-50/70 p-3.5 dark:border-neutral-700 dark:bg-neutral-900"
+            >
+              <input
+                required
+                placeholder="Label (misal: Gemini Utama / Cadangan)"
+                value={keyLabel}
+                onChange={(e) => setKeyLabel(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+              />
+              <input
+                required={!editingKeyId}
+                type="password"
+                placeholder={
+                  editingKeyId
+                    ? 'Kosongkan jika API Key tidak diubah'
+                    : 'Tempel Gemini API Key di sini'
+                }
+                value={keySecret}
+                onChange={(e) => setKeySecret(e.target.value)}
+                className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+              />
+              <button
+                type="submit"
+                disabled={keySaving}
+                className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {keySaving ? 'Menyimpan...' : editingKeyId ? 'Simpan Perubahan' : 'Simpan & Aktifkan Key'}
+              </button>
+            </form>
+          )}
+
+          <div className="mt-4 space-y-2.5">
+            {aiKeys.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-gray-200 p-4 text-center text-xs text-gray-500">
+                Belum ada API Key tersimpan. Klik + Tambah Key untuk menambahkan.
+              </p>
+            ) : (
+              aiKeys.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between rounded-xl border border-gray-200 p-3 dark:border-neutral-700"
+                >
+                  <div>
+                    <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                      {item.label}
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-gray-500">
+                      {item.maskedKey}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAiKey(item)}
+                      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+                        item.isActive
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                      }`}
+                    >
+                      {item.isActive ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingKeyId(item.id);
+                        setKeyLabel(item.label);
+                        setKeySecret('');
+                        setShowKeyForm(true);
+                      }}
+                      className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-100"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteAiKey(item.id)}
+                      className="rounded-lg p-1.5 text-gray-400 hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200/80 bg-white p-6">
-          <h3 className="font-semibold text-slate-900">Kuota Paket Aktif</h3>
-          <div className="mt-4 space-y-3 text-sm">
-            {me?.tenant?.quotas &&
-              Object.entries(me.tenant.quotas).map(([k, v]) => (
-                <div key={k} className="flex justify-between border-b border-slate-100 pb-2">
-                  <span className="text-slate-500">{k}</span>
-                  <span className="font-semibold text-emerald-700">{v.toLocaleString('id-ID')}</span>
+        {/* Kontrol Aktif / Nonaktif Bot */}
+        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+          <div className="flex items-center gap-2">
+            <Bot className="h-5 w-5 text-emerald-600" />
+            <h3 className="font-semibold text-gray-900 dark:text-white">
+              Kontrol Cepat Status Bot AI
+            </h3>
+          </div>
+          <p className="mt-1 text-xs text-gray-500 dark:text-neutral-400">
+            Aktifkan atau nonaktifkan bot dengan 1 klik. Jika nonaktif, chat tidak dibalas otomatis oleh bot tersebut.
+          </p>
+          <div className="mt-4 space-y-2.5">
+            {bots.length === 0 ? (
+              <p className="text-xs text-gray-500">Belum ada bot terdaftar.</p>
+            ) : (
+              bots.map((bot) => (
+                <div
+                  key={bot.botRole}
+                  className="flex items-center justify-between rounded-xl border border-gray-200 px-3.5 py-2.5 dark:border-neutral-700"
+                >
+                  <div>
+                    <div className="text-xs font-semibold text-gray-900 dark:text-white">
+                      {bot.displayName || bot.botRole}
+                    </div>
+                    <div className="text-[11px] text-gray-500">{bot.botRole}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleBot(bot)}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                      bot.isActive
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
+                    }`}
+                  >
+                    {bot.isActive ? 'Aktif' : 'Nonaktif'}
+                  </button>
                 </div>
-              ))}
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Profil & Kuota */}
+        <div className="space-y-6">
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+            <h3 className="font-semibold text-gray-900 dark:text-white">Profil Organisasi</h3>
+            <div className="mt-4 space-y-3 text-sm">
+              <div className="flex justify-between border-b border-gray-100 pb-2 dark:border-neutral-700">
+                <span className="text-gray-500">Nama Workspace</span>
+                <span className="font-medium text-gray-900 dark:text-neutral-100">
+                  {me?.tenant?.name ?? '-'}
+                </span>
+              </div>
+              <div className="flex justify-between border-b border-gray-100 pb-2 dark:border-neutral-700">
+                <span className="text-gray-500">Kode Tenant</span>
+                <span className="font-mono text-gray-900 dark:text-neutral-100">
+                  {me?.tenant?.shortId ?? '-'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-500">Prefix Kunci API</span>
+                <span className="font-mono text-gray-900 dark:text-neutral-100">
+                  {me?.tenant?.apiKeyPrefix ?? '-'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+            <h3 className="font-semibold text-gray-900 dark:text-white">Kuota Paket Aktif</h3>
+            <div className="mt-4 space-y-3 text-sm">
+              {me?.tenant?.quotas &&
+                Object.entries(me.tenant.quotas).map(([k, v]) => (
+                  <div
+                    key={k}
+                    className="flex justify-between border-b border-gray-100 pb-2 dark:border-neutral-700"
+                  >
+                    <span className="text-gray-500">{k}</span>
+                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                      {v.toLocaleString('id-ID')}
+                    </span>
+                  </div>
+                ))}
+            </div>
           </div>
         </div>
       </div>

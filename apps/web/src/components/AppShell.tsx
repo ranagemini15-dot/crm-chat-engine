@@ -5,28 +5,68 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
   Bell,
+  BookOpen,
   Bot,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
+  Command,
+  HelpCircle,
   LayoutDashboard,
+  Lightbulb,
   LogOut,
   Megaphone,
+  Menu,
   MessageSquare,
+  Moon,
+  MousePointerClick,
   Plug,
+  Search,
   Settings,
+  ShieldCheck,
   Smartphone,
+  Sun,
   Users,
+  Workflow,
+  X,
 } from 'lucide-react';
-import { clearAuthSession, getAuthToken, getStoredUser, type StoredUser } from '@/lib/api';
+import { apiFetch, clearAuthSession, getAuthToken, getStoredUser, type StoredUser } from '@/lib/api';
+import { findHelpTopicByRoute, HELP_TOPICS } from '@/lib/help-manual';
 
-const NAV_ITEMS = [
-  { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-  { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone },
-  { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
-  { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone },
-  { href: '/contacts', label: 'Kontak & Sales', icon: Users },
-  { href: '/bots', label: 'Otak AI (3 Bot)', icon: Bot },
-  { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug },
-  { href: '/settings', label: 'Pengaturan', icon: Settings },
+const NAV_GROUPS = [
+  {
+    group: 'Utama',
+    items: [
+      { href: '/', label: 'Dashboard', icon: LayoutDashboard },
+      { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone },
+    ],
+  },
+  {
+    group: 'Komunikasi & Sales',
+    items: [
+      { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
+      { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone },
+      { href: '/ctwa', label: 'Iklan WA (CTWA)', icon: MousePointerClick },
+      { href: '/contacts', label: 'Kontak & Sales', icon: Users },
+    ],
+  },
+  {
+    group: 'Otomatisasi & Sistem',
+    items: [
+      { href: '/bots', label: 'Otak AI (Bot Studio)', icon: Bot },
+      { href: '/flows', label: 'WhatsApp Flows', icon: Workflow },
+      { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug },
+      { href: '/settings', label: 'Pengaturan', icon: Settings },
+    ],
+  },
+  {
+    group: 'Admin Panel',
+    items: [
+      { href: '/help', label: 'Buku Panduan', icon: BookOpen },
+      { href: '/users', label: 'Manajemen User', icon: ShieldCheck },
+    ],
+  },
 ];
 
 export function AppShell({
@@ -41,6 +81,15 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const [user, setUser] = useState<StoredUser | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [dark, setDark] = useState(false);
+  const [showCommandModal, setShowCommandModal] = useState(false);
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const [selectedHelpId, setSelectedHelpId] = useState<string | null>(null);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const [handoverCount, setHandoverCount] = useState(0);
+  const [offlineCount, setOfflineCount] = useState(0);
 
   useEffect(() => {
     const token = getAuthToken();
@@ -50,7 +99,63 @@ export function AppShell({
       return;
     }
     setUser(stored);
+
+    const savedTheme = localStorage.getItem('crm_theme');
+    if (savedTheme === 'dark') {
+      document.documentElement.classList.add('dark');
+      setDark(true);
+    }
+    if (localStorage.getItem('crm_sidebar_collapsed') === '1') {
+      setCollapsed(true);
+    }
+
+    // Fetch live alert badges silently
+    void Promise.all([
+      apiFetch<Array<{ id: string }>>('/inbox/conversations?filter=handover').catch(() => []),
+      apiFetch<Array<{ status: string }>>('/channels').catch(() => []),
+    ]).then(([handoverRows, channelRows]) => {
+      setHandoverCount(handoverRows.length);
+      setOfflineCount(
+        channelRows.filter((c) => c.status !== 'open' && c.status !== 'connected').length,
+      );
+    });
   }, [router]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandModal((prev) => !prev);
+      } else if (e.key === 'F1') {
+        e.preventDefault();
+        setSelectedHelpId(null);
+        setShowHelpModal((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setShowCommandModal(false);
+        setShowHelpModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const toggleCollapsed = () => {
+    const next = !collapsed;
+    setCollapsed(next);
+    localStorage.setItem('crm_sidebar_collapsed', next ? '1' : '0');
+  };
+
+  const toggleTheme = () => {
+    const next = !dark;
+    setDark(next);
+    if (next) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('crm_theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('crm_theme', 'light');
+    }
+  };
 
   const handleLogout = () => {
     clearAuthSession();
@@ -59,83 +164,425 @@ export function AppShell({
 
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-slate-500">
-        Memuat workspace...
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-neutral-900">
+        <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+          <div className="flex items-center gap-3">
+            <div className="h-9 w-9 animate-pulse rounded-xl bg-emerald-200/80" />
+            <div className="space-y-2 flex-1">
+              <div className="h-3.5 w-36 animate-pulse rounded bg-slate-200" />
+              <div className="h-2.5 w-24 animate-pulse rounded bg-slate-100" />
+            </div>
+          </div>
+          <div className="h-20 animate-pulse rounded-xl bg-slate-100" />
+        </div>
       </div>
     );
   }
 
+  const initials = user.fullName
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
   return (
-    <div className="flex min-h-screen bg-canvas">
-      {/* Dark Navy Sidebar */}
-      <aside className="flex w-64 shrink-0 flex-col bg-sidebar text-slate-200">
-        <div className="border-b border-slate-800 px-6 py-5">
-          <div className="text-lg font-bold tracking-tight text-emerald-400">
-            CRMChatEngine
-          </div>
-          <p className="mt-0.5 text-xs text-slate-400">Emerald Command Workspace</p>
+    <div className="min-h-screen bg-gray-50 dark:bg-neutral-900">
+      {mobileOpen && (
+        <div
+          onClick={() => setMobileOpen(false)}
+          className="fixed inset-0 z-40 bg-gray-900/50 lg:hidden"
+        />
+      )}
+
+      {/* Fixed Left Sidebar (Mekari Qontak Light Style) */}
+      <aside
+        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-slate-200 bg-white text-slate-700 transition-all duration-200 dark:border-neutral-800 dark:bg-neutral-900 dark:text-slate-200 lg:translate-x-0 ${
+          collapsed ? 'w-20' : 'w-64'
+        } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-neutral-800">
+          <Link href="/" className="flex items-center gap-2.5 overflow-hidden">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-sm font-bold text-white shadow-sm">
+              Q
+            </span>
+            {!collapsed && (
+              <div className="truncate">
+                <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  CRMChatEngine
+                </div>
+                <div className="text-[10px] font-semibold text-blue-600 dark:text-blue-400">
+                  Omnichannel CRM &amp; AI
+                </div>
+              </div>
+            )}
+          </Link>
+          <button
+            type="button"
+            onClick={toggleCollapsed}
+            title={collapsed ? 'Perluas Sidebar' : 'Lipat Sidebar'}
+            className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:inline-flex"
+          >
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileOpen(false)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
-        <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active =
-              item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition ${
-                  active
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
-              </Link>
-            );
-          })}
+        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
+          {NAV_GROUPS.map((section) => (
+            <div key={section.group}>
+              {!collapsed && (
+                <div className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  {section.group}
+                </div>
+              )}
+              <ul className="space-y-1">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const active =
+                    item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+                  const badge =
+                    item.href === '/inbox' && handoverCount > 0
+                      ? handoverCount
+                      : item.href === '/channels' && offlineCount > 0
+                        ? offlineCount
+                        : 0;
+                  return (
+                    <li key={item.href}>
+                      <Link
+                        href={item.href}
+                        title={collapsed ? item.label : undefined}
+                        onClick={() => setMobileOpen(false)}
+                        className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
+                          active
+                            ? 'bg-blue-50 font-semibold text-blue-700 ring-1 ring-blue-200/70 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800'
+                            : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-neutral-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-x-3 overflow-hidden">
+                          <Icon
+                            className={`h-4 w-4 shrink-0 ${
+                              active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
+                            }`}
+                          />
+                          {!collapsed && <span className="truncate">{item.label}</span>}
+                        </span>
+                        {!collapsed && badge > 0 && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                              item.href === '/inbox'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-rose-500 text-white'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
         </nav>
 
-        <div className="border-t border-slate-800 p-4 text-xs text-slate-400">
-          <div className="font-medium text-slate-200">{user.fullName}</div>
-          <div className="truncate">{user.email}</div>
+        <div className="border-t border-slate-100 p-3.5 dark:border-neutral-800">
+          <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-50 text-xs font-bold text-blue-700 ring-1 ring-blue-200">
+              {initials || 'AD'}
+            </div>
+            {!collapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                  {user.fullName}
+                </div>
+                <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                  {user.email}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
-      {/* Main Content */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-16 items-center justify-between border-b border-slate-200/80 bg-white px-6">
-          <div className="flex items-center gap-4">
-            <h1 className="text-lg font-semibold text-slate-900">{title}</h1>
-            <span className="hidden items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 sm:inline-flex">
-              <Clock className="h-3.5 w-3.5 text-emerald-600" />
-              GMT+07:00 WIB
-            </span>
+      {/* Main Content Viewport */}
+      <div
+        className={`flex min-h-screen flex-col transition-all duration-200 ${
+          collapsed ? 'lg:ps-20' : 'lg:ps-64'
+        }`}
+      >
+        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-gray-200 bg-white/95 px-4 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95 sm:px-6">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="inline-flex items-center justify-center rounded-lg border border-gray-200 p-2 text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:text-neutral-300 lg:hidden"
+            >
+              <Menu className="h-4 w-4" />
+            </button>
+            <nav className="flex items-center gap-1.5 text-sm">
+              <span className="hidden text-gray-400 sm:inline">Workspace</span>
+              <ChevronRight className="hidden h-3.5 w-3.5 text-gray-400 sm:inline" />
+              <h1 className="font-semibold text-gray-900 dark:text-neutral-100">{title}</h1>
+            </nav>
+
+            {/* Quick Command Search (Ctrl+K) */}
+            <button
+              type="button"
+              onClick={() => {
+                setCmdQuery('');
+                setShowCommandModal(true);
+              }}
+              className="hidden items-center gap-2 rounded-xl border border-gray-200 bg-gray-50/80 px-3 py-1.5 text-xs text-gray-500 transition hover:border-blue-300 hover:bg-white dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 md:inline-flex"
+            >
+              <Search className="h-3.5 w-3.5 text-gray-400" />
+              <span>Cari menu atau kontak...</span>
+              <kbd className="inline-flex items-center gap-0.5 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-gray-400 ring-1 ring-gray-200 dark:bg-neutral-900 dark:ring-neutral-700">
+                <Command className="h-2.5 w-2.5" />K
+              </kbd>
+            </button>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {action}
+            <span className="hidden items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-medium text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 xl:inline-flex">
+              <Clock className="h-3 w-3 text-emerald-600" />
+              GMT+07:00
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedHelpId(null);
+                setShowHelpModal(true);
+              }}
+              title="Pusat Bantuan & Panduan (Tekan F1)"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-blue-400"
+            >
+              <HelpCircle className="h-4 w-4" />
+              <span className="hidden sm:inline">Bantuan</span>
+              <kbd className="hidden rounded border border-blue-200 bg-white px-1 text-[10px] font-bold text-blue-700 md:inline">
+                F1
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={dark ? 'Mode Terang' : 'Mode Gelap'}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+            >
+              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
             <Link
               href="/inbox?filter=handover"
               title="Lihat chat butuh bantuan Admin"
-              className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-50"
+              className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
             >
               <Bell className="h-4 w-4" />
+              {handoverCount + offlineCount > 0 && (
+                <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                  {handoverCount + offlineCount}
+                </span>
+              )}
             </Link>
             <button
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
             >
               <LogOut className="h-3.5 w-3.5" />
-              Keluar
+              <span className="hidden sm:inline">Keluar</span>
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-6">{children}</main>
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 animate-fade-in">
+          {children}
+        </main>
       </div>
+
+      {/* Command Palette Modal (Ctrl+K) */}
+      {showCommandModal && (
+        <div
+          onClick={() => setShowCommandModal(false)}
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-slate-900/50 p-4 pt-20 backdrop-blur-xs animate-fade-in"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl animate-slide-up dark:border-neutral-700 dark:bg-neutral-900"
+          >
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!cmdQuery.trim()) return;
+                setShowCommandModal(false);
+                router.push(`/contacts?search=${encodeURIComponent(cmdQuery.trim())}`);
+              }}
+              className="flex items-center gap-2 border-b border-gray-100 px-4 py-3 dark:border-neutral-800"
+            >
+              <Search className="h-4 w-4 text-emerald-600" />
+              <input
+                autoFocus
+                value={cmdQuery}
+                onChange={(e) => setCmdQuery(e.target.value)}
+                placeholder="Ketik nama menu atau tekan Enter untuk cari kontak..."
+                className="flex-1 bg-transparent text-sm outline-none dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCommandModal(false)}
+                className="rounded px-1.5 py-0.5 text-[11px] text-gray-400 hover:bg-gray-100"
+              >
+                ESC
+              </button>
+            </form>
+            <div className="max-h-72 overflow-y-auto p-2">
+              {NAV_GROUPS.flatMap((g) => g.items)
+                .filter((i) => i.label.toLowerCase().includes(cmdQuery.toLowerCase()))
+                .map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.href}
+                      type="button"
+                      onClick={() => {
+                        setShowCommandModal(false);
+                        router.push(item.href);
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-xs font-medium text-gray-700 hover:bg-emerald-50 hover:text-emerald-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                    >
+                      <Icon className="h-4 w-4 text-emerald-600" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Context-Aware Help Modal (F1) */}
+      {showHelpModal && (() => {
+        const contextTopic = findHelpTopicByRoute(pathname);
+        const activeTopic =
+          (selectedHelpId ? HELP_TOPICS.find((t) => t.id === selectedHelpId) : null) ??
+          contextTopic;
+        return (
+          <div
+            onClick={() => setShowHelpModal(false)}
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs animate-fade-in"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-neutral-700 dark:bg-neutral-900"
+            >
+              <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-neutral-800">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600 text-white">
+                    <HelpCircle className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                      Pusat Bantuan Pengguna (F1)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      Panduan otomatis sesuai halaman aktif: {contextTopic.title}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Link
+                    href="/help"
+                    onClick={() => setShowHelpModal(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Manual Book Lengkap
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => setShowHelpModal(false)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid flex-1 grid-cols-1 overflow-hidden md:grid-cols-12">
+                <div className="overflow-y-auto border-b border-slate-200 bg-slate-50/60 p-3 md:col-span-4 md:border-b-0 md:border-e dark:border-neutral-800 dark:bg-neutral-800/40">
+                  <p className="mb-2 px-2 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Topik Panduan
+                  </p>
+                  <div className="space-y-1">
+                    {HELP_TOPICS.map((topic) => (
+                      <button
+                        key={topic.id}
+                        type="button"
+                        onClick={() => setSelectedHelpId(topic.id)}
+                        className={`w-full rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
+                          activeTopic.id === topic.id
+                            ? 'bg-blue-600 text-white shadow-xs'
+                            : 'text-slate-700 hover:bg-slate-200/60 dark:text-neutral-200 dark:hover:bg-neutral-700'
+                        }`}
+                      >
+                        {topic.title}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="overflow-y-auto p-6 md:col-span-8">
+                  <span className="inline-flex rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
+                    {activeTopic.category}
+                  </span>
+                  <h4 className="mt-2 text-lg font-bold text-slate-900 dark:text-white">
+                    {activeTopic.title}
+                  </h4>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-neutral-300">
+                    {activeTopic.summary}
+                  </p>
+
+                  <ol className="mt-4 space-y-2.5">
+                    {activeTopic.steps.map((step, i) => (
+                      <li
+                        key={i}
+                        className="flex items-start gap-2.5 rounded-xl border border-slate-100 bg-slate-50/80 p-3 text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-800/60 dark:text-neutral-200"
+                      >
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                          {i + 1}
+                        </span>
+                        <span className="leading-relaxed">{step}</span>
+                      </li>
+                    ))}
+                  </ol>
+
+                  {activeTopic.tips && activeTopic.tips.length > 0 && (
+                    <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-xs text-amber-900">
+                      <div className="flex items-center gap-1.5 font-bold">
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        Tips
+                      </div>
+                      <ul className="mt-1.5 space-y-1">
+                        {activeTopic.tips.map((tip, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
+                            <span>{tip}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

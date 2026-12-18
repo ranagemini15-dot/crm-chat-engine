@@ -28,6 +28,14 @@ const vector768 = customType<{ data: number[]; driverData: string }>({
   },
 });
 
+export interface TenantAiApiKeyItem {
+  id: string;
+  label: string;
+  encryptedKey: string;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export const tenants = pgTable('tenants', {
   id: uuid('id').defaultRandom().primaryKey(),
   shortId: varchar('short_id', { length: 16 }).notNull().unique(),
@@ -37,10 +45,22 @@ export const tenants = pgTable('tenants', {
   apiKeyHash: text('api_key_hash').notNull(),
   quotas: jsonb('quotas').$type<TenantQuotas>().notNull(),
   timezone: varchar('timezone', { length: 64 }).notNull().default('Asia/Jakarta'),
+  businessHours: jsonb('business_hours')
+    .$type<{ startHour: number; endHour: number; followUpDelayHours: number }>()
+    .notNull()
+    .default({ startHour: 8, endHour: 20, followUpDelayHours: 4 }),
+  encryptedAiApiKey: text('encrypted_ai_api_key'),
+  aiApiKeys: jsonb('ai_api_keys').$type<TenantAiApiKeyItem[]>().notNull().default([]),
+  quickReplies: jsonb('quick_replies')
+    .$type<Array<{ id: string; shortcut: string; title: string; text: string }>>()
+    .notNull()
+    .default([]),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
 
 export const users = pgTable('users', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -55,6 +75,8 @@ export const users = pgTable('users', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
 
 export const waChannels = pgTable('wa_channels', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -76,6 +98,8 @@ export const waChannels = pgTable('wa_channels', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+
+
 export const contacts = pgTable('contacts', {
   id: uuid('id').defaultRandom().primaryKey(),
   tenantId: uuid('tenant_id')
@@ -87,10 +111,13 @@ export const contacts = pgTable('contacts', {
   tags: text('tags').array().notNull().default([]),
   leadScore: integer('lead_score').notNull().default(0),
   optInBroadcast: boolean('opt_in_broadcast').notNull().default(true),
+  adSource: varchar('ad_source', { length: 150 }),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
 
 export const salesDeals = pgTable('sales_deals', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -112,6 +139,8 @@ export const salesDeals = pgTable('sales_deals', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+
+
 export const conversations = pgTable('conversations', {
   id: uuid('id').defaultRandom().primaryKey(),
   tenantId: uuid('tenant_id')
@@ -125,12 +154,23 @@ export const conversations = pgTable('conversations', {
     .references(() => waChannels.id, { onDelete: 'cascade' }),
   activeHandler: varchar('active_handler', { length: 32 }).notNull().default('bot_cs'),
   handoverReason: text('handover_reason'),
+  assignedAgentId: uuid('assigned_agent_id').references(() => users.id, { onDelete: 'set null' }),
+  ticketStatus: varchar('ticket_status', { length: 24 }).notNull().default('open'),
+  internalNotes: jsonb('internal_notes')
+    .$type<Array<{ id: string; authorName: string; text: string; createdAt: string }>>()
+    .notNull()
+    .default([]),
   unreadCount: integer('unread_count').notNull().default(0),
+  followUpDueAt: timestamp('follow_up_due_at', { withTimezone: true }),
+  followUpStatus: varchar('follow_up_status', { length: 32 }).notNull().default('none'),
+  buyingIntentTopic: text('buying_intent_topic'),
   status: varchar('status', { length: 32 }).notNull().default('open'),
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
 
 export const messages = pgTable('messages', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -173,6 +213,8 @@ export const broadcastCampaigns = pgTable('broadcast_campaigns', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
+
+
 export const broadcastLogs = pgTable('broadcast_logs', {
   id: uuid('id').defaultRandom().primaryKey(),
   tenantId: uuid('tenant_id')
@@ -199,6 +241,9 @@ export const botConfigs = pgTable('bot_configs', {
     .notNull()
     .references(() => tenants.id, { onDelete: 'cascade' }),
   botRole: varchar('bot_role', { length: 32 }).notNull(),
+  displayName: varchar('display_name', { length: 120 }),
+  description: text('description'),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
   isActive: boolean('is_active').notNull().default(true),
   systemPrompt: text('system_prompt').notNull(),
   modelName: varchar('model_name', { length: 64 }).notNull().default('gemini-2.5-flash'),
@@ -207,6 +252,8 @@ export const botConfigs = pgTable('bot_configs', {
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+
 
 export const knowledgeChunks = pgTable('knowledge_chunks', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -233,5 +280,158 @@ export const externalApiLogs = pgTable('external_api_logs', {
   status: varchar('status', { length: 32 }).notNull().default('queued'),
   errorMessage: text('error_message'),
   responsePayload: jsonb('response_payload').$type<Record<string, unknown>>(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const botDbSources = pgTable('bot_db_sources', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 150 }).notNull(),
+  dbType: varchar('db_type', { length: 32 }).notNull().default('postgresql'),
+  encryptedConnectionUrl: text('encrypted_connection_url').notNull(),
+  tableName: varchar('table_name', { length: 128 }),
+  nameColumn: varchar('name_column', { length: 128 }),
+  priceColumn: varchar('price_column', { length: 128 }),
+  stockColumn: varchar('stock_column', { length: 128 }),
+  descriptionColumn: varchar('description_column', { length: 128 }),
+  customSql: text('custom_sql'),
+  columnMappings: jsonb('column_mappings').$type<
+    Array<{ column: string; label: string; isSearchable?: boolean; format?: 'text' | 'currency' }>
+  >(),
+  botRole: varchar('bot_role', { length: 32 }).notNull().default('bot_sales'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+
+
+export const botMediaLibrary = pgTable('bot_media_library', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  botRole: varchar('bot_role', { length: 32 }).notNull().default('bot_sales'),
+  title: varchar('title', { length: 200 }).notNull(),
+  description: text('description'),
+  keywords: text('keywords'),
+  mediaType: varchar('media_type', { length: 24 }).notNull().default('document'),
+  mimeType: varchar('mime_type', { length: 120 }).notNull().default('application/pdf'),
+  fileName: varchar('file_name', { length: 255 }).notNull(),
+  filePath: text('file_path').notNull(),
+  fallbackUrl: text('fallback_url'),
+  aiSummary: text('ai_summary'),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const botIntentRules = pgTable('bot_intent_rules', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  intentName: varchar('intent_name', { length: 150 }).notNull(),
+  triggerKeywords: text('trigger_keywords').array().notNull().default([]),
+  targetBotRole: varchar('target_bot_role', { length: 32 }).notNull(),
+  attitudePrompt: text('attitude_prompt').notNull(),
+  priority: integer('priority').notNull().default(10),
+  sourceConversationId: uuid('source_conversation_id').references(() => conversations.id, {
+    onDelete: 'set null',
+  }),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+
+export interface WaFlowStep {
+  key: string;
+  label: string;
+  prompt: string;
+  fieldType: 'text' | 'number' | 'phone' | 'select' | 'email' | 'date';
+  options?: string[];
+  required: boolean;
+  validationHint?: string;
+}
+
+export const waFlows = pgTable('wa_flows', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 150 }).notNull(),
+  description: text('description'),
+  triggerKeywords: text('trigger_keywords').array().notNull().default([]),
+  botId: uuid('bot_id').references(() => botConfigs.id, { onDelete: 'set null' }),
+  mode: varchar('mode', { length: 32 }).notNull().default('conversational'),
+  metaFlowId: varchar('meta_flow_id', { length: 120 }),
+  steps: jsonb('steps').$type<WaFlowStep[]>().notNull().default([]),
+  completionMessage: text('completion_message')
+    .notNull()
+    .default('Terima kasih! Data Anda sudah kami terima dan sedang diproses tim kami.'),
+  createDeal: boolean('create_deal').notNull().default(true),
+  dealTitleTemplate: varchar('deal_title_template', { length: 200 }).default('Order dari {{name}}'),
+  autoTag: varchar('auto_tag', { length: 80 }),
+  submissionsCount: integer('submissions_count').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const waFlowSubmissions = pgTable('wa_flow_submissions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  flowId: uuid('flow_id')
+    .notNull()
+    .references(() => waFlows.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id')
+    .notNull()
+    .references(() => contacts.id, { onDelete: 'cascade' }),
+  conversationId: uuid('conversation_id').references(() => conversations.id, { onDelete: 'set null' }),
+  answers: jsonb('answers').$type<Record<string, unknown>>().notNull().default({}),
+  dealId: uuid('deal_id').references(() => salesDeals.id, { onDelete: 'set null' }),
+  status: varchar('status', { length: 32 }).notNull().default('completed'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const ctwaCampaigns = pgTable('ctwa_campaigns', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 150 }).notNull(),
+  platform: varchar('platform', { length: 40 }).notNull().default('meta_ads'),
+  adCode: varchar('ad_code', { length: 100 }).notNull(),
+  triggerKeyword: text('trigger_keyword'),
+  autoTag: varchar('auto_tag', { length: 80 }).notNull(),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
+  flowId: uuid('flow_id').references(() => waFlows.id, { onDelete: 'set null' }),
+  defaultGreeting: text('default_greeting'),
+  clicksCount: integer('clicks_count').notNull().default(0),
+  leadsCount: integer('leads_count').notNull().default(0),
+  dealsCount: integer('deals_count').notNull().default(0),
+  revenueAmount: integer('revenue_amount').notNull().default(0),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const ctwaEvents = pgTable('ctwa_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  ctwaCampaignId: uuid('ctwa_campaign_id')
+    .notNull()
+    .references(() => ctwaCampaigns.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
+  eventType: varchar('event_type', { length: 32 }).notNull().default('lead'),
+  referralData: jsonb('referral_data').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
