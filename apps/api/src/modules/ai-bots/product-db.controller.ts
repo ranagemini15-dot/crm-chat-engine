@@ -16,6 +16,7 @@ import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
 import { botDbSources } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import {
   type DbColumnMapping,
   ProductDbConnectorService,
@@ -176,7 +177,8 @@ class PreviewDbSourceDto {
 }
 
 @Controller('bots/db-sources')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class ProductDbController {
   constructor(
     private readonly databaseService: DatabaseService,

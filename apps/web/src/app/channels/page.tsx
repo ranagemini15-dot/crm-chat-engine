@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useUiFeedback } from '@/components/UiFeedback';
 import {
   Check,
   Copy,
@@ -57,6 +58,7 @@ const DELAY_PRESETS = [
 ];
 
 export default function ChannelsPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string>('');
@@ -166,9 +168,15 @@ export default function ChannelsPage() {
   };
 
   const handleDeleteChannel = async (ch: ChannelItem) => {
-    if (!window.confirm(`Hapus nomor WhatsApp "${ch.name}"?`)) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Nomor WhatsApp',
+      message: `Hapus nomor WhatsApp "${ch.name}"? Koneksi ini akan diputus permanen.`,
+      confirmLabel: 'Hapus Nomor',
+    });
+    if (!ok) return;
     await apiFetch(`/channels/${ch.id}`, { method: 'DELETE' });
     await loadChannels();
+    toast(`Nomor "${ch.name}" berhasil dihapus.`, 'success');
     setNotice(`Nomor "${ch.name}" berhasil dihapus.`);
   };
 

@@ -42,8 +42,16 @@ interface SettingsResponse {
   aiKeys?: TenantAiKeyItem[];
 }
 
+interface QuotaUsageItem {
+  key: string;
+  label: string;
+  used: number;
+  limit: number;
+}
+
 export default function SettingsPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
+  const [quotaItems, setQuotaItems] = useState<QuotaUsageItem[]>([]);
   const [timezone, setTimezone] = useState('Asia/Jakarta');
   const [startHour, setStartHour] = useState(8);
   const [endHour, setEndHour] = useState(20);
@@ -59,12 +67,14 @@ export default function SettingsPage() {
   const [notice, setNotice] = useState('');
 
   const loadSettingsData = async () => {
-    const [meRes, settingsRes, botsRes] = await Promise.all([
+    const [meRes, settingsRes, botsRes, quotaRes] = await Promise.all([
       apiFetch<MeResponse>('/auth/me'),
       apiFetch<SettingsResponse>('/settings'),
       apiFetch<BotToggleItem[]>('/bots').catch(() => []),
+      apiFetch<{ items: QuotaUsageItem[] }>('/dashboard/quota-usage').catch(() => ({ items: [] })),
     ]);
     setMe(meRes);
+    setQuotaItems(quotaRes.items ?? []);
     if (settingsRes?.timezone) setTimezone(settingsRes.timezone);
     if (settingsRes?.businessHours) {
       setStartHour(settingsRes.businessHours.startHour ?? 8);
@@ -444,20 +454,42 @@ export default function SettingsPage() {
           </div>
 
           <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
-            <h3 className="font-semibold text-gray-900 dark:text-white">Kuota Paket Aktif</h3>
-            <div className="mt-4 space-y-3 text-sm">
-              {me?.tenant?.quotas &&
-                Object.entries(me.tenant.quotas).map(([k, v]) => (
-                  <div
-                    key={k}
-                    className="flex justify-between border-b border-gray-100 pb-2 dark:border-neutral-700"
-                  >
-                    <span className="text-gray-500">{k}</span>
-                    <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      {v.toLocaleString('id-ID')}
-                    </span>
+            <h3 className="font-semibold text-gray-900 dark:text-white">
+              Paket & Penggunaan Kuota SaaS
+            </h3>
+            <p className="mt-1 text-xs text-gray-500">
+              Pemakaian aktual dibandingkan batas kuota paket workspace Anda.
+            </p>
+            <div className="mt-4 space-y-4 text-sm">
+              {quotaItems.map((item) => {
+                const pct =
+                  item.limit > 0 ? Math.min(100, Math.round((item.used / item.limit) * 100)) : 0;
+                const barColor =
+                  pct >= 90
+                    ? 'bg-rose-500'
+                    : pct >= 70
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500';
+                return (
+                  <div key={item.key} className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="font-medium text-gray-700 dark:text-neutral-200">
+                        {item.label}
+                      </span>
+                      <span className="font-semibold text-gray-900 dark:text-white">
+                        {item.used.toLocaleString('id-ID')} / {item.limit.toLocaleString('id-ID')} (
+                        {pct}%)
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-neutral-700">
+                      <div
+                        style={{ width: `${pct}%` }}
+                        className={`h-full rounded-full transition-all ${barColor}`}
+                      />
+                    </div>
                   </div>
-                ))}
+                );
+              })}
             </div>
           </div>
         </div>

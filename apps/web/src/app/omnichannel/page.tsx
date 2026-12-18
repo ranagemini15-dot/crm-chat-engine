@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 interface ConnectorRow {
@@ -135,6 +136,7 @@ const CATALOG: CatalogItem[] = [
 const CATEGORIES = ['Semua', 'Messaging', 'Chat Widget', 'Social Media', 'Commerce', 'Ads'] as const;
 
 export default function OmnichannelPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [connectors, setConnectors] = useState<ConnectorRow[]>([]);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('Semua');
   const [search, setSearch] = useState('');
@@ -243,8 +245,14 @@ export default function OmnichannelPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Hapus koneksi saluran ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Koneksi Saluran',
+      message: 'Hapus koneksi saluran omnichannel ini?',
+      confirmLabel: 'Hapus Saluran',
+    });
+    if (!ok) return;
     await apiFetch(`/omnichannel/${id}`, { method: 'DELETE' });
+    toast('Koneksi saluran berhasil dihapus.', 'success');
     await loadConnectors();
   }
 

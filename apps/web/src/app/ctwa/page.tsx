@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 interface CtwaCampaign {
@@ -56,6 +57,7 @@ const PLATFORM_LABELS: Record<string, { label: string; badge: string }> = {
 };
 
 export default function CtwaPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [campaigns, setCampaigns] = useState<CtwaCampaign[]>([]);
   const [totals, setTotals] = useState({ totalClicks: 0, totalLeads: 0, totalDeals: 0 });
   const [channels, setChannels] = useState<ChannelOption[]>([]);
@@ -145,8 +147,14 @@ export default function CtwaPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Hapus pelacakan iklan ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Tautan Iklan',
+      message: 'Hapus pelacakan iklan Click-to-WhatsApp Ads ini?',
+      confirmLabel: 'Hapus',
+    });
+    if (!ok) return;
     await apiFetch(`/ctwa/${id}`, { method: 'DELETE' });
+    toast('Kampanye iklan CTWA dihapus.', 'success');
     await loadData();
   }
 

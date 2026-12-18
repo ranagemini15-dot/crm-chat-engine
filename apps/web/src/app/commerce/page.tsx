@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 interface Product {
@@ -38,6 +39,7 @@ interface Order {
 }
 
 export default function CommercePage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [tab, setTab] = useState<'products' | 'orders'>('products');
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
@@ -98,8 +100,14 @@ export default function CommercePage() {
   }
 
   async function handleDeleteProduct(id: string) {
-    if (!confirm('Hapus produk ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Produk',
+      message: 'Hapus produk ini dari katalog Commerce?',
+      confirmLabel: 'Hapus Produk',
+    });
+    if (!ok) return;
     await apiFetch(`/commerce/products/${id}`, { method: 'DELETE' });
+    toast('Produk berhasil dihapus.', 'success');
     await loadData();
   }
 

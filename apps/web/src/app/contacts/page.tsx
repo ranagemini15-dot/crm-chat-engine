@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import { useUiFeedback } from '@/components/UiFeedback';
 import {
   Briefcase,
   Folder,
@@ -49,6 +50,7 @@ const KANBAN_STAGES = [
 ];
 
 export default function ContactsAndSalesPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [tab, setTab] = useState<'contacts' | 'pipeline'>('contacts');
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [deals, setDeals] = useState<DealItem[]>([]);
@@ -149,9 +151,15 @@ export default function ContactsAndSalesPage() {
   };
 
   const handleDeleteGroup = async (name: string) => {
-    if (!window.confirm(`Hapus grup "${name}" dari semua kontak?`)) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Grup Kontak',
+      message: `Hapus grup "${name}" dari semua kontak?`,
+      confirmLabel: 'Hapus Grup',
+    });
+    if (!ok) return;
     await apiFetch(`/contacts/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
     if (selectedGroup === name) setSelectedGroup('ALL');
+    toast(`Grup "${name}" berhasil dihapus.`, 'success');
     await loadAll();
   };
 

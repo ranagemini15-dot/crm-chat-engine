@@ -17,6 +17,7 @@ import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
 import { botConfigs, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import { BotOrchestratorService } from './bot-orchestrator.service';
 
 class CreateDynamicBotDto {
@@ -92,7 +93,8 @@ class TestBotChatDto {
 }
 
 @Controller('bots')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class BotsController {
   constructor(
     private readonly databaseService: DatabaseService,

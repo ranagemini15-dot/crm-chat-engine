@@ -3,9 +3,11 @@ import { desc } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { externalApiLogs } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 @Controller('external/logs')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin')
 export class ExternalLogsController {
   constructor(private readonly databaseService: DatabaseService) {}
 

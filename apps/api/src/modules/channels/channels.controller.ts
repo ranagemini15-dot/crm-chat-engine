@@ -12,10 +12,14 @@ import {
 } from '@nestjs/common';
 import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
 import type { RequestWithTenant } from '../../common/tenant-context.middleware';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import { CreateChannelDto, UpdateChannelDto, UpdateWebhookBulkDto } from './dto/channel.dto';
 import { ChannelsService } from './channels.service';
 
 @Controller('channels')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class ChannelsController {
   constructor(private readonly channelsService: ChannelsService) {}
 

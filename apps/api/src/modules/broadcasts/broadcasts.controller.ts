@@ -11,10 +11,14 @@ import {
 } from '@nestjs/common';
 import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
 import type { RequestWithTenant } from '../../common/tenant-context.middleware';
+import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import { BroadcastsService } from './broadcasts.service';
 import { CreateCampaignDto, UpdateCampaignDto } from './dto/broadcast.dto';
 
 @Controller('broadcasts')
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class BroadcastsController {
   constructor(private readonly broadcastsService: BroadcastsService) {}
 

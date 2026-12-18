@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 interface FlowStep {
@@ -46,6 +47,7 @@ interface FlowSubmission {
 }
 
 export default function FlowsPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [flows, setFlows] = useState<WaFlow[]>([]);
   const [loading, setLoading] = useState(true);
   const [showBuilder, setShowBuilder] = useState(false);
@@ -177,8 +179,14 @@ export default function FlowsPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Hapus WhatsApp Flow ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus WhatsApp Flow',
+      message: 'Hapus WhatsApp Flow ini? Data pengisian yang sudah tersimpan tetap aman.',
+      confirmLabel: 'Hapus Flow',
+    });
+    if (!ok) return;
     await apiFetch(`/flows/${id}`, { method: 'DELETE' });
+    toast('WhatsApp Flow berhasil dihapus.', 'success');
     await loadFlows();
   }
 

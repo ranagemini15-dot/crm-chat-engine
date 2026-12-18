@@ -432,7 +432,36 @@ export function AppShell({
         </header>
 
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 animate-fade-in">
-          {children}
+          {(() => {
+            const matchedNav = NAV_GROUPS.flatMap((g) => g.items).find((item) =>
+              item.href === '/' ? pathname === '/' : pathname.startsWith(item.href),
+            );
+            const currentRole = (user.role || 'agent').toLowerCase();
+            if (
+              matchedNav?.allowedRoles &&
+              !matchedNav.allowedRoles.includes(currentRole)
+            ) {
+              return (
+                <div className="mx-auto mt-12 max-w-md rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-sm">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+                    <ShieldCheck className="h-6 w-6" />
+                  </div>
+                  <h2 className="mt-4 text-lg font-bold text-slate-900">Akses Terbatas (403)</h2>
+                  <p className="mt-1.5 text-sm text-slate-600">
+                    Peran Anda (<span className="font-semibold uppercase">{currentRole}</span>)
+                    tidak memiliki izin untuk membuka halaman <strong>{matchedNav.label}</strong>.
+                  </p>
+                  <Link
+                    href="/"
+                    className="mt-5 inline-flex rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  >
+                    Kembali ke Dashboard
+                  </Link>
+                </div>
+              );
+            }
+            return children;
+          })()}
         </main>
       </div>
 

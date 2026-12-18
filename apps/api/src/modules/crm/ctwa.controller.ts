@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, ctwaCampaigns, ctwaEvents, waChannels, waFlows } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 const ctwaCampaignSchema = z.object({
   name: z.string().min(2).max(150),
@@ -37,7 +38,8 @@ const ctwaCampaignSchema = z.object({
 });
 
 @Controller('ctwa')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class CtwaController {
   constructor(private readonly databaseService: DatabaseService) {}
 

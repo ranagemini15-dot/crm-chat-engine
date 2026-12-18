@@ -25,6 +25,7 @@ import type { Response } from 'express';
 import { DatabaseService } from '../../database/database.service';
 import { botMediaLibrary } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import { LlmProviderAdapter } from './llm-provider.adapter';
 
 class UploadBotMediaDto {
@@ -75,7 +76,8 @@ class UpdateBotMediaDto {
 }
 
 @Controller('bots/media')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class BotMediaController {
   constructor(
     private readonly databaseService: DatabaseService,

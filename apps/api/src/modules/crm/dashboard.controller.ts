@@ -1,5 +1,5 @@
 import { Controller, Get, Req, UseGuards } from '@nestjs/common';
-import { desc, sql } from 'drizzle-orm';
+import { desc, eq, sql } from 'drizzle-orm';
 import { ChannelStatus } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -11,15 +11,20 @@ import {
   externalApiLogs,
   messages,
   salesDeals,
+  tenants,
   waChannels,
   waFlows,
 } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { RedisService } from '../redis/redis.service';
 
 @Controller('dashboard')
 @UseGuards(JwtAuthGuard)
 export class DashboardController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly redisService: RedisService,
+  ) {}
 
   @Get('summary')
   async getSummary(@Req() req: AuthenticatedRequest) {
@@ -147,6 +152,69 @@ export class DashboardController {
         },
         channels,
         recentBroadcasts,
+      };
+    });
+  }
+
+  @Get('quota-usage')
+  async getQuotaUsage(@Req() req: AuthenticatedRequest) {
+    const tenantId = req.tenantId!;
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+
+    const quotas = tenant?.quotas;
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+    const startOfMonth = new Date();
+    startOfMonth.setDate(1);
+    startOfMonth.setHours(0, 0, 0, 0);
+
+    const monthKey = `${startOfMonth.getFullYear()}-${String(startOfMonth.getMonth() + 1).padStart(2, '0')}`;
+    const aiTokensUsedRaw = await this.redisService.client.get(
+      `quota:ai_tokens:${tenantId}:${monthKey}`,
+    );
+
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [chCount] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(waChannels);
+      const [bcToday] = await tx
+        .select({ count: sql<number>`count(*) filter (where created_at >= ${startOfDay})::int` })
+        .from(broadcastLogs);
+      const [extMonth] = await tx
+        .select({ count: sql<number>`count(*) filter (where created_at >= ${startOfMonth})::int` })
+        .from(externalApiLogs);
+
+      return {
+        items: [
+          {
+            key: 'maxChannels',
+            label: 'Nomor WhatsApp & Saluran',
+            used: chCount?.count ?? 0,
+            limit: quotas.maxChannels ?? 3,
+          },
+          {
+            key: 'dailyBroadcastLimit',
+            label: 'Broadcast Hari Ini',
+            used: bcToday?.count ?? 0,
+            limit: quotas.dailyBroadcastLimit ?? 1000,
+          },
+          {
+            key: 'monthlyAiTokens',
+            label: 'Token AI Bulan Ini',
+            used: Number(aiTokensUsedRaw ?? 0),
+            limit: quotas.monthlyAiTokens ?? 500000,
+          },
+          {
+            key: 'monthlyExternalApiCalls',
+            label: 'API Eksternal Bulan Ini',
+            used: extMonth?.count ?? 0,
+            limit: quotas.monthlyExternalApiCalls ?? 5000,
+          },
+        ],
       };
     });
   }

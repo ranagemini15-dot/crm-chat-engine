@@ -19,6 +19,7 @@ import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { knowledgeChunks } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 import { EmbeddingService } from './embedding.service';
 import { RagSearchService } from './rag-search.service';
 import { chunkText, extractTextFromFile } from './text-chunker.util';
@@ -47,7 +48,8 @@ class TestSearchDto {
 }
 
 @Controller('knowledge')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class KnowledgeController {
   constructor(
     private readonly databaseService: DatabaseService,

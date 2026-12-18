@@ -22,6 +22,7 @@ import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { botIntentRules } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
 
 class CreateIntentRuleDto {
   @IsString()
@@ -72,7 +73,8 @@ class UpdateIntentRuleDto {
 }
 
 @Controller('bots/intents')
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, RolesGuard)
+@Roles('owner', 'admin', 'supervisor')
 export class IntentRulesController {
   constructor(private readonly databaseService: DatabaseService) {}
 

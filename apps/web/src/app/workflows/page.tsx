@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 interface WorkflowAction {
@@ -67,6 +68,7 @@ const ACTION_LABELS: Record<string, string> = {
 };
 
 export default function WorkflowsPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [workflows, setWorkflows] = useState<AutomationWorkflow[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -156,8 +158,14 @@ export default function WorkflowsPage() {
   }
 
   async function handleDelete(id: string) {
-    if (!confirm('Hapus aturan workflow ini?')) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Automasi Workflow',
+      message: 'Hapus aturan workflow ini?',
+      confirmLabel: 'Hapus Workflow',
+    });
+    if (!ok) return;
     await apiFetch(`/workflows/${id}`, { method: 'DELETE' });
+    toast('Workflow berhasil dihapus.', 'success');
     await loadWorkflows();
   }
 

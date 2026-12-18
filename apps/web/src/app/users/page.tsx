@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch, getStoredUser } from '@/lib/api';
 
 interface UserItem {
@@ -25,6 +26,7 @@ interface AuditLogItem {
 }
 
 export default function UsersPage() {
+  const { confirmDialog, toast } = useUiFeedback();
   const [users, setUsers] = useState<UserItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [currentUserId, setCurrentUserId] = useState<string>('');
@@ -126,8 +128,14 @@ export default function UsersPage() {
   };
 
   const handleDelete = async (u: UserItem) => {
-    if (!window.confirm(`Hapus pengguna "${u.fullName}"?`)) return;
+    const ok = await confirmDialog({
+      title: 'Hapus Pengguna',
+      message: `Hapus pengguna "${u.fullName}" (${u.email})?`,
+      confirmLabel: 'Hapus Pengguna',
+    });
+    if (!ok) return;
     await apiFetch(`/users/${u.id}`, { method: 'DELETE' });
+    toast(`Pengguna "${u.fullName}" berhasil dihapus.`, 'success');
     setNotice(`Pengguna "${u.fullName}" berhasil dihapus.`);
     await loadUsers();
   };
