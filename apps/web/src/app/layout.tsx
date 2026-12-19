@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { Inter, Plus_Jakarta_Sans } from 'next/font/google';
+import { DM_Sans, Geist, Inter, Plus_Jakarta_Sans } from 'next/font/google';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { UiFeedbackProvider } from '@/components/UiFeedback';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
@@ -9,12 +9,23 @@ import './themes.css';
 
 const inter = Inter({
   subsets: ['latin'],
-  variable: '--font-sans',
+  variable: '--font-inter',
 });
 
 const plusJakarta = Plus_Jakarta_Sans({
   subsets: ['latin'],
-  variable: '--font-heading',
+  variable: '--font-jakarta',
+});
+
+const dmSans = DM_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700'],
+  variable: '--font-dm-sans',
+});
+
+const geist = Geist({
+  subsets: ['latin'],
+  variable: '--font-geist',
 });
 
 export const metadata: Metadata = {
@@ -27,7 +38,13 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="id"
       suppressHydrationWarning
-      className={cn('font-sans', inter.variable, plusJakarta.variable)}
+      className={cn(
+        'font-sans',
+        inter.variable,
+        plusJakarta.variable,
+        dmSans.variable,
+        geist.variable,
+      )}
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />

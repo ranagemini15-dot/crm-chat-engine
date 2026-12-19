@@ -56,13 +56,13 @@ export function DetailDrawer({
       aria-label={title}
     >
       <div
-        className="fixed inset-0 bg-slate-950/50 backdrop-blur-[2px] animate-fade-in"
+        className="crm-modal-backdrop fixed inset-0 animate-fade-in"
         onClick={() => onOpenChange(false)}
         aria-hidden="true"
       />
       <div
         className={cn(
-          "relative z-10 flex h-full w-full flex-col border-border bg-card shadow-xl sm:max-w-lg",
+          "crm-drawer-panel relative z-10 flex h-full w-full flex-col border-border bg-card sm:max-w-lg",
           side === "right" ? "ml-auto border-l" : "mr-auto border-r",
           className
         )}

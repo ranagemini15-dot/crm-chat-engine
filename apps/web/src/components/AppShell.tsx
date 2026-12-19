@@ -567,7 +567,7 @@ export function AppShell({
                 F1
               </kbd>
             </button>
-            <ThemeSwitcher variant="compact" />
+            <ThemeSwitcher variant="dropdown" />
             <button
               type="button"
               onClick={toggleTheme}
