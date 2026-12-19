@@ -714,3 +714,37 @@ export const aiBotDailyDirectives = pgTable('ai_bot_daily_directives', {
   expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export interface RecommendedSkuItem {
+  productCode: string;
+  productName: string;
+  category?: string;
+  qtyAvailable: number;
+  basePrice: number;
+  reason?: string;
+}
+
+export const partnerOfferRecommendations = pgTable('partner_offer_recommendations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  erpPartnerCode: varchar('erp_partner_code', { length: 60 }).notNull(),
+  erpSalesPersonCode: varchar('erp_sales_person_code', { length: 60 }),
+  rfmSegment: varchar('rfm_segment', { length: 30 }),
+  avgReorderCycleDays: integer('avg_reorder_cycle_days'),
+  daysSinceLastOrder: integer('days_since_last_order'),
+  agingStatus: varchar('aging_status', { length: 20 }).notNull().default('CLEAR'),
+  offerType: varchar('offer_type', { length: 30 }).notNull(),
+  priorityScore: integer('priority_score').notNull().default(0),
+  recommendedSkus: jsonb('recommended_skus')
+    .$type<RecommendedSkuItem[]>()
+    .notNull()
+    .default([]),
+  reasoningSummary: text('reasoning_summary'),
+  suggestedMessage: text('suggested_message'),
+  status: varchar('status', { length: 20 }).notNull().default('active'),
+  generatedAt: timestamp('generated_at', { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+});

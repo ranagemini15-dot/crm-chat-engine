@@ -15,6 +15,7 @@ import { IsArray, IsBoolean, IsEmail, IsOptional, IsString } from 'class-validat
 import { desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, tenants, waChannels } from '../../database/schema';
+import { SysproErpClientService } from '../ai-advisor/syspro-erp-client.service';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 
@@ -108,6 +109,7 @@ export class ContactsController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly evolutionClient: EvolutionApiClient,
+    private readonly sysproClient: SysproErpClientService,
   ) {}
 
   @Get()
@@ -167,6 +169,52 @@ export class ContactsController {
         .returning();
       return row;
     });
+  }
+
+  @Get('sync-webhook')
+  async getSyncWebhook(@Req() req: AuthenticatedRequest) {
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, req.tenantId!))
+      .limit(1);
+    const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    return {
+      webhookUrl: typeof q.contactSyncWebhookUrl === 'string' ? q.contactSyncWebhookUrl : '',
+      webhookSecret:
+        typeof q.contactSyncWebhookSecret === 'string' ? q.contactSyncWebhookSecret : '',
+      autoSync: Boolean(q.contactAutoSync),
+    };
+  }
+
+  @Patch('sync-webhook')
+  async updateSyncWebhook(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: UpdateContactWebhookDto,
+  ) {
+    const [tenant] = await this.databaseService.db
+      .select({ quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, req.tenantId!))
+      .limit(1);
+    const existing = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    const nextQuotas = {
+      ...existing,
+      ...(dto.webhookUrl !== undefined
+        ? { contactSyncWebhookUrl: dto.webhookUrl.trim() }
+        : {}),
+      ...(dto.webhookSecret !== undefined
+        ? { contactSyncWebhookSecret: dto.webhookSecret.trim() }
+        : {}),
+      ...(dto.autoSync !== undefined ? { contactAutoSync: dto.autoSync } : {}),
+    } as typeof tenants.$inferInsert.quotas;
+
+    await this.databaseService.db
+      .update(tenants)
+      .set({ quotas: nextQuotas, updatedAt: new Date() })
+      .where(eq(tenants.id, req.tenantId!));
+
+    return { ok: true };
   }
 
   @Patch(':id')
@@ -454,52 +502,6 @@ export class ContactsController {
     });
   }
 
-  @Get('sync-webhook')
-  async getSyncWebhook(@Req() req: AuthenticatedRequest) {
-    const [tenant] = await this.databaseService.db
-      .select({ quotas: tenants.quotas })
-      .from(tenants)
-      .where(eq(tenants.id, req.tenantId!))
-      .limit(1);
-    const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
-    return {
-      webhookUrl: typeof q.contactSyncWebhookUrl === 'string' ? q.contactSyncWebhookUrl : '',
-      webhookSecret:
-        typeof q.contactSyncWebhookSecret === 'string' ? q.contactSyncWebhookSecret : '',
-      autoSync: Boolean(q.contactAutoSync),
-    };
-  }
-
-  @Patch('sync-webhook')
-  async updateSyncWebhook(
-    @Req() req: AuthenticatedRequest,
-    @Body() dto: UpdateContactWebhookDto,
-  ) {
-    const [tenant] = await this.databaseService.db
-      .select({ quotas: tenants.quotas })
-      .from(tenants)
-      .where(eq(tenants.id, req.tenantId!))
-      .limit(1);
-    const existing = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
-    const nextQuotas = {
-      ...existing,
-      ...(dto.webhookUrl !== undefined
-        ? { contactSyncWebhookUrl: dto.webhookUrl.trim() }
-        : {}),
-      ...(dto.webhookSecret !== undefined
-        ? { contactSyncWebhookSecret: dto.webhookSecret.trim() }
-        : {}),
-      ...(dto.autoSync !== undefined ? { contactAutoSync: dto.autoSync } : {}),
-    } as typeof tenants.$inferInsert.quotas;
-
-    await this.databaseService.db
-      .update(tenants)
-      .set({ quotas: nextQuotas, updatedAt: new Date() })
-      .where(eq(tenants.id, req.tenantId!));
-
-    return { ok: true };
-  }
-
   @Post('sync-webhook/push')
   async pushContactsToWebhook(
     @Req() req: AuthenticatedRequest,
@@ -638,6 +640,107 @@ export class ContactsController {
     } catch {
       // Non-blocking background sync
     }
+  }
+
+  @Post('sync-syspro')
+  async syncFromSyspro(@Req() req: AuthenticatedRequest) {
+    const tenantId = req.tenantId!;
+    const fetched = await this.sysproClient.fetchAllPartners(tenantId, 10);
+    if (!fetched.ok) {
+      return {
+        ok: false,
+        syncedCount: 0,
+        createdCount: 0,
+        updatedCount: 0,
+        skippedNoPhone: 0,
+        message: fetched.message || 'Gagal menarik data partner dari SYSPRO ERP.',
+      };
+    }
+
+    const normalizePhone = (raw?: string): string => {
+      const digits = (raw ?? '').replace(/[^0-9]/g, '');
+      if (digits.length < 8) return '';
+      if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+      return digits;
+    };
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedNoPhone = 0;
+
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      for (const p of fetched.partners) {
+        const phone = normalizePhone(p.mobile_phone) || normalizePhone(p.phone);
+        if (!phone) {
+          skippedNoPhone += 1;
+          continue;
+        }
+
+        const existingRows = await tx
+          .select()
+          .from(contacts)
+          .where(or(eq(contacts.phone, phone), eq(contacts.erpPartnerCode, p.partner_code)))
+          .limit(1);
+
+        const groupTag = p.customer_group?.trim();
+        const sysproMeta = {
+          city: p.city || null,
+          region: p.region || null,
+          customerGroup: groupTag || null,
+          salesPersonName: p.sales_person_name || null,
+          creditLimit: p.credit_limit ?? null,
+          termOfPaymentDays: p.term_of_payment_days ?? null,
+          syncedAt: new Date().toISOString(),
+        };
+
+        if (existingRows.length > 0) {
+          const existing = existingRows[0];
+          const nextTags = Array.from(
+            new Set([...(existing.tags ?? []), ...(groupTag ? [groupTag] : [])]),
+          );
+          await tx
+            .update(contacts)
+            .set({
+              name: existing.name || p.name,
+              email: existing.email || p.email || null,
+              erpPartnerId: p.partner_id,
+              erpPartnerCode: p.partner_code,
+              erpSalesPersonCode: p.sales_person_code || null,
+              tags: nextTags,
+              metadata: {
+                ...(existing.metadata ?? {}),
+                syspro: sysproMeta,
+              },
+              updatedAt: new Date(),
+            })
+            .where(eq(contacts.id, existing.id));
+          updatedCount += 1;
+        } else {
+          await tx.insert(contacts).values({
+            tenantId,
+            phone,
+            name: p.name,
+            email: p.email || null,
+            tags: groupTag ? [groupTag] : [],
+            optInBroadcast: true,
+            erpPartnerId: p.partner_id,
+            erpPartnerCode: p.partner_code,
+            erpSalesPersonCode: p.sales_person_code || null,
+            metadata: { syspro: sysproMeta },
+          });
+          createdCount += 1;
+        }
+      }
+    });
+
+    return {
+      ok: true,
+      syncedCount: createdCount + updatedCount,
+      createdCount,
+      updatedCount,
+      skippedNoPhone,
+      totalFetched: fetched.partners.length,
+    };
   }
 
   @Delete(':id')

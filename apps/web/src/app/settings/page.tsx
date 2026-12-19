@@ -123,6 +123,23 @@ export default function SettingsPage() {
   const [erpHealth, setErpHealth] = useState<string | null>(null);
   const [erpSaving, setErpSaving] = useState(false);
   const [erpTesting, setErpTesting] = useState(false);
+  const [erpPreviewLoading, setErpPreviewLoading] = useState(false);
+  const [erpTenantsList, setErpTenantsList] = useState<
+    Array<{ db_code: string; db_database?: string; db_active?: string }>
+  >([]);
+  const [erpPartnersPreview, setErpPartnersPreview] = useState<
+    Array<{
+      partner_id: number;
+      partner_code: string;
+      name: string;
+      mobile_phone?: string;
+      phone?: string;
+      customer_group?: string;
+      city?: string;
+      sales_person_code?: string;
+      sales_person_name?: string;
+    }>
+  >([]);
   const [sendingTestBriefing, setSendingTestBriefing] = useState(false);
   const [recipients, setRecipients] = useState<
     Array<{
@@ -1126,15 +1143,58 @@ export default function SettingsPage() {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-700">
-                    Kode Tenant / Company Code
-                  </label>
+                  <div className="mb-1 flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      Kode Tenant / Company Code
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const res = await apiFetch<{
+                            ok: boolean;
+                            tenants: typeof erpTenantsList;
+                            message?: string;
+                          }>('/ai-advisor/erp-integration/tenants');
+                          if (!res.ok) {
+                            toast(res.message || 'Gagal memuat daftar tenant SYSPRO.', 'error');
+                          } else {
+                            setErpTenantsList(res.tenants ?? []);
+                            toast(`${res.tenants.length} kode perusahaan SYSPRO ditemukan.`, 'success');
+                          }
+                        } catch (err) {
+                          toast(err instanceof Error ? err.message : 'Gagal memuat daftar.', 'error');
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 hover:underline"
+                    >
+                      Muat dari SYSPRO
+                    </button>
+                  </div>
                   <input
                     value={erpTenantCode}
                     onChange={(e) => setErpTenantCode(e.target.value)}
-                    placeholder="Misal: SEG"
+                    placeholder="Misal: SMA atau SEG"
                     className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
                   />
+                  {erpTenantsList.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {erpTenantsList.map((t) => (
+                        <button
+                          key={t.db_code}
+                          type="button"
+                          onClick={() => setErpTenantCode(t.db_code)}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                            erpTenantCode === t.db_code
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {t.db_code}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1229,8 +1289,81 @@ export default function SettingsPage() {
                     <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
                     {erpSaving ? 'Menyimpan...' : 'Simpan Konektor'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={erpPreviewLoading}
+                    onClick={async () => {
+                      setErpPreviewLoading(true);
+                      try {
+                        const res = await apiFetch<{
+                          ok: boolean;
+                          total: number;
+                          partners: typeof erpPartnersPreview;
+                          message?: string;
+                        }>('/ai-advisor/erp-integration/preview-partners');
+                        if (!res.ok) {
+                          await alertDialog({
+                            title: 'Gagal Menarik Data Partner',
+                            message: res.message || 'Pastikan koneksi SYSPRO aktif dan Tes Koneksi berhasil.',
+                            variant: 'warning',
+                          });
+                        } else {
+                          setErpPartnersPreview(res.partners ?? []);
+                          toast(
+                            `Berhasil menarik ${res.partners.length} sampel dari total ${res.total.toLocaleString('id-ID')} partner SYSPRO.`,
+                            'success',
+                          );
+                        }
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : 'Gagal menarik partner.', 'error');
+                      } finally {
+                        setErpPreviewLoading(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                  >
+                    <Users className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    {erpPreviewLoading ? 'Menarik...' : 'Lihat Sampel Partner'}
+                  </button>
                 </div>
               </div>
+
+              {erpPartnersPreview.length > 0 && (
+                <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      <tr>
+                        <th className="px-3 py-2">Kode Partner</th>
+                        <th className="px-3 py-2">Nama Partner</th>
+                        <th className="px-3 py-2">Telepon / HP</th>
+                        <th className="px-3 py-2">Grup &amp; Kota</th>
+                        <th className="px-3 py-2">Sales ERP</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 bg-white">
+                      {erpPartnersPreview.map((p) => (
+                        <tr key={p.partner_id} className="hover:bg-slate-50/80">
+                          <td className="px-3 py-2 font-mono font-semibold text-slate-800">
+                            {p.partner_code}
+                          </td>
+                          <td className="px-3 py-2 font-medium text-slate-900">{p.name}</td>
+                          <td className="px-3 py-2 tabular-nums text-slate-600">
+                            {p.mobile_phone || p.phone || '-'}
+                          </td>
+                          <td className="px-3 py-2 text-slate-600">
+                            {[p.customer_group, p.city].filter(Boolean).join(' • ') || '-'}
+                          </td>
+                          <td className="px-3 py-2 text-slate-700">
+                            {p.sales_person_code
+                              ? `${p.sales_person_code}${p.sales_person_name ? ` (${p.sales_person_name})` : ''}`
+                              : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           )}
 

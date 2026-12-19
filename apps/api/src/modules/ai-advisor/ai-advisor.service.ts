@@ -6,6 +6,7 @@ import {
   Injectable,
   NotFoundException,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
@@ -28,6 +29,7 @@ import {
 import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import { PartnerOfferEngineService } from '../partner-offers/partner-offer-engine.service';
 import { RedisService } from '../redis/redis.service';
 import {
   llmStrategistOutputSchema,
@@ -71,6 +73,7 @@ export class AiAdvisorService implements OnModuleDestroy {
     private readonly llmAdapter: LlmProviderAdapter,
     private readonly inboxGateway: InboxGateway,
     private readonly channelRouter: ChannelRouterService,
+    @Optional() private readonly partnerOfferEngine?: PartnerOfferEngineService,
   ) {
     const conn = {
       host: this.configService.get<string>('REDIS_HOST', 'localhost'),
@@ -707,7 +710,7 @@ export class AiAdvisorService implements OnModuleDestroy {
     await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       for (const u of recipients) {
         if (u.briefingRole === 'none') continue;
-        const messageText =
+        let messageText =
           u.briefingRole === 'manager'
             ? managerText
             : u.briefingRole === 'spv'
@@ -718,6 +721,21 @@ export class AiAdvisorService implements OnModuleDestroy {
                   u.erpSalesPersonCode || '',
                   dualSource,
                 );
+
+        if (u.briefingRole === 'sales' && u.erpSalesPersonCode && this.partnerOfferEngine) {
+          const topOffers = await this.partnerOfferEngine
+            .getTopOffersForSales(tenantId, u.erpSalesPersonCode, 5)
+            .catch(() => []);
+          if (topOffers.length > 0) {
+            const offerLines = topOffers
+              .map(
+                (o) =>
+                  `• ${o.contactName || o.erpPartnerCode} [${o.offerType}] — ${o.recommendedSkus?.[0]?.productName ?? o.agingStatus}`,
+              )
+              .join('\n');
+            messageText += `\n\n🎯 *Peluang Penawaran Partner Anda:*\n${offerLines}`;
+          }
+        }
 
         await tx
           .insert(aiDailyBriefings)

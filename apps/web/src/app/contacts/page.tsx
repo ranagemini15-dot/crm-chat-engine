@@ -11,11 +11,13 @@ import {
   Download,
   Folder,
   FolderPlus,
+  Megaphone,
   MessageSquare,
   Pencil,
   Plus,
   RefreshCw,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   User,
@@ -26,6 +28,7 @@ import {
 import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
 import { PasswordInput } from '@/components/PasswordInput';
+import { TableSkeleton } from '@/components/TableSkeleton';
 import { API_BASE_URL, apiFetch } from '@/lib/api';
 
 interface ContactItem {
@@ -58,7 +61,39 @@ const KANBAN_STAGES = [
 
 export default function ContactsAndSalesPage() {
   const { alertDialog, confirmDialog, toast } = useUiFeedback();
-  const [tab, setTab] = useState<'contacts' | 'pipeline'>('contacts');
+  const [tab, setTab] = useState<'contacts' | 'pipeline' | 'offers'>('contacts');
+  const [offersList, setOffersList] = useState<
+    Array<{
+      id: string;
+      contactId: string | null;
+      contactName: string | null;
+      contactPhone: string | null;
+      erpPartnerCode: string;
+      erpSalesPersonCode: string | null;
+      rfmSegment: string | null;
+      avgReorderCycleDays: number | null;
+      daysSinceLastOrder: number | null;
+      agingStatus: string;
+      offerType: string;
+      priorityScore: number;
+      recommendedSkus: Array<{
+        productCode: string;
+        productName: string;
+        qtyAvailable: number;
+        basePrice: number;
+        reason?: string;
+      }>;
+      reasoningSummary: string | null;
+      suggestedMessage: string | null;
+      status: string;
+    }>
+  >([]);
+  const [offerKpis, setOfferKpis] = useState({ restock: 0, crossSell: 0, winBack: 0, holdAging: 0 });
+  const [offerTypeFilter, setOfferTypeFilter] = useState('');
+  const [offerSearch, setOfferSearch] = useState('');
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offerRecalculating, setOfferRecalculating] = useState(false);
+  const [selectedOffer, setSelectedOffer] = useState<(typeof offersList)[number] | null>(null);
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [search, setSearch] = useState('');
@@ -71,6 +106,7 @@ export default function ContactsAndSalesPage() {
   // Bulk selection & group management
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkGroupTarget, setBulkGroupTarget] = useState('');
+  const [bulkGroupMode, setBulkGroupMode] = useState<'select' | 'new'>('select');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [newGroupModalName, setNewGroupModalName] = useState('');
 
@@ -94,6 +130,7 @@ export default function ContactsAndSalesPage() {
   const [autoSync, setAutoSync] = useState(false);
   const [syncSaving, setSyncSaving] = useState(false);
   const [pushingSync, setPushingSync] = useState(false);
+  const [syncingSyspro, setSyncingSyspro] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [newPhone, setNewPhone] = useState('');
@@ -119,6 +156,72 @@ export default function ContactsAndSalesPage() {
   useEffect(() => {
     void loadAll();
   }, [search]);
+
+  const loadOffers = async () => {
+    setOffersLoading(true);
+    try {
+      const qs = new URLSearchParams();
+      if (offerTypeFilter) qs.set('offer_type', offerTypeFilter);
+      if (offerSearch.trim()) qs.set('search', offerSearch.trim());
+      const res = await apiFetch<{
+        items: typeof offersList;
+        kpis: typeof offerKpis;
+      }>(`/partner-offers?${qs.toString()}`);
+      setOffersList(res.items ?? []);
+      setOfferKpis(res.kpis ?? { restock: 0, crossSell: 0, winBack: 0, holdAging: 0 });
+    } catch {
+      setOffersList([]);
+    } finally {
+      setOffersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'offers') {
+      void loadOffers();
+    }
+  }, [tab, offerTypeFilter, offerSearch]);
+
+  const handleSyncFromSyspro = async () => {
+    setSyncingSyspro(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        syncedCount: number;
+        createdCount: number;
+        updatedCount: number;
+        skippedNoPhone: number;
+        totalFetched?: number;
+        message?: string;
+      }>('/contacts/sync-syspro', { method: 'POST' });
+
+      if (!res.ok) {
+        await alertDialog({
+          variant: 'warning',
+          title: 'Gagal Tarik Customer SYSPRO',
+          message:
+            res.message ||
+            'Pastikan Konektor SYSPRO Web ERP sudah dikonfigurasi & aktif di menu Pengaturan.',
+        });
+        return;
+      }
+
+      await loadAll();
+      await alertDialog({
+        variant: 'success',
+        title: 'Sinkronisasi Customer SYSPRO Selesai',
+        message: `${res.createdCount} customer baru ditambahkan, ${res.updatedCount} kontak diperbarui (total ${res.totalFetched ?? res.syncedCount} partner dari SYSPRO).${res.skippedNoPhone > 0 ? ` ${res.skippedNoPhone} partner dilewati karena belum memiliki nomor HP/WA.` : ''}`,
+      });
+    } catch (err) {
+      await alertDialog({
+        variant: 'error',
+        title: 'Gagal Tarik Customer SYSPRO',
+        message: err instanceof Error ? err.message : 'Terjadi kesalahan saat sinkronisasi.',
+      });
+    } finally {
+      setSyncingSyspro(false);
+    }
+  };
 
   const handleToggleOptIn = async (id: string) => {
     await apiFetch(`/contacts/${id}/toggle-opt-in`, { method: 'POST' });
@@ -493,6 +596,17 @@ export default function ContactsAndSalesPage() {
         >
           Pipeline Sales ({deals.length})
         </button>
+        <button
+          onClick={() => setTab('offers')}
+          className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${
+            tab === 'offers'
+              ? 'bg-blue-600 text-white'
+              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+          }`}
+        >
+          <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+          Peluang Penawaran
+        </button>
       </div>
 
       {tab === 'contacts' ? (
@@ -582,22 +696,50 @@ export default function ContactsAndSalesPage() {
                   {selectedIds.length} kontak dipilih
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={bulkGroupTarget}
-                    onChange={(e) => setBulkGroupTarget(e.target.value)}
-                    placeholder="Nama grup tujuan..."
-                    className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs"
-                  />
+                  <select
+                    value={bulkGroupMode === 'new' ? '__NEW__' : bulkGroupTarget}
+                    onChange={(e) => {
+                      if (e.target.value === '__NEW__') {
+                        setBulkGroupMode('new');
+                        setBulkGroupTarget('');
+                      } else {
+                        setBulkGroupMode('select');
+                        setBulkGroupTarget(e.target.value);
+                      }
+                    }}
+                    className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700"
+                  >
+                    <option value="">-- Pilih Grup Tujuan --</option>
+                    {groupEntries.map(([gName, count]) => (
+                      <option key={gName} value={gName}>
+                        {gName} ({count})
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Buat Grup Baru...</option>
+                  </select>
+                  {bulkGroupMode === 'new' && (
+                    <input
+                      value={bulkGroupTarget}
+                      onChange={(e) => setBulkGroupTarget(e.target.value)}
+                      placeholder="Ketik nama grup baru..."
+                      className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-xs"
+                    />
+                  )}
                   <button
                     type="button"
+                    disabled={!bulkGroupTarget.trim()}
                     onClick={() => void handleBulkAssignGroup()}
-                    className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
+                    className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                   >
                     Masukkan ke Grup
                   </button>
                   <button
                     type="button"
-                    onClick={() => setSelectedIds([])}
+                    onClick={() => {
+                      setSelectedIds([]);
+                      setBulkGroupMode('select');
+                      setBulkGroupTarget('');
+                    }}
                     className="rounded-lg px-2 py-1 text-slate-600 hover:bg-white"
                   >
                     Batal
@@ -730,7 +872,7 @@ export default function ContactsAndSalesPage() {
             )}
           </div>
         </div>
-      ) : (
+      ) : tab === 'pipeline' ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5">
           {KANBAN_STAGES.map((stage) => {
             const stageDeals = deals.filter((d) => d.stage === stage.id);
@@ -783,6 +925,319 @@ export default function ContactsAndSalesPage() {
               </div>
             );
           })}
+        </div>
+      ) : (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { label: 'Siap Restock', value: offerKpis.restock, tone: 'text-blue-600 bg-blue-50' },
+              { label: 'Peluang Cross-Sell', value: offerKpis.crossSell, tone: 'text-emerald-700 bg-emerald-50' },
+              { label: 'Perlu Win-Back', value: offerKpis.winBack, tone: 'text-amber-700 bg-amber-50' },
+              { label: 'Tahan Kredit / Aging', value: offerKpis.holdAging, tone: 'text-rose-700 bg-rose-50' },
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+              >
+                <div className="text-xs font-medium text-slate-500">{k.label}</div>
+                <div className="mt-2 flex items-center justify-between">
+                  <span className="font-heading text-2xl font-bold text-slate-900 tabular-nums">
+                    {k.value.toLocaleString('id-ID')}
+                  </span>
+                  <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${k.tone}`}>
+                    Partner
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="flex flex-col gap-3 border-b border-slate-200/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: '', label: 'Semua' },
+                  { id: 'RESTOCK', label: 'Waktunya Restock' },
+                  { id: 'CROSS_SELL', label: 'Cross-Sell' },
+                  { id: 'WIN_BACK', label: 'Win-Back' },
+                  { id: 'SUBSTITUTION', label: 'Substitusi' },
+                  { id: 'HOLD_AGING', label: 'Tahan Kredit' },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setOfferTypeFilter(f.id)}
+                    className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                      offerTypeFilter === f.id
+                        ? 'bg-blue-600 text-white'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative">
+                  <Search className="absolute start-2.5 top-2 h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
+                  <input
+                    value={offerSearch}
+                    onChange={(e) => setOfferSearch(e.target.value)}
+                    placeholder="Cari partner..."
+                    className="rounded-lg border border-slate-200 bg-slate-50 py-1.5 pe-3 ps-8 text-xs outline-none focus:border-blue-500 focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={offerRecalculating}
+                  onClick={async () => {
+                    setOfferRecalculating(true);
+                    try {
+                      const res = await apiFetch<{
+                        skipped?: boolean;
+                        reason?: string;
+                        processed?: number;
+                      }>('/partner-offers/recalculate', { method: 'POST' });
+                      if (res.skipped) {
+                        await alertDialog({
+                          variant: 'info',
+                          title: 'Analisa Penawaran Dilewati',
+                          message:
+                            res.reason === 'syspro_not_configured'
+                              ? 'Konektor SYSPRO Web ERP belum aktif di Pengaturan.'
+                              : res.reason === 'cooldown_10m'
+                                ? 'Analisa baru saja dijalankan. Tunggu beberapa menit sebelum menjalankan ulang.'
+                                : 'Belum ada data partner SYSPRO yang dapat dianalisa.',
+                        });
+                      } else {
+                        toast(`${res.processed ?? 0} partner berhasil dianalisa.`, 'success');
+                      }
+                      await loadOffers();
+                    } catch (err) {
+                      toast(err instanceof Error ? err.message : 'Gagal memperbarui analisa.', 'error');
+                    } finally {
+                      setOfferRecalculating(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${offerRecalculating ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+                  {offerRecalculating ? 'Menganalisa...' : 'Perbarui Analisa'}
+                </button>
+              </div>
+            </div>
+
+            {offersLoading ? (
+              <div className="p-5">
+                <TableSkeleton rows={5} />
+              </div>
+            ) : offersList.length === 0 ? (
+              <div className="p-6">
+                <EmptyState
+                  icon={Sparkles}
+                  title="Belum Ada Peluang Penawaran Partner"
+                  description="Hubungkan SYSPRO Web ERP di Pengaturan lalu klik Perbarui Analisa untuk menghasilkan rekomendasi produk berbasis histori transaksi & stok."
+                  actionLabel="Buka Pengaturan SYSPRO"
+                  actionHref="/settings"
+                />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-slate-200 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <tr>
+                      <th className="px-5 py-3">Partner</th>
+                      <th className="px-4 py-3">Peluang</th>
+                      <th className="px-4 py-3">Siklus Order</th>
+                      <th className="px-4 py-3">Produk Disarankan</th>
+                      <th className="px-4 py-3">Status Piutang</th>
+                      <th className="px-5 py-3 text-right">Skor</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {offersList.map((o) => (
+                      <tr
+                        key={o.id}
+                        onClick={() => setSelectedOffer(o)}
+                        className="cursor-pointer transition hover:bg-slate-50/80"
+                      >
+                        <td className="px-5 py-3.5">
+                          <div className="font-semibold text-slate-900">
+                            {o.contactName || o.erpPartnerCode}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {o.erpPartnerCode}
+                            {o.erpSalesPersonCode ? ` • ${o.erpSalesPersonCode}` : ''}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span
+                            className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                              o.offerType === 'HOLD_AGING'
+                                ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-600/15'
+                                : o.offerType === 'RESTOCK'
+                                  ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-600/15'
+                                  : o.offerType === 'WIN_BACK'
+                                    ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-600/15'
+                                    : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15'
+                            }`}
+                          >
+                            {o.offerType}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3.5 tabular-nums text-slate-600">
+                          {o.daysSinceLastOrder ?? '-'}h / {o.avgReorderCycleDays ?? '-'}h
+                        </td>
+                        <td className="px-4 py-3.5 text-slate-700">
+                          {o.recommendedSkus?.[0]
+                            ? `${o.recommendedSkus[0].productName} (Stok: ${o.recommendedSkus[0].qtyAvailable})`
+                            : 'Tahan Promo Kredit'}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                              o.agingStatus.startsWith('OVERDUE_61') || o.agingStatus.startsWith('OVERDUE_90')
+                                ? 'bg-rose-50 text-rose-700'
+                                : o.agingStatus === 'CLEAR'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {o.agingStatus}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-semibold tabular-nums text-slate-900">
+                          {o.priorityScore}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Slide-over Drawer Detail Peluang Penawaran */}
+      {selectedOffer && (
+        <div
+          onClick={() => setSelectedOffer(null)}
+          className="fixed inset-0 z-[70] flex justify-end bg-slate-900/50 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="font-heading text-base font-bold text-slate-900">
+                  {selectedOffer.contactName || selectedOffer.erpPartnerCode}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {selectedOffer.erpPartnerCode} &bull; Segmen: {selectedOffer.rfmSegment || '-'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedOffer(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" strokeWidth={1.75} />
+              </button>
+            </div>
+            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <div className="text-slate-500">Siklus Rata-rata</div>
+                  <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                    {selectedOffer.avgReorderCycleDays ?? '-'} hari
+                  </div>
+                </div>
+                <div className="rounded-xl bg-slate-50 p-3">
+                  <div className="text-slate-500">Sejak Order Terakhir</div>
+                  <div className="mt-1 text-sm font-bold tabular-nums text-slate-900">
+                    {selectedOffer.daysSinceLastOrder ?? '-'} hari
+                  </div>
+                </div>
+              </div>
+              {selectedOffer.reasoningSummary && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-slate-700">
+                  {selectedOffer.reasoningSummary}
+                </div>
+              )}
+              {selectedOffer.recommendedSkus?.length > 0 && (
+                <div className="space-y-2">
+                  <div className="font-semibold text-slate-700">SKU Direkomendasikan</div>
+                  {selectedOffer.recommendedSkus.map((s) => (
+                    <div
+                      key={s.productCode}
+                      className="flex items-center justify-between rounded-xl border border-slate-200 p-3"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900">{s.productName}</div>
+                        <div className="text-[11px] text-slate-500">{s.reason || s.productCode}</div>
+                      </div>
+                      <div className="text-right tabular-nums">
+                        <div className="font-semibold text-slate-900">
+                          Rp {s.basePrice.toLocaleString('id-ID')}
+                        </div>
+                        <div className="text-[11px] text-emerald-700">Stok: {s.qtyAvailable}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {selectedOffer.suggestedMessage && (
+                <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3.5">
+                  <div className="mb-1 font-semibold text-blue-900">Draf Pesan WhatsApp</div>
+                  <p className="whitespace-pre-wrap text-slate-700">{selectedOffer.suggestedMessage}</p>
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2 border-t border-slate-200 bg-slate-50/60 px-6 py-4">
+              {selectedOffer.contactId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.setItem(
+                      'crm_advisor_inbox_draft',
+                      JSON.stringify({
+                        contactId: selectedOffer.contactId,
+                        draftMessage: selectedOffer.suggestedMessage || '',
+                      }),
+                    );
+                    window.location.href = `/inbox?contactId=${encodeURIComponent(selectedOffer.contactId || '')}`;
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Follow-up di Live Chat
+                </button>
+              )}
+              {selectedOffer.offerType !== 'HOLD_AGING' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionStorage.setItem(
+                      'crm_advisor_broadcast_draft',
+                      JSON.stringify({
+                        name: `Promo ${selectedOffer.offerType}`,
+                        segmentMode: 'tags',
+                        segmentTags: [`offer:${selectedOffer.offerType.toLowerCase()}`],
+                        draftMessage: selectedOffer.suggestedMessage || '',
+                      }),
+                    );
+                    window.location.href = '/broadcasts?fromAdvisor=1';
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Megaphone className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Buat Draft Broadcast
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
@@ -1113,12 +1568,35 @@ export default function ContactsAndSalesPage() {
               </button>
             </div>
 
+            <div className="mt-4 rounded-xl border border-blue-200/80 bg-blue-50/50 p-3.5 text-xs">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="font-semibold text-slate-900">
+                    Tarik Customer / Partner dari SYSPRO Web ERP
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600">
+                    Sinkronkan daftar Partner aktif dari database SYSPRO yang terhubung di Pengaturan ke daftar kontak CRM ini.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={syncingSyspro}
+                  onClick={() => void handleSyncFromSyspro()}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncingSyspro ? 'animate-spin' : ''}`} />
+                  {syncingSyspro ? 'Menarik...' : 'Tarik dari SYSPRO'}
+                </button>
+              </div>
+            </div>
+
             <form onSubmit={handleSaveSyncWebhook} className="mt-4 space-y-3 text-xs">
               <div>
                 <label className="mb-1 block font-semibold text-slate-700 dark:text-neutral-300">
                   URL Webhook Penerima di Aplikasi Utama (Syspro / ERP / n8n)
                 </label>
                 <input
+                  autoComplete="off"
                   value={webhookUrl}
                   onChange={(e) => setWebhookUrl(e.target.value)}
                   placeholder="https://syspro.perusahaan.com/api/crm/contacts-webhook"
@@ -1130,6 +1608,7 @@ export default function ContactsAndSalesPage() {
                   Secret / Bearer Token Webhook (Opsional)
                 </label>
                 <PasswordInput
+                  autoComplete="new-password"
                   value={webhookSecret}
                   onChange={(e) => setWebhookSecret(e.target.value)}
                   placeholder="Token autentikasi X-Webhook-Secret"

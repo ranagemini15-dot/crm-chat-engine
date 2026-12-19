@@ -18,6 +18,7 @@ import { HealthModule } from './modules/health/health.module';
 import { InboxModule } from './modules/inbox/inbox.module';
 import { KnowledgeModule } from './modules/knowledge/knowledge.module';
 import { MessagingModule } from './modules/messaging/messaging.module';
+import { PartnerOffersModule } from './modules/partner-offers/partner-offers.module';
 import { RedisModule } from './modules/redis/redis.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 
@@ -47,6 +48,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     InboxModule,
     AiBotsModule,
     AiAdvisorModule,
+    PartnerOffersModule,
     MessagingModule,
     ChannelsModule,
     BroadcastsModule,

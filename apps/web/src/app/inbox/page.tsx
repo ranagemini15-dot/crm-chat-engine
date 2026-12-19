@@ -92,6 +92,19 @@ export default function InboxPage() {
   const [mediaSending, setMediaSending] = useState(false);
   const [trainNotice, setTrainNotice] = useState('');
   const [targetContactId, setTargetContactId] = useState<string | null>(null);
+  const [partnerOffer, setPartnerOffer] = useState<{
+    id: string;
+    offerType: string;
+    agingStatus: string;
+    reasoningSummary: string | null;
+    suggestedMessage: string | null;
+    recommendedSkus: Array<{
+      productCode: string;
+      productName: string;
+      qtyAvailable: number;
+      basePrice: number;
+    }>;
+  } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -170,6 +183,11 @@ export default function InboxPage() {
   useEffect(() => {
     if (selected) {
       void loadMessages(selected.id);
+      void apiFetch<typeof partnerOffer>(`/partner-offers/by-contact/${selected.contactId}`)
+        .then((res) => setPartnerOffer(res ?? null))
+        .catch(() => setPartnerOffer(null));
+    } else {
+      setPartnerOffer(null);
     }
   }, [selected?.id]);
 
@@ -903,6 +921,76 @@ export default function InboxPage() {
               {selected.handoverReason && (
                 <div className="rounded-xl bg-amber-50 p-3 text-xs text-amber-800">
                   <strong>Alasan Handover:</strong> {selected.handoverReason}
+                </div>
+              )}
+
+              {/* Rekomendasi Penawaran Partner (SYSPRO) */}
+              {partnerOffer && (
+                <div
+                  className={`rounded-xl border p-3 text-xs ${
+                    partnerOffer.offerType === 'HOLD_AGING'
+                      ? 'border-rose-200 bg-rose-50/70'
+                      : 'border-blue-200 bg-blue-50/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-slate-900">Rekomendasi Penawaran</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        partnerOffer.offerType === 'HOLD_AGING'
+                          ? 'bg-rose-100 text-rose-700'
+                          : 'bg-blue-100 text-blue-700'
+                      }`}
+                    >
+                      {partnerOffer.offerType === 'RESTOCK'
+                        ? 'Waktunya Restock'
+                        : partnerOffer.offerType === 'CROSS_SELL'
+                          ? 'Cross-Sell'
+                          : partnerOffer.offerType === 'WIN_BACK'
+                            ? 'Win-Back'
+                            : partnerOffer.offerType === 'UP_SELL'
+                              ? 'Up-Sell'
+                              : partnerOffer.offerType === 'SUBSTITUTION'
+                                ? 'Substitusi'
+                                : partnerOffer.offerType === 'HOLD_AGING'
+                                  ? 'Tahan Kredit — Piutang Menunggak'
+                                  : 'Produk Baru'}
+                    </span>
+                  </div>
+                  {partnerOffer.reasoningSummary && (
+                    <p className="mt-1.5 text-[11px] leading-relaxed text-slate-700">
+                      {partnerOffer.reasoningSummary}
+                    </p>
+                  )}
+                  {partnerOffer.recommendedSkus?.length > 0 && (
+                    <div className="mt-2 space-y-1">
+                      {partnerOffer.recommendedSkus.slice(0, 3).map((sku) => (
+                        <div
+                          key={sku.productCode}
+                          className="flex items-center justify-between rounded-lg bg-white/80 px-2 py-1 text-[11px]"
+                        >
+                          <span className="truncate font-medium text-slate-800">
+                            {sku.productName}
+                          </span>
+                          <span className="shrink-0 font-semibold text-slate-600 tabular-nums">
+                            Stok: {sku.qtyAvailable}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {partnerOffer.suggestedMessage && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setComposerTab('reply');
+                        setReplyText(partnerOffer.suggestedMessage || '');
+                      }}
+                      className="mt-2.5 w-full rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700"
+                    >
+                      Gunakan Draf Pesan
+                    </button>
+                  )}
                 </div>
               )}
 

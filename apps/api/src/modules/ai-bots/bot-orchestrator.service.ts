@@ -29,6 +29,7 @@ import {
 } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
+import { PartnerOfferEngineService } from '../partner-offers/partner-offer-engine.service';
 import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
@@ -78,6 +79,7 @@ export class BotOrchestratorService {
     private readonly cryptoService: CryptoService,
     private readonly logger: PinoLogger,
     @Optional() private readonly aiAdvisorService?: AiAdvisorService,
+    @Optional() private readonly partnerOfferEngine?: PartnerOfferEngineService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -607,6 +609,20 @@ export class BotOrchestratorService {
     });
   }
 
+  async buildPromptWithPartnerOffer(
+    tenantId: string,
+    botRole: string,
+    contactId: string,
+    basePrompt: string,
+  ): Promise<string> {
+    if (botRole !== BotRole.BOT_SALES && botRole !== 'sales') return basePrompt;
+    const offerCtx = this.partnerOfferEngine
+      ? await this.partnerOfferEngine.getBotSalesOfferContext(tenantId, contactId).catch(() => null)
+      : null;
+    if (!offerCtx?.contextBlock) return basePrompt;
+    return `${basePrompt}\n\n${offerCtx.contextBlock}`;
+  }
+
   async buildPromptWithDailyDirective(
     tenantId: string,
     botRole: string,
@@ -1124,7 +1140,15 @@ export class BotOrchestratorService {
       this.aiAdvisorService
         ? this.aiAdvisorService.getPromptEnrichmentForBots(params.tenantId).catch(() => '')
         : Promise.resolve(''),
-      this.buildPromptWithDailyDirective(params.tenantId, params.botRole, combinedPrompt),
+      this.buildPromptWithDailyDirective(params.tenantId, params.botRole, combinedPrompt).then(
+        (promptWithDir) =>
+          this.buildPromptWithPartnerOffer(
+            params.tenantId,
+            params.botRole,
+            params.contactId,
+            promptWithDir,
+          ),
+      ),
     ]);
 
     const llmRes = await this.llmAdapter.generate({

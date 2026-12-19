@@ -555,6 +555,49 @@ export default function BroadcastsPage() {
                   </div>
                 </div>
 
+                {/* Pintasan Segmen Berdasarkan Peluang Penawaran Partner */}
+                <div className="rounded-xl border border-blue-200/80 bg-blue-50/40 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800">
+                      Berdasarkan Peluang Penawaran (SYSPRO)
+                    </span>
+                    <span className="text-[11px] font-medium text-blue-700">
+                      Otomatis kecualikan Tahan Kredit (Aging &gt;60 Hari)
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {[
+                      { tag: 'offer:restock', label: 'Waktunya Restock' },
+                      { tag: 'offer:cross_sell', label: 'Peluang Cross-Sell' },
+                      { tag: 'offer:win_back', label: 'Win-Back Pelanggan Pasif' },
+                      { tag: 'offer:substitution', label: 'Substitusi Produk' },
+                    ].map((seg) => {
+                      const active = targetMode === 'tags' && selectedTags.includes(seg.tag);
+                      return (
+                        <button
+                          key={seg.tag}
+                          type="button"
+                          onClick={() => {
+                            setTargetMode('tags');
+                            setSelectedTags((prev) =>
+                              active
+                                ? prev.filter((x) => x !== seg.tag)
+                                : [...prev.filter((x) => !x.startsWith('offer:')), seg.tag],
+                            );
+                          }}
+                          className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                            active
+                              ? 'bg-blue-600 text-white'
+                              : 'border border-blue-200 bg-white text-blue-700 hover:bg-blue-50'
+                          }`}
+                        >
+                          {seg.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 {targetMode === 'tags' && (
                   <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
                     <div className="mb-2 text-xs font-semibold text-slate-700">

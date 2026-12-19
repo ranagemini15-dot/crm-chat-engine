@@ -66,6 +66,16 @@ export class AiAdvisorController {
     return this.sysproClient.testConnection(this.requireTenantId(req));
   }
 
+  @Get('erp-integration/preview-partners')
+  previewErpPartners(@Req() req: AuthenticatedRequest) {
+    return this.sysproClient.previewPartners(this.requireTenantId(req), 10);
+  }
+
+  @Get('erp-integration/tenants')
+  listErpTenants(@Req() req: AuthenticatedRequest) {
+    return this.sysproClient.listErpTenants(this.requireTenantId(req));
+  }
+
   @Get('recommendations')
   listRecommendations(
     @Req() req: AuthenticatedRequest,

@@ -116,10 +116,18 @@ export class BroadcastsService implements OnModuleDestroy {
 
     if (targetFilter.mode === 'tags') {
       const wanted = new Set((targetFilter.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+      const wantsHoldAging = wanted.has('offer:hold_aging');
+      const hasOfferFilter = Array.from(wanted).some((t) => t.startsWith('offer:'));
       const matched =
         wanted.size === 0
           ? allOptIn
-          : allOptIn.filter((c) => (c.tags ?? []).some((t) => wanted.has(t.toLowerCase())));
+          : allOptIn.filter((c) => {
+              const cTags = (c.tags ?? []).map((t) => t.toLowerCase());
+              if (hasOfferFilter && !wantsHoldAging && cTags.includes('offer:hold_aging')) {
+                return false;
+              }
+              return cTags.some((t) => wanted.has(t));
+            });
       return matched.map((c) => ({
         contactId: c.id,
         phone: c.phone,

@@ -225,21 +225,41 @@ export class SysproErpClientService {
       };
     }
 
-    const baseUrl = config.baseUrl.replace(/\/+$/, '');
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
     try {
       const res = await fetch(`${baseUrl}/api/integration/v1/health`, {
         method: 'GET',
         headers: {
           'X-ERP-Integration-Key': apiKey,
           'X-Tenant-Code': config.tenantCode,
+          'X-ERP-Company': config.tenantCode,
         },
         signal: AbortSignal.timeout(15000),
       });
-      const data = (await res.json().catch(() => null)) as
-        | { success?: boolean; status?: string; database?: string; tenant_code?: string }
-        | null;
+      const rawText = await res.text();
+      let data: {
+        success?: boolean;
+        ok?: boolean;
+        status?: string;
+        database?: string;
+        tenant_code?: string;
+        error?: string;
+        message?: string;
+      } | null = null;
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = null;
+      }
 
-      const ok = res.ok && Boolean(data?.success);
+      const isHtml = rawText.trim().startsWith('<');
+      const ok =
+        res.ok &&
+        Boolean(data && (data.success === true || data.ok === true || data.status === 'UP'));
+
       await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
         await tx
           .update(tenantErpIntegrations)
@@ -258,7 +278,9 @@ export class SysproErpClientService {
         tenantCode: data?.tenant_code,
         message: ok
           ? `Terhubung ke SYSPRO (${data?.database ?? config.tenantCode})`
-          : `SYSPRO merespons HTTP ${res.status}`,
+          : isHtml
+            ? 'URL mengembalikan halaman web (HTML), bukan API SYSPRO. Pastikan URL mengarah ke backend API Go SYSPRO (misal http://localhost:8080).'
+            : data?.message || data?.error || `SYSPRO merespons HTTP ${res.status} (format tidak sesuai kontrak /api/integration/v1/health).`,
       };
     } catch (err) {
       await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
@@ -301,7 +323,10 @@ export class SysproErpClientService {
       };
     }
 
-    const baseUrl = config.baseUrl.replace(/\/+$/, '');
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
     const url = `${baseUrl}/api/integration/v1/analytics/daily-snapshot?date=${encodeURIComponent(dateYmd)}&window_days=${windowDays}`;
     try {
       const res = await fetch(url, {
@@ -309,6 +334,7 @@ export class SysproErpClientService {
         headers: {
           'X-ERP-Integration-Key': apiKey,
           'X-Tenant-Code': config.tenantCode,
+          'X-ERP-Company': config.tenantCode,
         },
         signal: AbortSignal.timeout(15000),
       });
@@ -360,5 +386,374 @@ export class SysproErpClientService {
         error: err instanceof Error ? err.message : 'Timeout/unreachable',
       };
     }
+  }
+
+  async previewPartners(
+    tenantId: string,
+    limit = 10,
+  ): Promise<{
+    ok: boolean;
+    total: number;
+    partners: Array<{
+      partner_id: number;
+      partner_code: string;
+      name: string;
+      mobile_phone?: string;
+      phone?: string;
+      customer_group?: string;
+      city?: string;
+      sales_person_code?: string;
+      sales_person_name?: string;
+      is_active?: boolean;
+    }>;
+    message?: string;
+  }> {
+    const config = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx.select().from(tenantErpIntegrations).limit(1);
+      return row ?? null;
+    });
+    if (!config) {
+      return { ok: false, total: 0, partners: [], message: 'Konektor SYSPRO belum dikonfigurasi.' };
+    }
+    let apiKey: string;
+    try {
+      apiKey = this.cryptoService.decrypt(config.encryptedApiKey);
+    } catch {
+      return { ok: false, total: 0, partners: [], message: 'Gagal mendekripsi API Key SYSPRO.' };
+    }
+
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
+    try {
+      const res = await fetch(`${baseUrl}/api/integration/v1/partners?page=1&limit=${limit}`, {
+        method: 'GET',
+        headers: {
+          'X-ERP-Integration-Key': apiKey,
+          'X-Tenant-Code': config.tenantCode,
+          'X-ERP-Company': config.tenantCode,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        data?: Array<{
+          partner_id: number;
+          partner_code: string;
+          name: string;
+          mobile_phone?: string;
+          phone?: string;
+          customer_group?: string;
+          city?: string;
+          sales_person_code?: string;
+          sales_person_name?: string;
+          is_active?: boolean;
+        }>;
+        pagination?: { total?: number };
+      } | null;
+
+      if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+        return {
+          ok: false,
+          total: 0,
+          partners: [],
+          message: `Gagal menarik partner dari SYSPRO (HTTP ${res.status}).`,
+        };
+      }
+      return {
+        ok: true,
+        total: body.pagination?.total ?? body.data.length,
+        partners: body.data,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        total: 0,
+        partners: [],
+        message: err instanceof Error ? err.message : 'Gagal menghubungi server SYSPRO ERP.',
+      };
+    }
+  }
+
+  async listErpTenants(tenantId: string): Promise<{
+    ok: boolean;
+    tenants: Array<{ db_code: string; db_database?: string; db_active?: string }>;
+    message?: string;
+  }> {
+    const config = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx.select().from(tenantErpIntegrations).limit(1);
+      return row ?? null;
+    });
+    if (!config) {
+      return { ok: false, tenants: [], message: 'Konektor SYSPRO belum dikonfigurasi.' };
+    }
+    let apiKey: string;
+    try {
+      apiKey = this.cryptoService.decrypt(config.encryptedApiKey);
+    } catch {
+      return { ok: false, tenants: [], message: 'Gagal mendekripsi API Key SYSPRO.' };
+    }
+
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
+    try {
+      const res = await fetch(`${baseUrl}/api/integration/v1/tenants`, {
+        method: 'GET',
+        headers: {
+          'X-ERP-Integration-Key': apiKey,
+        },
+        signal: AbortSignal.timeout(15000),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        success?: boolean;
+        data?: Array<{ db_code: string; db_database?: string; db_active?: string }>;
+      } | null;
+      if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+        return {
+          ok: false,
+          tenants: [],
+          message: `Gagal mengambil daftar tenant SYSPRO (HTTP ${res.status}).`,
+        };
+      }
+      return { ok: true, tenants: body.data };
+    } catch (err) {
+      return {
+        ok: false,
+        tenants: [],
+        message: err instanceof Error ? err.message : 'Gagal menghubungi server SYSPRO ERP.',
+      };
+    }
+  }
+
+  async fetchAllPartners(
+    tenantId: string,
+    maxPages = 10,
+  ): Promise<{
+    ok: boolean;
+    partners: Array<{
+      partner_id: number;
+      partner_code: string;
+      name: string;
+      phone?: string;
+      mobile_phone?: string;
+      email?: string;
+      customer_group?: string;
+      city?: string;
+      region?: string;
+      sales_person_code?: string;
+      sales_person_name?: string;
+      credit_limit?: number;
+      term_of_payment_days?: number;
+      is_active?: boolean;
+    }>;
+    message?: string;
+  }> {
+    const config = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx.select().from(tenantErpIntegrations).limit(1);
+      return row ?? null;
+    });
+    if (!config || !config.isActive) {
+      return {
+        ok: false,
+        partners: [],
+        message: 'Konektor SYSPRO Web ERP belum dikonfigurasi atau nonaktif di Pengaturan.',
+      };
+    }
+
+    let apiKey: string;
+    try {
+      apiKey = this.cryptoService.decrypt(config.encryptedApiKey);
+    } catch {
+      return { ok: false, partners: [], message: 'Gagal mendekripsi API Key SYSPRO.' };
+    }
+
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
+
+    const allPartners: Array<{
+      partner_id: number;
+      partner_code: string;
+      name: string;
+      phone?: string;
+      mobile_phone?: string;
+      email?: string;
+      customer_group?: string;
+      city?: string;
+      region?: string;
+      sales_person_code?: string;
+      sales_person_name?: string;
+      credit_limit?: number;
+      term_of_payment_days?: number;
+      is_active?: boolean;
+    }> = [];
+
+    try {
+      for (let page = 1; page <= maxPages; page += 1) {
+        const res = await fetch(`${baseUrl}/api/integration/v1/partners?page=${page}&limit=200`, {
+          method: 'GET',
+          headers: {
+            'X-ERP-Integration-Key': apiKey,
+            'X-Tenant-Code': config.tenantCode,
+          },
+          signal: AbortSignal.timeout(15000),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          data?: typeof allPartners;
+          pagination?: { total_pages?: number };
+          message?: string;
+          error?: string;
+        } | null;
+
+        if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+          return {
+            ok: false,
+            partners: allPartners,
+            message:
+              body?.message ||
+              body?.error ||
+              `Gagal menarik partner SYSPRO (HTTP ${res.status}).`,
+          };
+        }
+
+        allPartners.push(...body.data);
+        const totalPages = body.pagination?.total_pages ?? 1;
+        if (page >= totalPages || body.data.length === 0) break;
+      }
+
+      await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        await tx
+          .update(tenantErpIntegrations)
+          .set({ lastSyncAt: new Date(), lastHealthStatus: 'UP', updatedAt: new Date() })
+          .where(eq(tenantErpIntegrations.id, config.id));
+      });
+
+      return { ok: true, partners: allPartners };
+    } catch (err) {
+      return {
+        ok: false,
+        partners: allPartners,
+        message: err instanceof Error ? err.message : 'Gagal menghubungi server SYSPRO ERP.',
+      };
+    }
+  }
+
+  private async fetchPaginated<T>(
+    tenantId: string,
+    pathWithQuery: string,
+    maxPages = 5,
+  ): Promise<{ ok: boolean; items: T[]; message?: string }> {
+    const config = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx.select().from(tenantErpIntegrations).limit(1);
+      return row ?? null;
+    });
+    if (!config || !config.isActive) {
+      return { ok: false, items: [], message: 'Konektor SYSPRO tidak aktif.' };
+    }
+
+    let apiKey: string;
+    try {
+      apiKey = this.cryptoService.decrypt(config.encryptedApiKey);
+    } catch {
+      return { ok: false, items: [], message: 'Gagal mendekripsi API Key SYSPRO.' };
+    }
+
+    const baseUrl = config.baseUrl
+      .replace(/\/+$/, '')
+      .replace(/\/api\/integration\/v1$/i, '')
+      .replace(/\/api$/i, '');
+    const sep = pathWithQuery.includes('?') ? '&' : '?';
+    const items: T[] = [];
+
+    try {
+      for (let page = 1; page <= maxPages; page += 1) {
+        const res = await fetch(`${baseUrl}${pathWithQuery}${sep}page=${page}&limit=200`, {
+          method: 'GET',
+          headers: {
+            'X-ERP-Integration-Key': apiKey,
+            'X-Tenant-Code': config.tenantCode,
+            'X-ERP-Company': config.tenantCode,
+          },
+          signal: AbortSignal.timeout(15000),
+        });
+        const body = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          data?: T[];
+          pagination?: { total_pages?: number };
+          message?: string;
+        } | null;
+
+        if (!res.ok || !body?.success || !Array.isArray(body.data)) {
+          return {
+            ok: false,
+            items,
+            message: body?.message || `SYSPRO HTTP ${res.status}`,
+          };
+        }
+        items.push(...body.data);
+        const totalPages = body.pagination?.total_pages ?? 1;
+        if (page >= totalPages || body.data.length === 0) break;
+      }
+      return { ok: true, items };
+    } catch (err) {
+      return {
+        ok: false,
+        items,
+        message: err instanceof Error ? err.message : 'SYSPRO unreachable',
+      };
+    }
+  }
+
+  async fetchProducts(tenantId: string, maxPages = 5) {
+    return this.fetchPaginated<{
+      product_id: number;
+      product_code: string;
+      name: string;
+      category?: string;
+      qty_available: number;
+      min_stock?: number;
+      base_price: number;
+      is_active?: boolean;
+      pricelists?: Array<{ min_qty?: number; price: number; discount_pct?: number; is_active?: boolean }>;
+      updated_at?: string;
+    }>(tenantId, '/api/integration/v1/products', maxPages);
+  }
+
+  async fetchSalesOrders(tenantId: string, fromDateYmd: string, maxPages = 5) {
+    return this.fetchPaginated<{
+      so_number: string;
+      so_date: string;
+      partner_id: number;
+      partner_code: string;
+      sales_person_code?: string;
+      grand_total: number;
+      items?: Array<{
+        product_code: string;
+        product_name: string;
+        qty_ordered: number;
+        unit_price: number;
+        line_total: number;
+      }>;
+    }>(tenantId, `/api/integration/v1/sales-orders?from_date=${encodeURIComponent(fromDateYmd)}`, maxPages);
+  }
+
+  async fetchArAging(tenantId: string, asOfDateYmd: string, maxPages = 5) {
+    return this.fetchPaginated<{
+      partner_id: number;
+      partner_code: string;
+      partner_name: string;
+      sales_person_code?: string;
+      current: number;
+      days_1_30: number;
+      days_31_60: number;
+      days_61_90: number;
+      days_over_90: number;
+      total_outstanding: number;
+    }>(tenantId, `/api/integration/v1/ar-aging?as_of_date=${encodeURIComponent(asOfDateYmd)}`, maxPages);
   }
 }
