@@ -3,6 +3,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { DatabaseService } from '../../database/database.service';
 import {
+  commerceOrders,
   contacts,
   salesDeals,
   waFlows,
@@ -287,7 +288,18 @@ export class FlowRunnerService {
         params.prefill?.productName &&
         /(produk|product|item|barang|paket|judul|quran|buku)/.test(keyAndLabel)
       ) {
-        prefillAnswers[step.key] = params.prefill.productName;
+        if (step.fieldType === 'select' && step.options && step.options.length > 0) {
+          const target = params.prefill.productName.toLowerCase();
+          const matchedOption = step.options.find(
+            (opt) => opt.toLowerCase().includes(target) || target.includes(opt.toLowerCase()),
+          );
+          if (!matchedOption) {
+            return { handled: false };
+          }
+          prefillAnswers[step.key] = matchedOption;
+        } else {
+          prefillAnswers[step.key] = params.prefill.productName;
+        }
       } else if (
         params.prefill?.qty &&
         /(jumlah|qty|quantity|banyak|eksemplar|pcs)/.test(keyAndLabel)
@@ -430,6 +442,7 @@ export class FlowRunnerService {
       const [contactRow] = await tx
         .select({
           name: contacts.name,
+          phone: contacts.phone,
           email: contacts.email,
           tags: contacts.tags,
           metadata: contacts.metadata,
@@ -437,6 +450,35 @@ export class FlowRunnerService {
         .from(contacts)
         .where(eq(contacts.id, params.contactId))
         .limit(1);
+
+      const answerEntries = Object.entries(params.answers);
+      const productEntry = answerEntries.find(([k]) =>
+        /(produk|product|item|barang|paket|judul)/i.test(k),
+      );
+      const qtyEntry = answerEntries.find(([k]) => /(jumlah|qty|quantity|banyak|pcs)/i.test(k));
+      const isOrderLikeFlow = Boolean(
+        productEntry || qtyEntry || /(order|pesan|checkout|beli)/i.test(params.flow.name),
+      );
+
+      if (isOrderLikeFlow && contactRow?.phone) {
+        const itemName = productEntry?.[1] || params.flow.name;
+        const parsedQty = Math.max(1, Number(String(qtyEntry?.[1] ?? '1').replace(/\D/g, '')) || 1);
+        const orderCode = `ORD-${Date.now().toString().slice(-6)}`;
+        const summaryNotes = answerEntries.map(([k, v]) => `${k}: ${v}`).join(' | ');
+
+        await tx.insert(commerceOrders).values({
+          tenantId: params.tenantId,
+          orderCode,
+          contactId: params.contactId,
+          customerName: displayName,
+          customerPhone: contactRow.phone,
+          items: [{ name: itemName, qty: parsedQty, price: 0 }],
+          totalAmount: 0,
+          paymentStatus: 'unpaid',
+          orderStatus: 'pending',
+          notes: `Dari WhatsApp Flow "${params.flow.name}": ${summaryNotes}`,
+        });
+      }
 
       if (contactRow) {
         const nextTags = new Set(contactRow.tags ?? []);

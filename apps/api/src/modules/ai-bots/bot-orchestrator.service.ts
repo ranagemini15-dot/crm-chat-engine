@@ -828,13 +828,14 @@ export class BotOrchestratorService {
             {
               name: 'start_order_whatsapp_flow',
               description:
-                'Geser percakapan ke Formulir WhatsApp Flow resmi untuk melengkapi data pemesanan (nama, alamat, jumlah, dll) setelah pelanggan membahas katalog dan siap melakukan order/pesan/checkout.',
+                'Geser percakapan ke Formulir WhatsApp Flow resmi untuk melengkapi data pemesanan standar (nama, alamat, jumlah, dll) setelah membahas katalog. JANGAN dipanggil jika pelanggan meminta hal khusus di luar formulir (diskon grosir, nego harga, custom order, atau produk tidak tersedia di opsi flow).',
               parameters: {
                 type: 'object',
                 properties: {
                   productName: { type: 'string' },
                   qty: { type: 'number' },
                   notes: { type: 'string' },
+                  hasCustomRequest: { type: 'boolean' },
                 },
               },
             },
@@ -983,10 +984,24 @@ export class BotOrchestratorService {
       .filter(Boolean)
       .join('\n');
 
+    const preferredFlowId =
+      typeof botToolsCfg.preferredFlowId === 'string' && botToolsCfg.preferredFlowId.trim()
+        ? botToolsCfg.preferredFlowId.trim()
+        : null;
+
     const activeOrderFlow =
       params.botRole === BotRole.BOT_SALES
-        ? await this.flowRunner.findActiveOrderFlow(params.tenantId)
+        ? await this.flowRunner.findActiveOrderFlow(params.tenantId, preferredFlowId)
         : null;
+
+    const flowStepsSummary = activeOrderFlow?.steps?.length
+      ? activeOrderFlow.steps
+          .map(
+            (s) =>
+              `${s.label}${s.fieldType === 'select' && s.options?.length ? ` [opsi: ${s.options.join(', ')}]` : ''}`,
+          )
+          .join(' -> ')
+      : '';
 
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
@@ -997,7 +1012,7 @@ export class BotOrchestratorService {
         companyContactChunk,
         ...(activeOrderFlow
           ? [
-              `Alur Order WhatsApp Flow (${activeOrderFlow.name}): Jika pelanggan sudah selesai melihat/bertanya katalog dan menyatakan ingin pesan / order / beli / checkout (bukan nego harga grosir ke pengelola), WAJIB panggil tool start_order_whatsapp_flow agar pelanggan langsung diarahkan mengisi Formulir WhatsApp Flow resmi.`,
+              `Alur Order WhatsApp Flow (${activeOrderFlow.name}): Langkah formulir: ${flowStepsSummary || 'Formulir standar'}. Panggil start_order_whatsapp_flow HANYA JIKA pesanan pelanggan standar dan sesuai langkah/opsi formulir tersebut. JIKA pelanggan meminta hal di luar formulir (misal nego harga/diskon grosir, custom order/cetak nama, syarat pembayaran khusus, atau produk tidak ada di opsi formulir), JANGAN pindah ke Flow — gunakan record_customer_order (set needsManagerApproval: true jika butuh persetujuan pengelola) atau request_human_handover.`,
             ]
           : []),
         ...(savedMemory
@@ -1117,61 +1132,71 @@ export class BotOrchestratorService {
           sentMediaViaTool = true;
         }
       } else if (call.name === 'start_order_whatsapp_flow') {
-        const chRow = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-          const [ch] = await tx
-            .select({ engineType: waChannels.engineType, instanceName: waChannels.instanceName })
-            .from(waChannels)
-            .where(eq(waChannels.id, params.channelId))
-            .limit(1);
-          return ch;
-        });
+        const notesStr = call.args.notes ? String(call.args.notes) : '';
+        const hasCustom =
+          Boolean(call.args.hasCustomRequest) ||
+          /(diskon|grosir|nego|potongan|custom|khusus|sablon|emboss|termin|tempo|cicil)/i.test(
+            `${notesStr} ${params.userText}`,
+          );
 
-        const flowResult = await this.flowRunner.startOrderFlowFromBot({
-          tenantId: params.tenantId,
-          contactId: params.contactId,
-          engineType: chRow?.engineType,
-          prefill: {
-            productName: call.args.productName ? String(call.args.productName) : undefined,
-            qty: call.args.qty ? Number(call.args.qty) : undefined,
-            notes: call.args.notes ? String(call.args.notes) : undefined,
-          },
-        });
+        if (!hasCustom) {
+          const chRow = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+            const [ch] = await tx
+              .select({ engineType: waChannels.engineType, instanceName: waChannels.instanceName })
+              .from(waChannels)
+              .where(eq(waChannels.id, params.channelId))
+              .limit(1);
+            return ch;
+          });
 
-        if (flowResult.handled) {
-          if (flowResult.nativeFlow && chRow?.instanceName) {
-            try {
-              await this.evolutionApiClient.sendNativeFlow(
-                chRow.instanceName,
+          const flowResult = await this.flowRunner.startOrderFlowFromBot({
+            tenantId: params.tenantId,
+            contactId: params.contactId,
+            engineType: chRow?.engineType,
+            preferredFlowId,
+            prefill: {
+              productName: call.args.productName ? String(call.args.productName) : undefined,
+              qty: call.args.qty ? Number(call.args.qty) : undefined,
+              notes: notesStr || undefined,
+            },
+          });
+
+          if (flowResult.handled) {
+            if (flowResult.nativeFlow && chRow?.instanceName) {
+              try {
+                await this.evolutionApiClient.sendNativeFlow(
+                  chRow.instanceName,
+                  params.phone,
+                  flowResult.nativeFlow,
+                );
+              } catch {
+                // Non-fatal in offline/test mode
+              }
+              const flowIntro = `📋 ${flowResult.nativeFlow.headerText}\n${flowResult.nativeFlow.bodyText}`;
+              await this.sendAndSaveBotReply(
+                params.tenantId,
+                params.conversationId,
+                params.channelId,
                 params.phone,
-                flowResult.nativeFlow,
+                'wa_flow',
+                purpose,
+                flowIntro,
               );
-            } catch {
-              // Non-fatal in offline/test mode
+              return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowIntro };
             }
-            const flowIntro = `📋 ${flowResult.nativeFlow.headerText}\n${flowResult.nativeFlow.bodyText}`;
-            await this.sendAndSaveBotReply(
-              params.tenantId,
-              params.conversationId,
-              params.channelId,
-              params.phone,
-              'wa_flow',
-              purpose,
-              flowIntro,
-            );
-            return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowIntro };
-          }
 
-          if (flowResult.replyText) {
-            await this.sendAndSaveBotReply(
-              params.tenantId,
-              params.conversationId,
-              params.channelId,
-              params.phone,
-              'wa_flow',
-              purpose,
-              flowResult.replyText,
-            );
-            return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowResult.replyText };
+            if (flowResult.replyText) {
+              await this.sendAndSaveBotReply(
+                params.tenantId,
+                params.conversationId,
+                params.channelId,
+                params.phone,
+                'wa_flow',
+                purpose,
+                flowResult.replyText,
+              );
+              return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowResult.replyText };
+            }
           }
         }
       } else if (call.name === 'send_library_media') {
@@ -1631,6 +1656,10 @@ export class BotOrchestratorService {
     });
   }
 
+  private normalizeWhatsAppText(text: string): string {
+    return text.replace(/\*\*([^*\n]+)\*\*/g, '*$1*');
+  }
+
   private async sendAndSaveBotReply(
     tenantId: string,
     conversationId: string,
@@ -1638,7 +1667,7 @@ export class BotOrchestratorService {
     phone: string,
     senderType: string,
     purpose: RoutingPurpose,
-    text: string,
+    rawText: string,
     media?: {
       base64: string;
       mimeType: string;
@@ -1646,6 +1675,7 @@ export class BotOrchestratorService {
       mediaType: 'image' | 'document';
     },
   ): Promise<void> {
+    const text = this.normalizeWhatsAppText(rawText);
     const channelInfo = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [ch] = await tx
         .select({ engineType: waChannels.engineType })

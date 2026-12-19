@@ -35,6 +35,7 @@ interface BotToolsConfig {
   autoHandover?: boolean;
   picName?: string;
   picWaPhone?: string;
+  preferredFlowId?: string;
 }
 
 interface BotConfigItem {
@@ -212,6 +213,7 @@ export default function BotsStudioPage() {
   const [editTab, setEditTab] = useState<'persona' | 'behavior' | 'model'>('persona');
   const [editApiKey, setEditApiKey] = useState('');
   const [editSaving, setEditSaving] = useState(false);
+  const [waFlows, setWaFlows] = useState<Array<{ id: string; name: string; isActive: boolean }>>([]);
 
   // Brain Inspector Modal ("Isi Otak")
   const [brainBot, setBrainBot] = useState<BotConfigItem | null>(null);
@@ -306,16 +308,18 @@ export default function BotsStudioPage() {
   ]);
 
   const loadAll = async () => {
-    const [botRes, chRes, chunkRes, dbRes, mediaRes, intentRes] = await Promise.all([
+    const [botRes, chRes, chunkRes, dbRes, mediaRes, intentRes, flowRes] = await Promise.all([
       apiFetch<BotConfigItem[]>('/bots'),
       apiFetch<ChannelOption[]>('/channels'),
       apiFetch<KnowledgeChunkItem[]>('/knowledge'),
       apiFetch<DbSourceItem[]>('/bots/db-sources'),
       apiFetch<BotMediaItem[]>('/bots/media').catch(() => []),
       apiFetch<IntentRuleItem[]>('/bots/intents'),
+      apiFetch<Array<{ id: string; name: string; isActive: boolean }>>('/flows').catch(() => []),
     ]);
     setMediaItems(mediaRes);
     setIntentRules(intentRes);
+    setWaFlows(flowRes);
 
     const merged: BotConfigItem[] = [];
     const seenRoles = new Set<string>();
@@ -2398,6 +2402,37 @@ export default function BotsStudioPage() {
                     </div>
                     <p className="text-[11px] text-slate-600 sm:col-span-2 dark:text-neutral-400">
                       Jika diisi, notifikasi eskalasi dari bot ini dikirim ke nomor PIC tersebut, dan bot akan membagikan nomor/link WA ini saat pelanggan meminta kontak langsung divisi ini.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-gray-700 dark:text-neutral-300">
+                      WhatsApp Flow Order Tujuan (Opsional)
+                    </label>
+                    <select
+                      value={editingBot.toolsConfig?.preferredFlowId ?? ''}
+                      onChange={(e) =>
+                        setEditingBot({
+                          ...editingBot,
+                          toolsConfig: {
+                            ...editingBot.toolsConfig,
+                            preferredFlowId: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                    >
+                      <option value="">Otomatis (Pilih Flow Order Aktif yang Cocok)</option>
+                      {waFlows
+                        .filter((f) => f.isActive)
+                        .map((f) => (
+                          <option key={f.id} value={f.id}>
+                            {f.name}
+                          </option>
+                        ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-gray-500">
+                      Jika pelanggan ingin order standar setelah ngobrol katalog, bot menggeser ke Flow ini. Jika pelanggan meminta hal khusus di luar Flow (diskon grosir/custom), bot tetap menanganinya via AI &amp; eskalasi PIC.
                     </p>
                   </div>
                 </div>
