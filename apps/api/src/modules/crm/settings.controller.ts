@@ -63,6 +63,10 @@ class UpdateSettingsDto {
   @IsOptional()
   @IsString()
   escalationWaPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  salesWaPhone?: string;
 }
 
 class CreateAiKeyDto {
@@ -188,6 +192,7 @@ export class SettingsController {
         website: typeof data.quotas.companyWebsite === 'string' ? data.quotas.companyWebsite : '',
         escalationWaPhone:
           typeof data.quotas.escalationWaPhone === 'string' ? data.quotas.escalationWaPhone : '',
+        salesWaPhone: typeof data.quotas.salesWaPhone === 'string' ? data.quotas.salesWaPhone : '',
       },
       hasAiApiKey: Boolean(activeKey || data.encryptedAiApiKey),
       aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? data.encryptedAiApiKey),
@@ -213,6 +218,7 @@ export class SettingsController {
       ...(dto.escalationWaPhone !== undefined
         ? { escalationWaPhone: dto.escalationWaPhone.trim() }
         : {}),
+      ...(dto.salesWaPhone !== undefined ? { salesWaPhone: dto.salesWaPhone.trim() } : {}),
     } as typeof tenants.$inferInsert.quotas;
 
     const [updated] = await this.databaseService.db

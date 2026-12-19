@@ -46,6 +46,7 @@ interface SettingsResponse {
     address: string;
     website: string;
     escalationWaPhone?: string;
+    salesWaPhone?: string;
   };
   hasAiApiKey?: boolean;
   aiApiKeyMasked?: string | null;
@@ -79,6 +80,7 @@ export default function SettingsPage() {
   const [companyWebsite, setCompanyWebsite] = useState('');
   const [companyAddress, setCompanyAddress] = useState('');
   const [escalationWaPhone, setEscalationWaPhone] = useState('');
+  const [salesWaPhone, setSalesWaPhone] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
@@ -105,6 +107,7 @@ export default function SettingsPage() {
       setCompanyWebsite(settingsRes.companyProfile.website || '');
       setCompanyAddress(settingsRes.companyProfile.address || '');
       setEscalationWaPhone(settingsRes.companyProfile.escalationWaPhone || '');
+      setSalesWaPhone(settingsRes.companyProfile.salesWaPhone || '');
     } else if (meRes?.tenant?.name) {
       setCompanyName(meRes.tenant.name);
     }
@@ -169,6 +172,7 @@ export default function SettingsPage() {
           companyWebsite: companyWebsite.trim(),
           companyAddress: companyAddress.trim(),
           escalationWaPhone: escalationWaPhone.trim(),
+          salesWaPhone: salesWaPhone.trim(),
         }),
       });
       if (res.companyProfile) {
@@ -412,6 +416,17 @@ export default function SettingsPage() {
                   value={escalationWaPhone}
                   onChange={(e) => setEscalationWaPhone(e.target.value)}
                   placeholder="Misal: 628123456789 (dikirim notifikasi saat bot butuh keputusan manajemen)"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Nomor WA Tim Sales / Admin (Dibagikan Bot ke Pelanggan)
+                </label>
+                <input
+                  value={salesWaPhone}
+                  onChange={(e) => setSalesWaPhone(e.target.value)}
+                  placeholder="Misal: 628123456789 (diberikan bot jika pelanggan minta nomor sales langsung)"
                   className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
                 />
               </div>

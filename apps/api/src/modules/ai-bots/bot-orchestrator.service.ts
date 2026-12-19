@@ -15,6 +15,7 @@ import {
   botConfigs,
   botIntentRules,
   botMediaLibrary,
+  commerceOrders,
   contacts,
   conversations,
   ctwaCampaigns,
@@ -808,6 +809,22 @@ export class BotOrchestratorService {
                 required: ['title'],
               },
             },
+            {
+              name: 'record_customer_order',
+              description:
+                'Catat pesanan atau pengajuan pembelian pelanggan secara resmi ke Order Commerce, Sales Pipeline, dan Catatan Internal. Wajib dipanggil saat pelanggan menyetujui/meminta dicatatkan pesanannya.',
+              parameters: {
+                type: 'object',
+                properties: {
+                  productName: { type: 'string' },
+                  qty: { type: 'number' },
+                  unitPrice: { type: 'number' },
+                  notes: { type: 'string' },
+                  needsManagerApproval: { type: 'boolean' },
+                },
+                required: ['productName', 'qty'],
+              },
+            },
           ]
         : []),
       {
@@ -915,12 +932,45 @@ export class BotOrchestratorService {
       }
     }
 
+    const [tenantProfileRow] = await this.databaseService.db
+      .select({ name: tenants.name, quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, params.tenantId))
+      .limit(1);
+    const tQuotas = (tenantProfileRow?.quotas as unknown as Record<string, unknown>) ?? {};
+    const rawSalesPhone =
+      (typeof tQuotas.salesWaPhone === 'string' && tQuotas.salesWaPhone.trim()) ||
+      (typeof tQuotas.companyPhone === 'string' && tQuotas.companyPhone.trim()) ||
+      (typeof tQuotas.escalationWaPhone === 'string' && tQuotas.escalationWaPhone.trim()) ||
+      '';
+    const normalizedSalesWa = rawSalesPhone
+      .replace(/\D/g, '')
+      .replace(/^0/, '62');
+    const companyContactChunk = [
+      `Informasi Kontak Resmi Perusahaan (${tenantProfileRow?.name || 'Perusahaan Kami'}):`,
+      normalizedSalesWa
+        ? `- Nomor WhatsApp Tim Sales / Admin Langsung: +${normalizedSalesWa} (link: https://wa.me/${normalizedSalesWa}). Jika pelanggan meminta nomor WhatsApp sales/admin langsung, WAJIB berikan nomor dan link wa.me tersebut.`
+        : '- Nomor WhatsApp Tim Sales langsung belum diatur; gunakan tool request_human_handover jika pelanggan minta disambungkan ke admin.',
+      typeof tQuotas.companyPhone === 'string' && tQuotas.companyPhone
+        ? `- Telepon / CS Kantor: ${tQuotas.companyPhone}`
+        : '',
+      typeof tQuotas.companyWebsite === 'string' && tQuotas.companyWebsite
+        ? `- Website: ${tQuotas.companyWebsite}`
+        : '',
+      typeof tQuotas.companyAddress === 'string' && tQuotas.companyAddress
+        ? `- Alamat: ${tQuotas.companyAddress}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
       systemPrompt: combinedPrompt,
       userMessage: params.userText,
       contextChunks: [
+        companyContactChunk,
         ...(savedMemory
           ? [
               `Memori Konsistensi Percakapan Sebelumnya (WAJIB konsisten dengan fakta/kesepakatan ini):\n${savedMemory}`,
@@ -953,6 +1003,89 @@ export class BotOrchestratorService {
             valueAmount: Number(call.args.valueAmount ?? 0),
           });
         });
+      } else if (call.name === 'record_customer_order') {
+        const productName = String(call.args.productName ?? 'Produk').trim();
+        const qty = Math.max(1, Number(call.args.qty ?? 1) || 1);
+        const unitPrice = Math.max(0, Number(call.args.unitPrice ?? 0) || 0);
+        const totalAmount = Math.round(qty * unitPrice);
+        const notes = String(call.args.notes ?? '').trim();
+        const needsManagerApproval = Boolean(call.args.needsManagerApproval);
+        const orderCode = `ORD-${Date.now().toString().slice(-6)}`;
+
+        await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+          const [contactRow] = await tx
+            .select({ name: contacts.name, phone: contacts.phone })
+            .from(contacts)
+            .where(eq(contacts.id, params.contactId))
+            .limit(1);
+
+          const [convRow] = await tx
+            .select({ internalNotes: conversations.internalNotes })
+            .from(conversations)
+            .where(eq(conversations.id, params.conversationId))
+            .limit(1);
+
+          await tx.insert(commerceOrders).values({
+            tenantId: params.tenantId,
+            orderCode,
+            contactId: params.contactId,
+            customerName: contactRow?.name || null,
+            customerPhone: contactRow?.phone || params.phone,
+            items: [{ name: productName, qty, price: unitPrice }],
+            totalAmount,
+            paymentStatus: 'unpaid',
+            orderStatus: 'pending',
+            notes: notes || (needsManagerApproval ? 'Menunggu persetujuan harga khusus pengelola' : null),
+          });
+
+          await tx.insert(salesDeals).values({
+            tenantId: params.tenantId,
+            contactId: params.contactId,
+            title: `${productName} (${qty} pcs) - ${orderCode}`,
+            stage: needsManagerApproval ? 'negotiation' : 'qualified',
+            valueAmount: totalAmount,
+            notes: notes || undefined,
+          });
+
+          const nextNotes = [
+            ...(convRow?.internalNotes ?? []),
+            {
+              id: randomUUID(),
+              authorName: `AI Agent (${params.botRole})`,
+              text: `📦 Order ${orderCode} dicatat: ${productName} x${qty}${unitPrice ? ` (@ Rp ${unitPrice.toLocaleString('id-ID')})` : ''}${notes ? ` — ${notes}` : ''}`,
+              createdAt: new Date().toISOString(),
+            },
+          ];
+
+          await tx
+            .update(conversations)
+            .set({ internalNotes: nextNotes, updatedAt: new Date() })
+            .where(eq(conversations.id, params.conversationId));
+        });
+
+        if (needsManagerApproval) {
+          await this.handoverService.requestHandover({
+            tenantId: params.tenantId,
+            conversationId: params.conversationId,
+            phone: params.phone,
+            channelId: params.channelId,
+            reason: `Order ${orderCode}: ${productName} (${qty} pcs) butuh persetujuan pengelola${notes ? ` (${notes})` : ''}`,
+            notifyCustomer: false,
+          });
+        }
+
+        if (!llmRes.text) {
+          await this.sendAndSaveBotReply(
+            params.tenantId,
+            params.conversationId,
+            params.channelId,
+            params.phone,
+            params.botRole,
+            purpose,
+            `Baik Kak, pesanan ${productName} sebanyak ${qty} pcs sudah kami catat dengan nomor ${orderCode}. Tim kami akan segera menindaklanjuti ya 😊`,
+          );
+          sentMediaViaTool = true;
+        }
       } else if (call.name === 'send_library_media') {
         const mediaId = String(call.args.mediaId ?? '');
         const item = mediaItems.find((m) => m.id === mediaId) ?? mediaItems[0];
