@@ -38,6 +38,10 @@ class CreateIntentRuleDto {
   attitudePrompt!: string;
 
   @IsOptional()
+  @IsString()
+  autoReplyTemplate?: string;
+
+  @IsOptional()
   @IsInt()
   priority?: number;
 
@@ -62,6 +66,10 @@ class UpdateIntentRuleDto {
   @IsOptional()
   @IsString()
   attitudePrompt?: string;
+
+  @IsOptional()
+  @IsString()
+  autoReplyTemplate?: string | null;
 
   @IsOptional()
   @IsInt()
@@ -100,6 +108,7 @@ export class IntentRulesController {
           triggerKeywords: dto.triggerKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean),
           targetBotRole: dto.targetBotRole,
           attitudePrompt: dto.attitudePrompt,
+          autoReplyTemplate: dto.autoReplyTemplate?.trim() || null,
           priority: dto.priority ?? 10,
           sourceConversationId: dto.sourceConversationId ?? null,
           isActive: true,
@@ -135,6 +144,10 @@ export class IntentRulesController {
             : existing.triggerKeywords,
           targetBotRole: dto.targetBotRole ?? existing.targetBotRole,
           attitudePrompt: dto.attitudePrompt ?? existing.attitudePrompt,
+          autoReplyTemplate:
+            dto.autoReplyTemplate !== undefined
+              ? dto.autoReplyTemplate?.trim() || null
+              : existing.autoReplyTemplate,
           priority: dto.priority ?? existing.priority,
           isActive: dto.isActive ?? existing.isActive,
           updatedAt: new Date(),

@@ -342,6 +342,7 @@ export const botIntentRules = pgTable('bot_intent_rules', {
   triggerKeywords: text('trigger_keywords').array().notNull().default([]),
   targetBotRole: varchar('target_bot_role', { length: 32 }).notNull(),
   attitudePrompt: text('attitude_prompt').notNull(),
+  autoReplyTemplate: text('auto_reply_template'),
   priority: integer('priority').notNull().default(10),
   sourceConversationId: uuid('source_conversation_id').references(() => conversations.id, {
     onDelete: 'set null',

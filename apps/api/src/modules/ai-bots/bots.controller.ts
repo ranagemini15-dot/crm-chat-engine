@@ -201,6 +201,7 @@ export class BotsController {
           toolsConfig: dto.toolsConfig ?? {},
         })
         .returning();
+      await this.orchestrator.invalidateTenantFaqCache(tenantId);
       return created;
     });
   }
@@ -278,6 +279,7 @@ export class BotsController {
         })
         .where(eq(botConfigs.id, existing.id))
         .returning();
+      await this.orchestrator.invalidateTenantFaqCache(tenantId);
       return updated;
     });
   }
@@ -293,6 +295,7 @@ export class BotsController {
       if (deleted.length === 0) {
         throw new NotFoundException('Bot tidak ditemukan.');
       }
+      await this.orchestrator.invalidateTenantFaqCache(tenantId);
       return { deleted: true, botRole: role };
     });
   }

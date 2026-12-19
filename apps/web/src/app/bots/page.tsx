@@ -130,6 +130,7 @@ interface IntentRuleItem {
   triggerKeywords: string[];
   targetBotRole: string;
   attitudePrompt: string;
+  autoReplyTemplate?: string | null;
   priority: number;
   isActive: boolean;
 }
@@ -256,6 +257,7 @@ export default function BotsStudioPage() {
   const [intentKeywords, setIntentKeywords] = useState('');
   const [intentTargetRole, setIntentTargetRole] = useState('bot_sales');
   const [intentAttitude, setIntentAttitude] = useState('');
+  const [intentAutoReply, setIntentAutoReply] = useState('');
   const [intentPriority, setIntentPriority] = useState(10);
 
   // Shared DB Query Builder state
@@ -861,12 +863,14 @@ export default function BotsStudioPage() {
         triggerKeywords: keywords,
         targetBotRole: intentTargetRole,
         attitudePrompt: intentAttitude,
+        autoReplyTemplate: intentAutoReply.trim() || undefined,
         priority: intentPriority,
       }),
     });
     setIntentName('');
     setIntentKeywords('');
     setIntentAttitude('');
+    setIntentAutoReply('');
     await loadAll();
   };
 
@@ -3119,6 +3123,15 @@ export default function BotsStudioPage() {
                   onChange={(e) => setIntentAttitude(e.target.value)}
                   className="w-full rounded-lg border border-gray-200 bg-white p-3 text-xs dark:border-neutral-700 dark:bg-neutral-900"
                 />
+                <div>
+                  <textarea
+                    rows={2}
+                    placeholder="Jawaban Instan Hemat Token (Opsional — 0 Token AI). Kosongkan jika ingin tetap dijawab AI. Bisa pakai: {{company_name}}, {{company_address}}, {{company_phone}}, {{company_website}}, {{customer_name}}"
+                    value={intentAutoReply}
+                    onChange={(e) => setIntentAutoReply(e.target.value)}
+                    className="w-full rounded-lg border border-emerald-200 bg-emerald-50/40 p-3 text-xs dark:border-neutral-700 dark:bg-neutral-900"
+                  />
+                </div>
                 <button
                   type="submit"
                   className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
@@ -3140,7 +3153,7 @@ export default function BotsStudioPage() {
                       className="flex items-start justify-between gap-3 rounded-xl border border-gray-200 p-4 dark:border-neutral-700"
                     >
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold text-gray-900 dark:text-white">
                             {rule.intentName}
                           </span>
@@ -3150,6 +3163,11 @@ export default function BotsStudioPage() {
                               : configs.find((c) => c.botRole === rule.targetBotRole)?.displayName ||
                                 rule.targetBotRole}
                           </span>
+                          {rule.autoReplyTemplate && (
+                            <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                              0-Token Instan
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 text-xs text-gray-500">
                           Kata kunci: {rule.triggerKeywords.join(', ')}
@@ -3157,6 +3175,11 @@ export default function BotsStudioPage() {
                         <div className="mt-1 text-xs text-gray-700 dark:text-neutral-300">
                           <strong>Sikap:</strong> {rule.attitudePrompt}
                         </div>
+                        {rule.autoReplyTemplate && (
+                          <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
+                            <strong>Jawaban Instan:</strong> {rule.autoReplyTemplate}
+                          </div>
+                        )}
                       </div>
                       <button
                         type="button"

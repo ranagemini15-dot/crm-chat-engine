@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -504,6 +504,26 @@ export class BotOrchestratorService {
       return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
     }
 
+    if (matchedRule?.autoReplyTemplate?.trim()) {
+      const dynamicReply = await this.renderTenantTemplate(
+        params.tenantId,
+        matchedRule.autoReplyTemplate,
+        contact.name,
+      );
+      const replyPurpose =
+        targetBot === BotRole.BOT_SALES ? RoutingPurpose.SALES_CONVERSATION : RoutingPurpose.CS_SUPPORT;
+      await this.sendAndSaveBotReply(
+        params.tenantId,
+        conversation.id,
+        params.channelId,
+        cleanPhone,
+        targetBot,
+        replyPurpose,
+        dynamicReply,
+      );
+      return { handledBy: targetBot, skippedLlm: true, replyText: dynamicReply };
+    }
+
     return this.executeBot({
       tenantId: params.tenantId,
       botRole: targetBot,
@@ -862,6 +882,38 @@ export class BotOrchestratorService {
       tools.push(mediaCtx.tool);
     }
 
+    const purpose =
+      params.botRole === BotRole.BOT_SALES
+        ? RoutingPurpose.SALES_CONVERSATION
+        : RoutingPurpose.CS_SUPPORT;
+
+    const normalizedQuery = params.userText.trim().toLowerCase().replace(/\s+/g, ' ');
+    const canUseFaqCache =
+      chatHistory.length === 0 &&
+      !params.actionId &&
+      normalizedQuery.length >= 4 &&
+      normalizedQuery.length <= 140;
+
+    let faqCacheKey: string | null = null;
+    if (canUseFaqCache) {
+      const ver = (await this.redisService.client.get(`faq_ver:${params.tenantId}`)) || '1';
+      const queryHash = createHash('sha256').update(normalizedQuery).digest('hex').slice(0, 24);
+      faqCacheKey = `faq_cache:${params.tenantId}:${params.botRole}:v${ver}:${queryHash}`;
+      const cachedReply = await this.redisService.client.get(faqCacheKey);
+      if (cachedReply) {
+        await this.sendAndSaveBotReply(
+          params.tenantId,
+          params.conversationId,
+          params.channelId,
+          params.phone,
+          params.botRole,
+          purpose,
+          cachedReply,
+        );
+        return { handledBy: params.botRole, skippedLlm: true, replyText: cachedReply };
+      }
+    }
+
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
@@ -882,10 +934,10 @@ export class BotOrchestratorService {
       apiKeyOverride,
     });
 
-    const purpose =
-      params.botRole === BotRole.BOT_SALES
-        ? RoutingPurpose.SALES_CONVERSATION
-        : RoutingPurpose.CS_SUPPORT;
+    if (faqCacheKey && llmRes.text && llmRes.toolCalls.length === 0) {
+      await this.redisService.client.set(faqCacheKey, llmRes.text, 'EX', 21600);
+    }
+
     let sentMediaViaTool = false;
 
     // Execute tool calls if any
@@ -1107,6 +1159,31 @@ export class BotOrchestratorService {
     } catch {
       // Non-fatal background memory update
     }
+  }
+
+  async invalidateTenantFaqCache(tenantId: string): Promise<void> {
+    await this.redisService.client.incr(`faq_ver:${tenantId}`);
+  }
+
+  private async renderTenantTemplate(
+    tenantId: string,
+    template: string,
+    customerName?: string | null,
+  ): Promise<string> {
+    const [tenant] = await this.databaseService.db
+      .select({ name: tenants.name, quotas: tenants.quotas })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId))
+      .limit(1);
+    const q = (tenant?.quotas as unknown as Record<string, unknown>) ?? {};
+    const vars: Record<string, string> = {
+      company_name: tenant?.name || 'Perusahaan Kami',
+      company_phone: typeof q.companyPhone === 'string' && q.companyPhone ? q.companyPhone : '-',
+      company_address: typeof q.companyAddress === 'string' && q.companyAddress ? q.companyAddress : '-',
+      company_website: typeof q.companyWebsite === 'string' && q.companyWebsite ? q.companyWebsite : '-',
+      customer_name: customerName?.trim() || 'Kak',
+    };
+    return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key: string) => vars[key] ?? '');
   }
 
   private async matchIntentRule(tenantId: string, text: string) {
