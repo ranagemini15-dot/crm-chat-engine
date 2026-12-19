@@ -50,9 +50,15 @@ const createUserSchema = z.object({
 });
 
 const updateUserSchema = z.object({
+  fullName: z.string().min(2).max(150).optional(),
+  email: z.string().email().optional(),
+  tenantId: z.string().uuid().optional(),
   role: z.enum(['super_admin', 'owner', 'admin', 'supervisor', 'agent']).optional(),
   isActive: z.boolean().optional(),
   password: z.string().min(6).optional(),
+  whatsappPhone: z.string().max(32).nullable().optional(),
+  briefingRole: z.enum(['manager', 'spv', 'sales', 'none']).optional(),
+  erpSalesPersonCode: z.string().max(64).nullable().optional(),
 });
 
 const planSchema = z.object({
@@ -308,11 +314,78 @@ export class SuperAdminController {
     }
     const d = parsed.data;
     const passwordHash = d.password ? this.hashPassword(d.password) : null;
+
+    if (d.email) {
+      const normalizedEmail = d.email.trim().toLowerCase();
+      const dup = await this.databaseService.db.execute<{ id: string }>(
+        sql`SELECT id FROM users WHERE lower(email) = ${normalizedEmail} AND id <> ${id}::uuid AND deleted_at IS NULL LIMIT 1`,
+      );
+      if (dup.rows.length > 0) {
+        throw new BadRequestException('Email tersebut sudah digunakan oleh akun lain.');
+      }
+    }
+
     const res = await this.databaseService.db.execute<{ super_admin_update_user: boolean }>(
       sql`SELECT super_admin_update_user(${id}::uuid, ${d.role ?? null}, ${d.isActive ?? null}, ${passwordHash})`,
     );
     if (!res.rows[0]?.super_admin_update_user) {
       throw new NotFoundException('User tidak ditemukan.');
+    }
+
+    if (
+      d.fullName !== undefined ||
+      d.email !== undefined ||
+      d.tenantId !== undefined ||
+      d.whatsappPhone !== undefined ||
+      d.briefingRole !== undefined ||
+      d.erpSalesPersonCode !== undefined
+    ) {
+      await this.databaseService.db.execute(
+        sql`UPDATE users SET
+          full_name = COALESCE(${d.fullName?.trim() ?? null}, full_name),
+          email = COALESCE(${d.email ? d.email.trim().toLowerCase() : null}, email),
+          tenant_id = COALESCE(${d.tenantId ?? null}::uuid, tenant_id),
+          whatsapp_phone = CASE WHEN ${d.whatsappPhone !== undefined} THEN ${d.whatsappPhone?.trim() || null} ELSE whatsapp_phone END,
+          briefing_role = COALESCE(${d.briefingRole ?? null}, briefing_role),
+          erp_sales_person_code = CASE WHEN ${d.erpSalesPersonCode !== undefined} THEN ${d.erpSalesPersonCode?.trim() || null} ELSE erp_sales_person_code END,
+          updated_at = NOW()
+        WHERE id = ${id}::uuid`,
+      );
+    }
+
+    return { ok: true, passwordReset: Boolean(d.password) };
+  }
+
+  @Delete('users/:id')
+  async deleteUser(@Param('id') id: string) {
+    const res = await this.databaseService.db.execute<{ id: string }>(
+      sql`UPDATE users SET deleted_at = NOW(), is_active = FALSE, updated_at = NOW() WHERE id = ${id}::uuid AND deleted_at IS NULL RETURNING id`,
+    );
+    if (res.rows.length === 0) {
+      throw new NotFoundException('User tidak ditemukan.');
+    }
+    return { deleted: true, id };
+  }
+
+  @Patch('plans/:id')
+  async updatePlan(@Param('id') id: string, @Body() body: unknown) {
+    const parsed = planSchema.partial().safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const res = await this.databaseService.db.execute<{ id: string }>(
+      sql`UPDATE platform_plans SET
+        name = COALESCE(${d.name?.trim() ?? null}, name),
+        description = CASE WHEN ${d.description !== undefined} THEN ${d.description?.trim() || null} ELSE description END,
+        price_monthly = COALESCE(${d.priceMonthly ?? null}, price_monthly),
+        quotas = COALESCE(${d.quotas ? JSON.stringify(d.quotas) : null}::jsonb, quotas),
+        updated_at = NOW()
+      WHERE id = ${id}::uuid
+      RETURNING id`,
+    );
+    if (res.rows.length === 0) {
+      throw new NotFoundException('Paket tidak ditemukan.');
     }
     return { ok: true };
   }

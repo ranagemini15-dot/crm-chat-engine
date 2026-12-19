@@ -6,6 +6,7 @@ import {
   Building2,
   CheckCircle2,
   Database,
+  Eye,
   Layers,
   Pencil,
   Plus,
@@ -105,7 +106,7 @@ interface SuperAdminOverview {
 }
 
 export default function SuperAdminPage() {
-  const { confirmDialog, toast } = useUiFeedback();
+  const { alertDialog, confirmDialog, toast } = useUiFeedback();
   const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels'>('tenants');
   const [data, setData] = useState<SuperAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -128,8 +129,16 @@ export default function SuperAdminPage() {
   const [newOwnerPass, setNewOwnerPass] = useState('');
   const [newPlanCode, setNewPlanCode] = useState('starter');
 
-  // Create Global User Modal
+  // Create / Edit Global User Modal
   const [showCreateUser, setShowCreateUser] = useState(false);
+  const [editingUser, setEditingUser] = useState<GlobalUserItem | null>(null);
+  const [editUFullName, setEditUFullName] = useState('');
+  const [editUEmail, setEditUEmail] = useState('');
+  const [editUTenantId, setEditUTenantId] = useState('');
+  const [editURole, setEditURole] = useState('admin');
+  const [editUActive, setEditUActive] = useState(true);
+  const [editUPassword, setEditUPassword] = useState('');
+  const [savingUser, setSavingUser] = useState(false);
   const [uTenantId, setUTenantId] = useState('');
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
@@ -280,12 +289,60 @@ export default function SuperAdminPage() {
     await loadOverview();
   }
 
-  async function handleToggleUserActive(u: GlobalUserItem) {
-    await apiFetch(`/super-admin/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !u.isActive }),
+  function openEditUserModal(u: GlobalUserItem) {
+    setEditingUser(u);
+    setEditUFullName(u.fullName);
+    setEditUEmail(u.email);
+    setEditUTenantId(u.tenantId);
+    setEditURole(u.role);
+    setEditUActive(u.isActive);
+    setEditUPassword('');
+  }
+
+  async function handleSaveEditUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingUser) return;
+    if (editUPassword.trim() && editUPassword.trim().length < 6) {
+      toast('Password baru minimal 6 karakter.', 'error');
+      return;
+    }
+    setSavingUser(true);
+    try {
+      await apiFetch(`/super-admin/users/${editingUser.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          fullName: editUFullName.trim(),
+          email: editUEmail.trim().toLowerCase(),
+          tenantId: editUTenantId,
+          role: editURole,
+          isActive: editUActive,
+          ...(editUPassword.trim() ? { password: editUPassword.trim() } : {}),
+        }),
+      });
+      toast(
+        editUPassword.trim()
+          ? `User ${editUFullName} diperbarui & password berhasil di-reset.`
+          : `User ${editUFullName} berhasil diperbarui.`,
+        'success',
+      );
+      setEditingUser(null);
+      await loadOverview();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memperbarui user.', 'error');
+    } finally {
+      setSavingUser(false);
+    }
+  }
+
+  async function handleDeleteUser(u: GlobalUserItem) {
+    const ok = await confirmDialog({
+      title: 'Hapus User Platform',
+      message: `Hapus user "${u.fullName}" (${u.email}) dari tenant ${u.tenantName}?`,
+      confirmLabel: 'Hapus User',
     });
-    toast(`User ${u.fullName} ${!u.isActive ? 'diaktifkan' : 'dinonaktifkan'}.`, 'success');
+    if (!ok) return;
+    await apiFetch(`/super-admin/users/${u.id}`, { method: 'DELETE' });
+    toast(`User ${u.fullName} berhasil dihapus.`, 'success');
     await loadOverview();
   }
 
@@ -540,25 +597,45 @@ export default function SuperAdminPage() {
                           {t.isActive ? 'Aktif' : 'Nonaktif'}
                         </span>
                       </td>
-                      <td className="space-x-2 px-6 py-4 text-right">
-                        <button
-                          onClick={() => openEditQuotas(t)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <Pencil className="h-3.5 w-3.5" />
-                          Kuota
-                        </button>
-                        <button
-                          onClick={() => void toggleTenantActive(t)}
-                          className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${
-                            t.isActive
-                              ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
-                              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                          }`}
-                        >
-                          <Power className="h-3.5 w-3.5" />
-                          {t.isActive ? 'Suspend' : 'Aktifkan'}
-                        </button>
+                      <td className="px-6 py-4 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            title="Lihat Detail Tenant"
+                            onClick={() =>
+                              void alertDialog({
+                                variant: 'info',
+                                title: t.name,
+                                message: `Kode: ${t.shortId} • User: ${t.usersCount} • Nomor WA: ${t.channelsCount} • Kontak: ${t.contactsCount}`,
+                                detail: `Max WA: ${t.quotas.maxChannels} | Broadcast/Hari: ${t.quotas.dailyBroadcastLimit} | Token AI/Bln: ${t.quotas.monthlyAiTokens}`,
+                              })
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                          >
+                            <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit Perusahaan & Kuota"
+                            onClick={() => openEditQuotas(t)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-amber-50 hover:text-amber-700"
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleTenantActive(t)}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                              t.isActive
+                                ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <Power className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            {t.isActive ? 'Suspend' : 'Aktifkan'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -627,12 +704,38 @@ export default function SuperAdminPage() {
                           </span>
                         </td>
                         <td className="px-6 py-3.5 text-right">
-                          <button
-                            onClick={() => void handleToggleUserActive(u)}
-                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            {u.isActive ? 'Nonaktifkan' : 'Aktifkan'}
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="Lihat Detail User"
+                              onClick={() =>
+                                void alertDialog({
+                                  variant: 'info',
+                                  title: u.fullName,
+                                  message: `Email: ${u.email} • Tenant: ${u.tenantName} (${u.tenantShortId}) • Peran: ${u.role} • Status: ${u.isActive ? 'Aktif' : 'Nonaktif'}`,
+                                })
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                            >
+                              <Eye className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Edit User & Reset Password"
+                              onClick={() => openEditUserModal(u)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                            >
+                              <Pencil className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Hapus User"
+                              onClick={() => void handleDeleteUser(u)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1100,7 +1203,129 @@ export default function SuperAdminPage() {
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Database className="h-3.5 w-3.5" />
-                  {saving ? 'Menyimpan...' : 'Simpan Kuota'}
+                  {saving ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {editingUser && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Edit User &amp; Reset Password
+                </h3>
+                <p className="text-xs text-slate-500">{editingUser.email}</p>
+              </div>
+              <button type="button" onClick={() => setEditingUser(null)}>
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveEditUser} className="mt-4 space-y-3 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nama Lengkap
+                </label>
+                <input
+                  required
+                  value={editUFullName}
+                  onChange={(e) => setEditUFullName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Email Login
+                </label>
+                <input
+                  required
+                  type="email"
+                  value={editUEmail}
+                  onChange={(e) => setEditUEmail(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Perusahaan (Tenant)
+                  </label>
+                  <select
+                    value={editUTenantId}
+                    onChange={(e) => setEditUTenantId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  >
+                    {data?.tenants.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name} ({t.shortId})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Peran (Role)
+                  </label>
+                  <select
+                    value={editURole}
+                    onChange={(e) => setEditURole(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                  >
+                    <option value="super_admin">super_admin</option>
+                    <option value="owner">owner</option>
+                    <option value="admin">admin</option>
+                    <option value="supervisor">supervisor</option>
+                    <option value="agent">agent</option>
+                  </select>
+                </div>
+              </div>
+              <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <span className="text-xs font-semibold text-slate-700">Status Akun Aktif</span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={editUActive}
+                  onClick={() => setEditUActive((v) => !v)}
+                  className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                    editUActive ? 'bg-emerald-600' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                      editUActive ? 'translate-x-4.5' : 'translate-x-1'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="rounded-xl border border-amber-200/80 bg-amber-50/50 p-3">
+                <label className="mb-1 block text-xs font-semibold text-amber-900">
+                  Reset Password Baru (Opsional)
+                </label>
+                <PasswordInput
+                  value={editUPassword}
+                  onChange={(e) => setEditUPassword(e.target.value)}
+                  placeholder="Kosongkan jika tidak reset password (min 6 karakter)"
+                  className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingUser(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingUser}
+                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
               </div>
             </form>
