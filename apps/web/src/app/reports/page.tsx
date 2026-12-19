@@ -124,7 +124,7 @@ export default function ReportsPage() {
           <button
             onClick={exportCsv}
             disabled={!data}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
             <Download className="h-4 w-4" />
             Export CSV

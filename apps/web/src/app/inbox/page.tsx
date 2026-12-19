@@ -1,7 +1,19 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Bot, CheckCheck, FileText, Paperclip, Plus, Send, Sparkles, UserCheck, Zap } from 'lucide-react';
+import {
+  Bot,
+  CheckCheck,
+  FileText,
+  PanelRightClose,
+  PanelRightOpen,
+  Paperclip,
+  Plus,
+  Send,
+  Sparkles,
+  UserCheck,
+  Zap,
+} from 'lucide-react';
 import { io } from 'socket.io-client';
 import { AppShell } from '@/components/AppShell';
 import { HandlerBadge } from '@/components/StatusPill';
@@ -70,6 +82,7 @@ export default function InboxPage() {
   const [noteText, setNoteText] = useState('');
   const [relayText, setRelayText] = useState('');
   const [relaying, setRelaying] = useState(false);
+  const [showCustomerPanel, setShowCustomerPanel] = useState(true);
   const [agents, setAgents] = useState<Array<{ id: string; fullName: string }>>([]);
   const [quickReplies, setQuickReplies] = useState<QuickReplyItem[]>([]);
   const [showAddQuickReply, setShowAddQuickReply] = useState(false);
@@ -290,7 +303,7 @@ export default function InboxPage() {
 
   return (
     <AppShell title="Live Chat & AI">
-      <div className="grid h-[calc(100vh-8.5rem)] grid-cols-1 overflow-hidden rounded-2xl border border-slate-200/80 bg-white lg:grid-cols-12">
+      <div className="grid h-[calc(100vh-7.5rem)] grid-cols-1 overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:grid-cols-12">
         {/* Column 1: Conversation List */}
         <div className="flex min-h-0 flex-col overflow-hidden border-r border-slate-200/80 lg:col-span-3">
           <div className="flex flex-wrap gap-1 border-b border-slate-100 p-3">
@@ -377,7 +390,11 @@ export default function InboxPage() {
         </div>
 
         {/* Column 2: Chat Room */}
-        <div className="flex min-h-0 flex-col overflow-hidden border-r border-slate-200/80 lg:col-span-6">
+        <div
+          className={`flex min-h-0 flex-col overflow-hidden border-r border-slate-200/80 ${
+            showCustomerPanel ? 'lg:col-span-6' : 'lg:col-span-9'
+          }`}
+        >
           {selected ? (
             <>
               <div className="flex items-center justify-between border-b border-slate-100 px-5 py-3">
@@ -429,20 +446,32 @@ export default function InboxPage() {
                   {selected.activeHandler === 'human' ? (
                     <button
                       onClick={handleReturnToBot}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-sky-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
                     >
-                      <Bot className="h-4 w-4" />
-                      Kembalikan ke AI Bot
+                      <Bot className="h-4 w-4" strokeWidth={1.75} />
+                      Kembalikan ke AI
                     </button>
                   ) : (
                     <button
                       onClick={handleTakeover}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-amber-700"
                     >
-                      <UserCheck className="h-4 w-4" />
-                      Ambil Alih Chat (Matikan AI)
+                      <UserCheck className="h-4 w-4" strokeWidth={1.75} />
+                      Ambil Alih Chat
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomerPanel((prev) => !prev)}
+                    title={showCustomerPanel ? 'Tutup Panel Customer 360°' : 'Buka Panel Customer 360°'}
+                    className="hidden h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition hover:bg-slate-50 lg:inline-flex"
+                  >
+                    {showCustomerPanel ? (
+                      <PanelRightClose className="h-4 w-4" strokeWidth={1.75} />
+                    ) : (
+                      <PanelRightOpen className="h-4 w-4" strokeWidth={1.75} />
+                    )}
+                  </button>
                 </div>
               </div>
               {trainNotice && (
@@ -635,13 +664,13 @@ export default function InboxPage() {
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
                       placeholder="Ketik balasan untuk pelanggan atau pilih Balas Cepat di atas..."
-                      className="flex-1 rounded-xl border border-slate-200 px-4 py-2.5 text-sm outline-none focus:border-blue-500"
+                      className="flex-1 rounded-lg border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                     />
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
                     >
-                      <Send className="h-4 w-4" />
+                      <Send className="h-4 w-4" strokeWidth={1.75} />
                       Kirim
                     </button>
                   </form>
@@ -768,8 +797,9 @@ export default function InboxPage() {
         </div>
 
         {/* Column 3: Contact Summary */}
-        <div className="hidden min-h-0 flex-col overflow-y-auto p-5 lg:col-span-3 lg:flex">
-          <h3 className="text-sm font-semibold text-slate-900">Info Pelanggan</h3>
+        {showCustomerPanel && (
+          <div className="hidden min-h-0 flex-col overflow-y-auto p-5 lg:col-span-3 lg:flex">
+            <h3 className="font-heading text-sm font-semibold text-slate-900">Customer 360°</h3>
           {selected ? (
             <div className="mt-4 space-y-4 text-sm">
               <div className="rounded-xl bg-slate-50 p-3">
@@ -886,7 +916,8 @@ export default function InboxPage() {
           ) : (
             <p className="mt-4 text-xs text-slate-400">Belum ada pelanggan dipilih.</p>
           )}
-        </div>
+          </div>
+        )}
       </div>
     </AppShell>
   );

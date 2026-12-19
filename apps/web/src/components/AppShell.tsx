@@ -52,38 +52,38 @@ const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
     group: 'Utama',
     items: [
       { href: '/', label: 'Dashboard', icon: LayoutDashboard },
-      { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone, allowedRoles: ['owner', 'admin', 'supervisor'] },
-      { href: '/omnichannel', label: 'Saluran Omnichannel', icon: Globe, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
     ],
   },
   {
-    group: 'Komunikasi & Sales',
+    group: 'Kampanye & Kontak',
     items: [
-      { href: '/inbox', label: 'Live Chat & AI', icon: MessageSquare },
       { href: '/broadcasts', label: 'Broadcast / Blast', icon: Megaphone, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/contacts', label: 'Kontak & Sales', icon: Users },
       { href: '/ctwa', label: 'Iklan WA (CTWA)', icon: MousePointerClick, allowedRoles: ['owner', 'admin', 'supervisor'] },
       { href: '/commerce', label: 'Commerce & Order', icon: ShoppingBag },
       { href: '/loyalty', label: 'Loyalty & Poin', icon: Award },
-      { href: '/contacts', label: 'Kontak & Sales', icon: Users },
     ],
   },
   {
-    group: 'Otomatisasi & Sistem',
+    group: 'Kecerdasan & Data',
     items: [
-      { href: '/bots', label: 'Otak AI (Bot Studio)', icon: Bot, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/bots', label: 'Otak AI (3 Bot)', icon: Bot, allowedRoles: ['owner', 'admin', 'supervisor'] },
       { href: '/flows', label: 'WhatsApp Flows', icon: Workflow, allowedRoles: ['owner', 'admin', 'supervisor'] },
       { href: '/workflows', label: 'Automasi Workflow', icon: GitBranch, allowedRoles: ['owner', 'admin', 'supervisor'] },
-      { href: '/reports', label: 'Laporan & SLA', icon: BarChart3 },
-      { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug, allowedRoles: ['owner', 'admin'] },
-      { href: '/settings', label: 'Pengaturan', icon: Settings, allowedRoles: ['owner', 'admin'] },
+      { href: '/reports', label: 'Analisa Bisnis & SLA', icon: BarChart3 },
     ],
   },
   {
-    group: 'Admin Panel',
+    group: 'Sistem',
     items: [
-      { href: '/help', label: 'Buku Panduan', icon: BookOpen },
+      { href: '/channels', label: 'Nomor WhatsApp', icon: Smartphone, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/omnichannel', label: 'Saluran Omnichannel', icon: Globe, allowedRoles: ['owner', 'admin', 'supervisor'] },
+      { href: '/integrations', label: 'Integrasi ERP / POS', icon: Plug, allowedRoles: ['owner', 'admin'] },
+      { href: '/settings', label: 'Pengaturan', icon: Settings, allowedRoles: ['owner', 'admin'] },
       { href: '/users', label: 'Manajemen User', icon: ShieldCheck, allowedRoles: ['owner', 'admin'] },
-      { href: '/super-admin', label: 'Super Admin Platform', icon: Server, allowedRoles: ['super_admin'] },
+      { href: '/help', label: 'Buku Panduan', icon: BookOpen },
+      { href: '/super-admin', label: 'Super Admin', icon: Server, allowedRoles: ['super_admin'] },
     ],
   },
 ];
@@ -223,7 +223,7 @@ export function AppShell({
   if (!user) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6 dark:bg-neutral-900">
-        <div className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200/80 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+        <div className="w-full max-w-md space-y-4 rounded-xl border border-slate-200/80 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
           <div className="flex items-center gap-3">
             <div className="h-9 w-9 animate-pulse rounded-xl bg-emerald-200/80" />
             <div className="space-y-2 flex-1">
@@ -245,30 +245,30 @@ export function AppShell({
     .toUpperCase();
 
   return (
-    <div className="min-h-screen bg-gray-50 dark:bg-neutral-900">
+    <div className="min-h-screen bg-slate-50 dark:bg-neutral-900">
       {mobileOpen && (
         <div
           onClick={() => setMobileOpen(false)}
-          className="fixed inset-0 z-40 bg-gray-900/50 lg:hidden"
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[2px] lg:hidden"
         />
       )}
 
-      {/* Fixed Left Sidebar (Mekari Qontak Light Style) */}
+      {/* Fixed Left Sidebar (Dark Slate #0F172A + Emerald Accent) */}
       <aside
-        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-slate-200 bg-white text-slate-700 transition-all duration-200 dark:border-neutral-800 dark:bg-neutral-900 dark:text-slate-200 lg:translate-x-0 ${
-          collapsed ? 'w-20' : 'w-64'
+        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-slate-800/90 bg-slate-950 text-slate-300 transition-all duration-200 lg:translate-x-0 ${
+          collapsed ? 'w-[72px]' : 'w-[248px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        <div className="flex h-16 items-center justify-between border-b border-slate-100 px-4 dark:border-neutral-800">
+        <div className="flex h-14 items-center justify-between border-b border-slate-800/80 px-4">
           <Link href="/" className="flex items-center gap-2.5 overflow-hidden">
             {tenantInfo?.logoUrl ? (
               <img
                 src={tenantInfo.logoUrl}
                 alt={tenantInfo.name}
-                className="h-9 w-9 shrink-0 rounded-xl border border-slate-200 object-cover shadow-sm"
+                className="h-8 w-8 shrink-0 rounded-lg border border-slate-700 object-cover"
               />
             ) : (
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xs font-bold uppercase text-white shadow-sm">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 font-heading text-xs font-bold uppercase text-white">
                 {(tenantInfo?.name || 'CRM')
                   .split(' ')
                   .filter(Boolean)
@@ -279,11 +279,11 @@ export function AppShell({
             )}
             {!collapsed && (
               <div className="min-w-0 truncate">
-                <div className="truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                <div className="truncate font-heading text-sm font-bold tracking-tight text-white">
                   {tenantInfo?.name || 'CRMChatEngine'}
                 </div>
-                <div className="truncate text-[10px] font-semibold text-blue-600 dark:text-blue-400">
-                  CRMChatEngine Workspace
+                <div className="truncate text-[10px] font-medium text-emerald-400">
+                  Workspace Enterprise
                 </div>
               </div>
             )}
@@ -292,20 +292,24 @@ export function AppShell({
             type="button"
             onClick={toggleCollapsed}
             title={collapsed ? 'Perluas Sidebar' : 'Lipat Sidebar'}
-            className="hidden rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 lg:inline-flex"
+            className="hidden rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white lg:inline-flex"
           >
-            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+            {collapsed ? (
+              <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
+            ) : (
+              <ChevronLeft className="h-4 w-4" strokeWidth={1.75} />
+            )}
           </button>
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 lg:hidden"
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 lg:hidden"
           >
-            <X className="h-4 w-4" />
+            <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
         </div>
 
-        <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-5">
+        <nav className="flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
           {NAV_GROUPS.map((section) => {
             const currentRole = (user.role || 'agent').toLowerCase();
             const visibleItems = section.items.filter(
@@ -316,82 +320,87 @@ export function AppShell({
             );
             if (visibleItems.length === 0) return null;
             return (
-            <div key={section.group}>
-              {!collapsed && (
-                <div className="mb-2 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  {section.group}
-                </div>
-              )}
-              <ul className="space-y-1">
-                {visibleItems.map((item) => {
-                  const Icon = item.icon;
-                  const active =
-                    item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
-                  const badge =
-                    item.href === '/inbox' && handoverCount > 0
-                      ? handoverCount
-                      : item.href === '/channels' && offlineCount > 0
-                        ? offlineCount
-                        : 0;
-                  return (
-                    <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        title={collapsed ? item.label : undefined}
-                        onClick={() => setMobileOpen(false)}
-                        className={`flex items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition-all ${
-                          active
-                            ? 'bg-blue-50 font-semibold text-blue-700 ring-1 ring-blue-200/70 dark:bg-blue-950/60 dark:text-blue-300 dark:ring-blue-800'
-                            : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-neutral-800'
-                        }`}
-                      >
-                        <span className="flex items-center gap-x-3 overflow-hidden">
-                          <Icon
-                            className={`h-4 w-4 shrink-0 ${
-                              active ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'
-                            }`}
-                          />
-                          {!collapsed && <span className="truncate">{item.label}</span>}
-                        </span>
-                        {!collapsed && badge > 0 && (
-                          <span
-                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
-                              item.href === '/inbox'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-rose-500 text-white'
-                            }`}
-                          >
-                            {badge}
+              <div key={section.group}>
+                {!collapsed && (
+                  <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    {section.group}
+                  </div>
+                )}
+                <ul className="space-y-0.5">
+                  {visibleItems.map((item) => {
+                    const Icon = item.icon;
+                    const active =
+                      item.href === '/' ? pathname === '/' : pathname.startsWith(item.href);
+                    const badge =
+                      item.href === '/inbox' && handoverCount > 0
+                        ? handoverCount
+                        : item.href === '/channels' && offlineCount > 0
+                          ? offlineCount
+                          : 0;
+                    return (
+                      <li key={item.href}>
+                        <Link
+                          href={item.href}
+                          title={collapsed ? item.label : undefined}
+                          onClick={() => setMobileOpen(false)}
+                          className={`relative flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
+                            active
+                              ? 'bg-emerald-500/15 font-semibold text-emerald-400'
+                              : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                          }`}
+                        >
+                          {active && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute inset-y-1.5 start-0 w-[3px] rounded-e-full bg-emerald-400"
+                            />
+                          )}
+                          <span className="flex items-center gap-x-3 overflow-hidden">
+                            <Icon
+                              strokeWidth={1.75}
+                              className={`h-4 w-4 shrink-0 ${
+                                active ? 'text-emerald-400' : 'text-slate-400'
+                              }`}
+                            />
+                            {!collapsed && <span className="truncate">{item.label}</span>}
                           </span>
-                        )}
-                      </Link>
-                    </li>
-                  );
-                })}
-              </ul>
-            </div>
+                          {!collapsed && badge > 0 && (
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+                                item.href === '/inbox'
+                                  ? 'bg-amber-400/20 text-amber-300'
+                                  : 'bg-rose-500 text-white'
+                              }`}
+                            >
+                              {badge}
+                            </span>
+                          )}
+                        </Link>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
             );
           })}
         </nav>
 
-        <div className="border-t border-slate-100 p-3.5 dark:border-neutral-800">
+        <div className="border-t border-slate-800/80 p-3">
           <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-blue-50 text-xs font-bold text-blue-700 ring-1 ring-blue-200">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-300 ring-1 ring-emerald-500/30">
               {initials || 'AD'}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                  <span className="truncate text-xs font-semibold text-white">
                     {user.fullName}
                   </span>
-                  <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-blue-700">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
                     {user.role || 'agent'}
                   </span>
                 </div>
-                <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
-                  {user.email}
-                </div>
+                <div className="truncate text-[11px] text-slate-400">{user.email}</div>
               </div>
             )}
           </div>
@@ -401,24 +410,26 @@ export function AppShell({
       {/* Main Content Viewport */}
       <div
         className={`flex min-h-screen flex-col transition-all duration-200 ${
-          collapsed ? 'lg:ps-20' : 'lg:ps-64'
+          collapsed ? 'lg:ps-[72px]' : 'lg:ps-[248px]'
         }`}
       >
-        <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-3 border-b border-gray-200 bg-white/95 px-4 backdrop-blur dark:border-neutral-800 dark:bg-neutral-900/95 sm:px-6">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-slate-200/80 bg-white/80 px-4 backdrop-blur-md dark:border-neutral-800 dark:bg-neutral-900/90 sm:px-6">
           <div className="flex items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileOpen(true)}
-              className="inline-flex items-center justify-center rounded-lg border border-gray-200 p-2 text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:text-neutral-300 lg:hidden"
+              className="inline-flex items-center justify-center rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 lg:hidden"
             >
-              <Menu className="h-4 w-4" />
+              <Menu className="h-4 w-4" strokeWidth={1.75} />
             </button>
             <nav className="flex items-center gap-1.5 text-sm">
-              <span className="hidden max-w-[180px] truncate font-medium text-gray-500 sm:inline">
+              <span className="hidden max-w-[180px] truncate font-medium text-slate-500 sm:inline">
                 {tenantInfo?.name || 'Workspace'}
               </span>
-              <ChevronRight className="hidden h-3.5 w-3.5 text-gray-400 sm:inline" />
-              <h1 className="font-semibold text-gray-900 dark:text-neutral-100">{title}</h1>
+              <ChevronRight className="hidden h-3.5 w-3.5 text-slate-400 sm:inline" strokeWidth={1.75} />
+              <h1 className="font-heading font-semibold text-slate-900 dark:text-neutral-100">
+                {title}
+              </h1>
             </nav>
 
             {/* Quick Command Search (Ctrl+K) */}
@@ -428,20 +439,20 @@ export function AppShell({
                 setCmdQuery('');
                 setShowCommandModal(true);
               }}
-              className="hidden items-center gap-2 rounded-xl border border-gray-200 bg-gray-50/80 px-3 py-1.5 text-xs text-gray-500 transition hover:border-blue-300 hover:bg-white dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 md:inline-flex"
+              className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-xs text-slate-500 transition hover:border-emerald-300 hover:bg-white md:inline-flex"
             >
-              <Search className="h-3.5 w-3.5 text-gray-400" />
+              <Search className="h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
               <span>Cari menu atau kontak...</span>
-              <kbd className="inline-flex items-center gap-0.5 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-gray-400 ring-1 ring-gray-200 dark:bg-neutral-900 dark:ring-neutral-700">
-                <Command className="h-2.5 w-2.5" />K
+              <kbd className="inline-flex items-center gap-0.5 rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-400 ring-1 ring-slate-200">
+                <Command className="h-2.5 w-2.5" strokeWidth={1.75} />K
               </kbd>
             </button>
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="hidden items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-[11px] font-medium text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300 xl:inline-flex">
-              <Clock className="h-3 w-3 text-emerald-600" />
-              GMT+07:00
+            <span className="hidden items-center gap-1.5 rounded-full border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 xl:inline-flex">
+              <Clock className="h-3 w-3 text-emerald-600" strokeWidth={1.75} />
+              WIB &bull; GMT+07:00
             </span>
             <button
               type="button"
@@ -450,11 +461,11 @@ export function AppShell({
                 setShowHelpModal(true);
               }}
               title="Pusat Bantuan & Panduan (Tekan F1)"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50/70 px-2.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-blue-400"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
             >
-              <HelpCircle className="h-4 w-4" />
+              <HelpCircle className="h-4 w-4" strokeWidth={1.75} />
               <span className="hidden sm:inline">Bantuan</span>
-              <kbd className="hidden rounded border border-blue-200 bg-white px-1 text-[10px] font-bold text-blue-700 md:inline">
+              <kbd className="hidden rounded border border-emerald-200 bg-white px-1 text-[10px] font-bold text-emerald-700 md:inline">
                 F1
               </kbd>
             </button>
@@ -462,16 +473,20 @@ export function AppShell({
               type="button"
               onClick={toggleTheme}
               title={dark ? 'Mode Terang' : 'Mode Gelap'}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-600 hover:bg-slate-50"
             >
-              {dark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {dark ? (
+                <Sun className="h-4 w-4" strokeWidth={1.75} />
+              ) : (
+                <Moon className="h-4 w-4" strokeWidth={1.75} />
+              )}
             </button>
             <Link
               href="/inbox?filter=handover"
-              title="Lihat chat butuh bantuan Admin"
-              className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 transition hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300"
+              title="Notifikasi Handover & Nomor Offline"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-slate-600 transition hover:bg-slate-50"
             >
-              <Bell className="h-4 w-4" />
+              <Bell className="h-4 w-4" strokeWidth={1.75} />
               {handoverCount + offlineCount > 0 && (
                 <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white tabular-nums">
                   {handoverCount + offlineCount}
@@ -480,9 +495,9 @@ export function AppShell({
             </Link>
             <button
               onClick={handleLogout}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span className="hidden sm:inline">Keluar</span>
             </button>
           </div>
@@ -511,7 +526,7 @@ export function AppShell({
                   </p>
                   <Link
                     href="/"
-                    className="mt-5 inline-flex rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                    className="mt-5 inline-flex rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     Kembali ke Dashboard
                   </Link>

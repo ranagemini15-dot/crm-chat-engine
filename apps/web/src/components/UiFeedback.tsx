@@ -169,7 +169,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
         <div
           role="alertdialog"
           aria-modal="true"
-          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px]"
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-start gap-3.5">
@@ -197,7 +197,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
                 type="button"
                 autoFocus
                 onClick={closeAlert}
-                className={`rounded-xl px-5 py-2 text-xs font-semibold text-white shadow-xs transition ${alertCfg.button}`}
+                className={`rounded-xl px-5 py-2 text-xs font-semibold text-white shadow-sm transition ${alertCfg.button}`}
               >
                 {alertState.confirmLabel || 'Mengerti'}
               </button>
@@ -211,7 +211,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px]"
         >
           <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-start gap-3.5">
@@ -245,7 +245,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
                 type="button"
                 autoFocus
                 onClick={() => closeConfirm(true)}
-                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-xs transition ${
+                className={`rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-sm transition ${
                   confirmState.danger !== false
                     ? 'bg-rose-600 hover:bg-rose-700'
                     : 'bg-blue-600 hover:bg-blue-700'

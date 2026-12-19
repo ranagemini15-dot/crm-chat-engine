@@ -1,42 +1,33 @@
 'use client';
 
+import { StatusBadge, type BadgeTone } from '@/components/StatusBadge';
+
 export function ChannelStatusPill({ status }: { status: string }) {
   if (status === 'open') {
     return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
-        <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+      <StatusBadge tone="emerald" pulse>
         Terhubung (Online)
-      </span>
+      </StatusBadge>
     );
   }
   if (status === 'connecting') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700">
-        <span className="h-2 w-2 rounded-full bg-amber-500" />
-        Menghubungkan
-      </span>
-    );
+    return <StatusBadge tone="amber">Menghubungkan</StatusBadge>;
   }
-  return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700">
-      <span className="h-2 w-2 rounded-full bg-rose-500" />
-      Terputus (Offline)
-    </span>
-  );
+  return <StatusBadge tone="rose">Terputus (Offline)</StatusBadge>;
 }
 
 export function EngineBadge({ engineType }: { engineType: string }) {
   if (engineType === 'WHATSAPP_CLOUD') {
     return (
-      <span className="inline-flex items-center rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+      <StatusBadge tone="sky" dot={false}>
         Resmi (Cloud API)
-      </span>
+      </StatusBadge>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-full bg-purple-50 px-2.5 py-0.5 text-xs font-medium text-purple-700">
+    <StatusBadge tone="indigo" dot={false}>
       Personal (Scan QR)
-    </span>
+    </StatusBadge>
   );
 }
 
@@ -44,45 +35,47 @@ export function HandlerBadge({ handler }: { handler: string }) {
   switch (handler) {
     case 'bot_sales':
       return (
-        <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-medium text-indigo-700">
-          Bot Sales
-        </span>
+        <StatusBadge tone="indigo" dot={false}>
+          Sales AI
+        </StatusBadge>
       );
     case 'bot_marketing':
       return (
-        <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700">
-          Bot Marketing
-        </span>
+        <StatusBadge tone="amber" dot={false}>
+          Marketing AI
+        </StatusBadge>
       );
     case 'bot_cs':
       return (
-        <span className="rounded-full bg-sky-50 px-2.5 py-0.5 text-xs font-medium text-sky-700">
-          Bot CS
-        </span>
+        <StatusBadge tone="sky" dot={false}>
+          CS AI
+        </StatusBadge>
+      );
+    case 'human':
+      return (
+        <StatusBadge tone="rose" pulse>
+          Butuh Admin
+        </StatusBadge>
       );
     default:
       return (
-        <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700">
+        <StatusBadge tone="emerald" dot={false}>
           Admin
-        </span>
+        </StatusBadge>
       );
   }
 }
 
 export function CampaignStatusBadge({ status }: { status: string }) {
-  const map: Record<string, { label: string; cls: string }> = {
-    completed: { label: 'Selesai', cls: 'bg-emerald-50 text-emerald-700' },
-    completed_with_errors: { label: 'Sebagian Gagal', cls: 'bg-amber-50 text-amber-700' },
-    failed: { label: 'Gagal', cls: 'bg-rose-50 text-rose-700' },
-    running: { label: 'Sedang Mengirim', cls: 'bg-blue-50 text-blue-700' },
-    scheduled: { label: 'Terjadwal', cls: 'bg-purple-50 text-purple-700' },
-    paused: { label: 'Dijeda', cls: 'bg-slate-100 text-slate-700' },
-    draft: { label: 'Draf', cls: 'bg-slate-100 text-slate-600' },
+  const map: Record<string, { label: string; tone: BadgeTone }> = {
+    completed: { label: 'Selesai', tone: 'emerald' },
+    completed_with_errors: { label: 'Sebagian Gagal', tone: 'amber' },
+    failed: { label: 'Gagal', tone: 'rose' },
+    running: { label: 'Sedang Mengirim', tone: 'sky' },
+    scheduled: { label: 'Terjadwal', tone: 'indigo' },
+    paused: { label: 'Dijeda', tone: 'slate' },
+    draft: { label: 'Draf', tone: 'slate' },
   };
-  const info = map[status] ?? { label: status, cls: 'bg-slate-100 text-slate-700' };
-  return (
-    <span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${info.cls}`}>
-      {info.label}
-    </span>
-  );
+  const item = map[status] ?? { label: status, tone: 'slate' as BadgeTone };
+  return <StatusBadge tone={item.tone}>{item.label}</StatusBadge>;
 }

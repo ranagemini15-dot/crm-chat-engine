@@ -284,7 +284,7 @@ export default function OmnichannelPage() {
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Cari nama saluran..."
-                  className="rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-xs outline-none focus:border-blue-500"
+                  className="rounded-xl border border-slate-200 py-2 pl-9 pr-3 text-xs outline-none focus:border-emerald-500"
                 />
               </div>
               <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-600">
@@ -306,7 +306,7 @@ export default function OmnichannelPage() {
                 onClick={() => setCategory(cat)}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   category === cat
-                    ? 'bg-blue-600 text-white shadow-xs'
+                    ? 'bg-emerald-600 text-white shadow-sm'
                     : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -437,7 +437,7 @@ export default function OmnichannelPage() {
                               </code>
                               <button
                                 onClick={() => copyText(conn.id, embedCode)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1.5 font-semibold text-white hover:bg-blue-700"
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
                               >
                                 {copiedKey === conn.id ? (
                                   <>
@@ -492,7 +492,7 @@ export default function OmnichannelPage() {
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -505,7 +505,7 @@ export default function OmnichannelPage() {
                     <input
                       value={greeting}
                       onChange={(e) => setGreeting(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                     />
                   </div>
                   <div>
@@ -532,7 +532,7 @@ export default function OmnichannelPage() {
                     value={botToken}
                     onChange={(e) => setBotToken(e.target.value)}
                     placeholder="123456789:ABCdefGHIjklMNO..."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
               )}
@@ -574,7 +574,7 @@ export default function OmnichannelPage() {
                     value={accessToken}
                     onChange={(e) => setAccessToken(e.target.value)}
                     placeholder="Masukkan token integrasi resmi..."
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
               )}
@@ -590,7 +590,7 @@ export default function OmnichannelPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan & Aktifkan'}
                 </button>

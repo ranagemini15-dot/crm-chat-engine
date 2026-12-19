@@ -148,7 +148,7 @@ export default function UsersPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
         >
           <Plus className="h-4 w-4" />
           Tambah Pengguna Baru
@@ -175,7 +175,7 @@ export default function UsersPage() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+      <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>

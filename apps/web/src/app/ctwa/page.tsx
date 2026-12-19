@@ -167,7 +167,7 @@ export default function CtwaPage() {
       action={
         <button
           onClick={() => setShowModal(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
         >
           <Plus className="h-4 w-4" />
           Buat Tautan Iklan
@@ -384,7 +384,7 @@ export default function CtwaPage() {
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Contoh: Promo Ramadan IG Ads"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -396,7 +396,7 @@ export default function CtwaPage() {
                   <select
                     value={platform}
                     onChange={(e) => setPlatform(e.target.value as CtwaCampaign['platform'])}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   >
                     <option value="meta_ads">Facebook Ads</option>
                     <option value="instagram_ads">Instagram Ads</option>
@@ -415,7 +415,7 @@ export default function CtwaPage() {
                     value={autoTag}
                     onChange={(e) => setAutoTag(e.target.value)}
                     placeholder="CTWA-Promo"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
@@ -428,7 +428,7 @@ export default function CtwaPage() {
                   <select
                     value={channelId}
                     onChange={(e) => setChannelId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   >
                     <option value="">Otomatis (Nomor Utama)</option>
                     {channels.map((ch) => (
@@ -447,7 +447,7 @@ export default function CtwaPage() {
                     value={adCode}
                     onChange={(e) => setAdCode(e.target.value)}
                     placeholder="promo-ramadan"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
@@ -460,7 +460,7 @@ export default function CtwaPage() {
                   value={triggerKeyword}
                   onChange={(e) => setTriggerKeyword(e.target.value)}
                   placeholder="Halo Kak, saya tertarik promo Ramadan dari iklan IG"
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -471,7 +471,7 @@ export default function CtwaPage() {
                 <select
                   value={flowId}
                   onChange={(e) => setFlowId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                 >
                   <option value="">Tidak ada (Dijawab AI Bot biasa)</option>
                   {flows.map((f) => (
@@ -491,7 +491,7 @@ export default function CtwaPage() {
                   value={defaultGreeting}
                   onChange={(e) => setDefaultGreeting(e.target.value)}
                   placeholder="Kosongkan agar AI Bot langsung membalas otomatis."
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -506,7 +506,7 @@ export default function CtwaPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan Kampanye'}
                 </button>

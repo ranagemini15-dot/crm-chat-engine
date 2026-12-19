@@ -345,7 +345,7 @@ export default function SuperAdminPage() {
           </button>
           <button
             onClick={() => setShowCreateTenant(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             <Plus className="h-4 w-4" />
             Daftarkan Perusahaan
@@ -428,7 +428,7 @@ export default function SuperAdminPage() {
               onClick={() => setTab('tenants')}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
                 tab === 'tenants'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-emerald-600 text-white'
                   : 'border border-slate-200 bg-white text-slate-600'
               }`}
             >
@@ -439,7 +439,7 @@ export default function SuperAdminPage() {
               onClick={() => setTab('users')}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
                 tab === 'users'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-emerald-600 text-white'
                   : 'border border-slate-200 bg-white text-slate-600'
               }`}
             >
@@ -450,7 +450,7 @@ export default function SuperAdminPage() {
               onClick={() => setTab('plans')}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
                 tab === 'plans'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-emerald-600 text-white'
                   : 'border border-slate-200 bg-white text-slate-600'
               }`}
             >
@@ -461,7 +461,7 @@ export default function SuperAdminPage() {
               onClick={() => setTab('channels')}
               className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
                 tab === 'channels'
-                  ? 'bg-blue-600 text-white'
+                  ? 'bg-emerald-600 text-white'
                   : 'border border-slate-200 bg-white text-slate-600'
               }`}
             >
@@ -572,7 +572,7 @@ export default function SuperAdminPage() {
               <div className="flex justify-end">
                 <button
                   onClick={() => setShowCreateUser(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <Plus className="h-4 w-4" />
                   Tambah User ke Tenant
@@ -647,7 +647,7 @@ export default function SuperAdminPage() {
               <div className="flex justify-end">
                 <button
                   onClick={() => setShowCreatePlan(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
                 >
                   <Plus className="h-4 w-4" />
                   Tambah Master Paket
@@ -816,7 +816,7 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white"
                 >
                   {saving ? 'Mendaftarkan...' : 'Daftarkan'}
                 </button>
@@ -894,7 +894,7 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan User'}
                 </button>
@@ -971,7 +971,7 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan Paket'}
                 </button>
@@ -1097,7 +1097,7 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Database className="h-3.5 w-3.5" />
                   {saving ? 'Menyimpan...' : 'Simpan Kuota'}

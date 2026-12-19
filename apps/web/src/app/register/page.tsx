@@ -52,7 +52,7 @@ export default function RegisterTenantPage() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
             <Building2 className="h-5 w-5" />
           </div>
           <div>
@@ -79,7 +79,7 @@ export default function RegisterTenantPage() {
               value={companyName}
               onChange={(e) => setCompanyName(e.target.value)}
               placeholder="Contoh: PT Maju Bersama"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -92,7 +92,7 @@ export default function RegisterTenantPage() {
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
               placeholder="Nama Anda"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -104,7 +104,7 @@ export default function RegisterTenantPage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="owner@perusahaan.com"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
             />
           </div>
 
@@ -118,14 +118,14 @@ export default function RegisterTenantPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="••••••••"
-              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
             />
           </div>
 
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-blue-600 py-2.5 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
             {loading ? 'Membuat Workspace...' : 'Daftar & Mulai Sekarang'}
           </button>

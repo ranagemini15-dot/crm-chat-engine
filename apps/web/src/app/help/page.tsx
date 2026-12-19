@@ -72,7 +72,7 @@ export default function HelpManualPage() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Cari panduan (misal: Scan QR, Broadcast, Flow, API)..."
-              className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-10 pr-4 text-sm outline-none focus:border-blue-500"
+              className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-10 pr-4 text-sm outline-none focus:border-emerald-500"
             />
           </div>
           <div className="flex flex-wrap gap-2">
@@ -82,7 +82,7 @@ export default function HelpManualPage() {
                 onClick={() => setCategory(cat)}
                 className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                   category === cat
-                    ? 'bg-blue-600 text-white'
+                    ? 'bg-emerald-600 text-white'
                     : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -132,7 +132,7 @@ export default function HelpManualPage() {
                       key={idx}
                       className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm text-slate-700"
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-blue-600 text-xs font-bold text-white">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">
                         {idx + 1}
                       </span>
                       <span className="leading-relaxed">{step}</span>

@@ -196,7 +196,7 @@ export default function FlowsPage() {
       action={
         <button
           onClick={() => setShowBuilder(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-blue-700"
+          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
         >
           <Plus className="h-4 w-4" />
           Buat Flow Baru
@@ -332,7 +332,7 @@ export default function FlowsPage() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Contoh: Formulir Order Cepat"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
                 <div>
@@ -343,7 +343,7 @@ export default function FlowsPage() {
                     value={keywordsText}
                     onChange={(e) => setKeywordsText(e.target.value)}
                     placeholder="pesan, order, daftar"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
               </div>
@@ -356,7 +356,7 @@ export default function FlowsPage() {
                   <select
                     value={mode}
                     onChange={(e) => setMode(e.target.value as WaFlow['mode'])}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-emerald-500"
                   >
                     <option value="conversational">
                       Formulir Chat Bertahap (Semua Nomor WA)
@@ -375,7 +375,7 @@ export default function FlowsPage() {
                       value={metaFlowId}
                       onChange={(e) => setMetaFlowId(e.target.value)}
                       placeholder="123456789012345"
-                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                     />
                   </div>
                 ) : (
@@ -387,7 +387,7 @@ export default function FlowsPage() {
                       value={autoTag}
                       onChange={(e) => setAutoTag(e.target.value)}
                       placeholder="Form-Selesai"
-                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                      className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                     />
                   </div>
                 )}
@@ -401,7 +401,7 @@ export default function FlowsPage() {
                   <button
                     type="button"
                     onClick={addStep}
-                    className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-blue-700"
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     Tambah Pertanyaan
@@ -488,7 +488,7 @@ export default function FlowsPage() {
                   rows={2}
                   value={completionMessage}
                   onChange={(e) => setCompletionMessage(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-blue-500"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm outline-none focus:border-emerald-500"
                 />
               </div>
 
@@ -513,7 +513,7 @@ export default function FlowsPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan Flow'}
                 </button>

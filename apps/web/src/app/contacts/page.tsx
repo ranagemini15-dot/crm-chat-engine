@@ -498,7 +498,7 @@ export default function ContactsAndSalesPage() {
       {tab === 'contacts' ? (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left Panel: Grup / Segmen */}
-          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-3">
+          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-3">
             <div className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-gray-500">
               <span>Grup</span>
               <span>{groupEntries.length}</span>
@@ -560,7 +560,7 @@ export default function ContactsAndSalesPage() {
           </div>
 
           {/* Right Panel: Tabel Kontak */}
-          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-xs dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-9">
+          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-9">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 p-4 dark:border-neutral-700">
               <div className="relative flex-1 min-w-[220px]">
                 <Search className="pointer-events-none absolute start-3 top-2.5 h-4 w-4 text-gray-400" />
@@ -591,7 +591,7 @@ export default function ContactsAndSalesPage() {
                   <button
                     type="button"
                     onClick={() => void handleBulkAssignGroup()}
-                    className="rounded-lg bg-blue-600 px-3 py-1 font-semibold text-white hover:bg-blue-700"
+                    className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700"
                   >
                     Masukkan ke Grup
                   </button>
@@ -738,7 +738,7 @@ export default function ContactsAndSalesPage() {
             return (
               <div
                 key={stage.id}
-                className="rounded-xl border border-gray-200 bg-white p-4 shadow-xs dark:border-neutral-800 dark:bg-neutral-800"
+                className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-800"
               >
                 <div className="mb-1 flex items-center justify-between">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-gray-700 dark:text-neutral-200">
@@ -1015,7 +1015,7 @@ export default function ContactsAndSalesPage() {
 
             {importMode === 'file' ? (
               <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-4 text-center dark:border-neutral-700 dark:bg-neutral-800/50">
-                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-xs ring-1 ring-slate-200 hover:bg-slate-50">
+                <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-slate-700 shadow-sm ring-1 ring-slate-200 hover:bg-slate-50">
                   <Upload className="h-4 w-4 text-emerald-600" />
                   Pilih File .xlsx / .xls / .csv
                   <input
@@ -1152,7 +1152,7 @@ export default function ContactsAndSalesPage() {
                   type="button"
                   disabled={pushingSync}
                   onClick={() => void handlePushSyncNow()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${pushingSync ? 'animate-spin' : ''}`} />
                   {pushingSync

@@ -291,7 +291,7 @@ export default function SettingsPage() {
         {/* Master Profil & Logo Perusahaan */}
         <form
           onSubmit={handleSaveCompanyProfile}
-          className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-2"
+          className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -318,10 +318,10 @@ export default function SettingsPage() {
                 <img
                   src={logoUrl}
                   alt={companyName || 'Logo Perusahaan'}
-                  className="h-20 w-20 rounded-2xl border border-gray-200 bg-white object-contain p-1 shadow-xs"
+                  className="h-20 w-20 rounded-2xl border border-gray-200 bg-white object-contain p-1 shadow-sm"
                 />
               ) : (
-                <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xl font-bold uppercase text-white shadow-xs">
+                <div className="flex h-20 w-20 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-xl font-bold uppercase text-white shadow-sm">
                   {(companyName || 'CRM')
                     .split(' ')
                     .filter(Boolean)
@@ -434,7 +434,7 @@ export default function SettingsPage() {
                 <button
                   type="submit"
                   disabled={profileSaving}
-                  className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
                   <Save className="h-4 w-4" />
                   {profileSaving ? 'Menyimpan...' : 'Simpan Profil Perusahaan'}
@@ -447,7 +447,7 @@ export default function SettingsPage() {
         {/* Jam Kerja Dinamis & Follow-Up */}
         <form
           onSubmit={handleSaveSettings}
-          className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800"
+          className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800"
         >
           <div className="flex items-center gap-2">
             <Clock className="h-5 w-5 text-emerald-600" />
@@ -530,7 +530,7 @@ export default function SettingsPage() {
         </form>
 
         {/* CRUD AI API Key Entitas */}
-        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <KeyRound className="h-5 w-5 text-emerald-600" />
@@ -647,7 +647,7 @@ export default function SettingsPage() {
         </div>
 
         {/* Kontrol Aktif / Nonaktif Bot */}
-        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+        <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
           <div className="flex items-center gap-2">
             <Bot className="h-5 w-5 text-emerald-600" />
             <h3 className="font-semibold text-gray-900 dark:text-white">
@@ -691,7 +691,7 @@ export default function SettingsPage() {
 
         {/* Profil & Kuota */}
         <div className="space-y-6">
-          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
             <h3 className="font-semibold text-gray-900 dark:text-white">Profil Organisasi</h3>
             <div className="mt-4 space-y-3 text-sm">
               <div className="flex justify-between border-b border-gray-100 pb-2 dark:border-neutral-700">
@@ -715,7 +715,7 @@ export default function SettingsPage() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-xs dark:border-neutral-800 dark:bg-neutral-800">
+          <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
             <h3 className="font-semibold text-gray-900 dark:text-white">
               Paket & Penggunaan Kuota SaaS
             </h3>

@@ -155,7 +155,7 @@ export default function CommercePage() {
           </button>
           <button
             onClick={() => setShowProductModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
           >
             <Plus className="h-4 w-4" />
             Tambah Produk
@@ -170,7 +170,7 @@ export default function CommercePage() {
             onClick={() => setTab('products')}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
               tab === 'products'
-                ? 'bg-blue-600 text-white'
+                ? 'bg-emerald-600 text-white'
                 : 'border border-slate-200 bg-white text-slate-600'
             }`}
           >
@@ -181,7 +181,7 @@ export default function CommercePage() {
             onClick={() => setTab('orders')}
             className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
               tab === 'orders'
-                ? 'bg-blue-600 text-white'
+                ? 'bg-emerald-600 text-white'
                 : 'border border-slate-200 bg-white text-slate-600'
             }`}
           >
@@ -369,7 +369,7 @@ export default function CommercePage() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
                 >
                   Simpan
                 </button>
@@ -440,7 +440,7 @@ export default function CommercePage() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white"
+                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
                 >
                   Simpan Pesanan
                 </button>

@@ -19,16 +19,16 @@ export function EmptyState({
   onAction?: () => void;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/50 px-6 py-10 text-center dark:border-neutral-700 dark:bg-neutral-800/40">
-      <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-white text-emerald-600 shadow-xs ring-1 ring-gray-200 dark:bg-neutral-800 dark:text-emerald-400 dark:ring-neutral-700">
-        <Icon className="h-5 w-5" />
+    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10 text-center">
+      <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200/80 bg-white text-emerald-600 shadow-sm">
+        <Icon className="h-5 w-5" strokeWidth={1.75} />
       </div>
-      <h4 className="mt-3 text-sm font-semibold text-gray-900 dark:text-neutral-100">{title}</h4>
-      <p className="mt-1 max-w-sm text-xs text-gray-500 dark:text-neutral-400">{description}</p>
+      <h4 className="mt-3 font-heading text-sm font-semibold text-slate-900">{title}</h4>
+      <p className="mt-1 max-w-sm text-xs text-slate-500">{description}</p>
       {actionLabel && actionHref && (
         <Link
           href={actionHref}
-          className="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          className="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
         >
           {actionLabel}
         </Link>
@@ -37,7 +37,7 @@ export function EmptyState({
         <button
           type="button"
           onClick={onAction}
-          className="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          className="mt-4 inline-flex items-center rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
         >
           {actionLabel}
         </button>

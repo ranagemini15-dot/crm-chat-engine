@@ -1096,7 +1096,7 @@ export default function BotsStudioPage() {
               onClick={() => setQueryMode('sql')}
               className={`rounded-md px-2.5 py-1 font-medium ${
                 queryMode === 'sql'
-                  ? 'bg-white text-gray-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-neutral-700 dark:text-white'
                   : 'text-gray-600'
               }`}
             >
@@ -1107,7 +1107,7 @@ export default function BotsStudioPage() {
               onClick={() => setQueryMode('simple')}
               className={`rounded-md px-2.5 py-1 font-medium ${
                 queryMode === 'simple'
-                  ? 'bg-white text-gray-900 shadow-xs dark:bg-neutral-700 dark:text-white'
+                  ? 'bg-white text-gray-900 shadow-sm dark:bg-neutral-700 dark:text-white'
                   : 'text-gray-600'
               }`}
             >
@@ -1235,7 +1235,7 @@ export default function BotsStudioPage() {
                     { column: '', label: '', isSearchable: false, format: 'text' },
                   ])
                 }
-                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 shadow-xs"
+                className="rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-emerald-700 shadow-sm"
               >
                 + Tambah Kolom
               </button>
@@ -1481,7 +1481,7 @@ export default function BotsStudioPage() {
             {visibleMedia.map((item) => (
               <div
                 key={item.id}
-                className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-4 shadow-xs transition hover:border-emerald-300 dark:border-neutral-700 dark:bg-neutral-800/80"
+                className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition hover:border-emerald-300 dark:border-neutral-700 dark:bg-neutral-800/80"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
@@ -1615,7 +1615,7 @@ export default function BotsStudioPage() {
               setWizardStep(1);
               setWizError('');
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
           >
             <Plus className="h-4 w-4" />
             Buat Bot Baru
@@ -1667,7 +1667,7 @@ export default function BotsStudioPage() {
           return (
             <div
               key={bot.botRole}
-              className="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs transition duration-200 hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md dark:border-neutral-800 dark:bg-neutral-800"
+              className="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm transition duration-200 hover:-translate-y-0.5 hover:border-emerald-300 hover:shadow-md dark:border-neutral-800 dark:bg-neutral-800"
             >
               <div>
                 <div className="flex items-start justify-between gap-3">
@@ -1784,7 +1784,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 1: Buat Bot Baru (4-Step Wizard) */}
       {showWizard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -2522,7 +2522,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 3: Isi Otak Bot (Lihat & Tambah PDF + Koneksi DB + Tes Chat) */}
       {brainBot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3142,7 +3142,7 @@ export default function BotsStudioPage() {
               {viewingDoc.chunks.map((chunk, idx) => (
                 <div
                   key={chunk.id}
-                  className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-xs dark:border-neutral-700 dark:bg-neutral-900"
+                  className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-sm dark:border-neutral-700 dark:bg-neutral-900"
                 >
                   <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide text-emerald-700">
                     Bagian #{idx + 1}
@@ -3167,7 +3167,7 @@ export default function BotsStudioPage() {
       )}
       {/* MODAL 5: Aturan Intent & Sikap Bot (Cekat AI Style) */}
       {showIntentsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3315,7 +3315,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL: Detail Hasil Pembelajaran / Ekstrak AI untuk File Galeri */}
       {detailMediaItem && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3389,7 +3389,7 @@ export default function BotsStudioPage() {
               <button
                 type="button"
                 onClick={() => setDetailMediaItem(null)}
-                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 Tutup
               </button>
