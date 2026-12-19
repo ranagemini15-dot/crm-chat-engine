@@ -4,7 +4,9 @@ import {
   Controller,
   Delete,
   Get,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   Post,
   Query,
@@ -12,12 +14,14 @@ import {
   UploadedFile,
   UseGuards,
   UseInterceptors,
+  forwardRef,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsNumber, IsOptional, IsString } from 'class-validator';
 import { desc, eq } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { knowledgeChunks } from '../../database/schema';
+import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { EmbeddingService } from './embedding.service';
@@ -55,6 +59,9 @@ export class KnowledgeController {
     private readonly databaseService: DatabaseService,
     private readonly embeddingService: EmbeddingService,
     private readonly ragSearchService: RagSearchService,
+    @Optional()
+    @Inject(forwardRef(() => LlmProviderAdapter))
+    private readonly llmAdapter?: LlmProviderAdapter,
   ) {}
 
   @Get()
@@ -92,7 +99,24 @@ export class KnowledgeController {
     }
 
     const tenantId = req.tenantId!;
-    const rawText = await extractTextFromFile(file.buffer, file.mimetype, file.originalname);
+    const isPdf =
+      file.mimetype === 'application/pdf' ||
+      file.originalname.toLowerCase().endsWith('.pdf');
+    let rawText = await extractTextFromFile(file.buffer, file.mimetype, file.originalname);
+
+    // If PDF is graphic/scanned (FlateDecode image-only) and pdf-parse extracted little/no text,
+    // use Native Multimodal Gemini PDF extraction automatically.
+    if (isPdf && rawText.trim().length < 150 && this.llmAdapter) {
+      const visualText = await this.llmAdapter.extractStructuredTextFromPdf(
+        tenantId,
+        sourceName || file.originalname,
+        file.buffer,
+      );
+      if (visualText.trim().length > rawText.trim().length) {
+        rawText = visualText;
+      }
+    }
+
     const chunks = chunkText(rawText);
 
     if (chunks.length === 0) {

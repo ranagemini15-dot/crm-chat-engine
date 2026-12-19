@@ -59,6 +59,76 @@ export class LlmProviderAdapter {
     );
   }
 
+  async extractStructuredTextFromPdf(
+    tenantId: string,
+    title: string,
+    buffer: Buffer,
+  ): Promise<string> {
+    const apiKey = await this.resolveTenantApiKey(tenantId);
+    if (!apiKey || buffer.length === 0 || buffer.length > 20 * 1024 * 1024) {
+      return '';
+    }
+
+    const prompt = [
+      `Baca dan ekstrak SELURUH isi dokumen/katalog PDF berjudul "${title}" secara visual dan lengkap dari halaman 1 sampai halaman terakhir dalam Bahasa Indonesia.`,
+      'Wajib tuliskan secara terstruktur untuk setiap halaman/produk:',
+      '- Nama produk lengkap, kategori, dan tahun/edisi katalog jika tertera',
+      '- Semua varian/ukuran (misal A4, A5, A6, B5, B6) dan jenis cover (HC/SC)',
+      '- Harga persis yang tertera pada gambar/badge (misal Rp 89.000, Rp 95.000)',
+      '- Spesifikasi & keunggulan utama produk',
+      'Jangan mengarang data di luar PDF. Jika ada banyak produk, buat daftar lengkap per produk agar AI Bot Sales dapat menjawab pertanyaan harga & detail produk dengan akurat.',
+    ].join('\n');
+
+    const modelsToTry = ['gemini-2.5-flash', 'gemini-3.5-flash-lite'];
+    for (const model of modelsToTry) {
+      try {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { text: prompt },
+                  {
+                    inlineData: {
+                      mimeType: 'application/pdf',
+                      data: buffer.toString('base64'),
+                    },
+                  },
+                ],
+              },
+            ],
+          }),
+          signal: AbortSignal.timeout(45000),
+        });
+
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+          };
+          const text = (json.candidates?.[0]?.content?.parts ?? [])
+            .map((p) => p.text ?? '')
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+          const tokens =
+            (json.usageMetadata?.promptTokenCount ?? 100) +
+            (json.usageMetadata?.candidatesTokenCount ?? 100);
+          await this.recordTokenUsage(tenantId, tokens);
+          if (text) return text;
+        }
+      } catch {
+        // Try next model or fallback
+      }
+    }
+
+    return '';
+  }
+
   async analyzeMediaForLibrary(params: {
     tenantId: string;
     title: string;
@@ -68,14 +138,29 @@ export class LlmProviderAdapter {
     originalName: string;
   }): Promise<string> {
     const apiKey = await this.resolveTenantApiKey(params.tenantId);
-    let extractedDocText = '';
+    const isPdf =
+      params.mimeType === 'application/pdf' ||
+      params.originalName.toLowerCase().endsWith('.pdf');
 
+    // Native Multimodal PDF extraction (reads visual prices, badges, and text across all pages)
+    if (params.mediaType === 'document' && isPdf && apiKey) {
+      const multimodalSummary = await this.extractStructuredTextFromPdf(
+        params.tenantId,
+        params.title,
+        params.buffer,
+      );
+      if (multimodalSummary) {
+        return multimodalSummary;
+      }
+    }
+
+    let extractedDocText = '';
     if (params.mediaType === 'document') {
       try {
         extractedDocText = await extractTextFromFile(
           params.buffer,
-          params.originalName,
           params.mimeType,
+          params.originalName,
         );
       } catch {
         extractedDocText = '';
