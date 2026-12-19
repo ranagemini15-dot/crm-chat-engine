@@ -938,7 +938,13 @@ export class BotOrchestratorService {
       .where(eq(tenants.id, params.tenantId))
       .limit(1);
     const tQuotas = (tenantProfileRow?.quotas as unknown as Record<string, unknown>) ?? {};
+    const botToolsCfg = (config?.toolsConfig as Record<string, unknown> | undefined) ?? {};
+    const botPicName =
+      typeof botToolsCfg.picName === 'string' && botToolsCfg.picName.trim()
+        ? botToolsCfg.picName.trim()
+        : config?.displayName || 'Tim Sales / Admin';
     const rawSalesPhone =
+      (typeof botToolsCfg.picWaPhone === 'string' && botToolsCfg.picWaPhone.trim()) ||
       (typeof tQuotas.salesWaPhone === 'string' && tQuotas.salesWaPhone.trim()) ||
       (typeof tQuotas.companyPhone === 'string' && tQuotas.companyPhone.trim()) ||
       (typeof tQuotas.escalationWaPhone === 'string' && tQuotas.escalationWaPhone.trim()) ||
@@ -949,8 +955,8 @@ export class BotOrchestratorService {
     const companyContactChunk = [
       `Informasi Kontak Resmi Perusahaan (${tenantProfileRow?.name || 'Perusahaan Kami'}):`,
       normalizedSalesWa
-        ? `- Nomor WhatsApp Tim Sales / Admin Langsung: +${normalizedSalesWa} (link: https://wa.me/${normalizedSalesWa}). Jika pelanggan meminta nomor WhatsApp sales/admin langsung, WAJIB berikan nomor dan link wa.me tersebut.`
-        : '- Nomor WhatsApp Tim Sales langsung belum diatur; gunakan tool request_human_handover jika pelanggan minta disambungkan ke admin.',
+        ? `- Nomor WhatsApp PIC / ${botPicName}: +${normalizedSalesWa} (link: https://wa.me/${normalizedSalesWa}). Jika pelanggan meminta nomor WhatsApp sales/HC/marketing/admin langsung, WAJIB berikan nomor dan link wa.me tersebut.`
+        : '- Nomor WhatsApp PIC langsung belum diatur; gunakan tool request_human_handover jika pelanggan minta disambungkan ke admin.',
       typeof tQuotas.companyPhone === 'string' && tQuotas.companyPhone
         ? `- Telepon / CS Kantor: ${tQuotas.companyPhone}`
         : '',
@@ -1071,6 +1077,7 @@ export class BotOrchestratorService {
             channelId: params.channelId,
             reason: `Order ${orderCode}: ${productName} (${qty} pcs) butuh persetujuan pengelola${notes ? ` (${notes})` : ''}`,
             notifyCustomer: false,
+            botRole: params.botRole,
           });
         }
 
@@ -1189,6 +1196,7 @@ export class BotOrchestratorService {
           phone: params.phone,
           channelId: params.channelId,
           reason: String(call.args.reason ?? 'Diminta oleh AI Bot'),
+          botRole: params.botRole,
         });
         return { handledBy: ActiveHandler.HUMAN, skippedLlm: false };
       }
@@ -1233,6 +1241,7 @@ export class BotOrchestratorService {
           channelId: params.channelId,
           reason: `Butuh koordinasi pengelola terkait: "${params.userText.slice(0, 140)}"`,
           notifyCustomer: false,
+          botRole: params.botRole,
         });
         return { handledBy: ActiveHandler.HUMAN, skippedLlm: false, replyText: llmRes.text };
       }

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { ActiveHandler, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, conversations, tenants, users } from '../../database/schema';
+import { botConfigs, contacts, conversations, tenants, users } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
@@ -23,12 +23,13 @@ export class HandoverService {
     channelId: string;
     reason: string;
     notifyCustomer?: boolean;
+    botRole?: string;
   }): Promise<void> {
     let assignedAgent: { id: string; fullName: string } | undefined;
     let escalationWaPhone = '';
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      const [activeAgents, [tenantRow]] = await Promise.all([
+      const [activeAgents, [tenantRow], botRow] = await Promise.all([
         tx
           .select({ id: users.id, fullName: users.fullName })
           .from(users)
@@ -38,11 +39,24 @@ export class HandoverService {
           .from(tenants)
           .where(eq(tenants.id, params.tenantId))
           .limit(1),
+        params.botRole
+          ? tx
+              .select({ toolsConfig: botConfigs.toolsConfig })
+              .from(botConfigs)
+              .where(eq(botConfigs.botRole, params.botRole))
+              .limit(1)
+              .then((rows) => rows[0])
+          : Promise.resolve(undefined),
       ]);
 
-      const rawPicPhone = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined)
+      const botPicPhone = (botRow?.toolsConfig as Record<string, unknown> | undefined)?.picWaPhone;
+      const tenantPicPhone = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined)
         ?.escalationWaPhone;
-      escalationWaPhone = typeof rawPicPhone === 'string' ? rawPicPhone.replace(/\D/g, '') : '';
+      const rawPicPhone =
+        (typeof botPicPhone === 'string' && botPicPhone.trim()) ||
+        (typeof tenantPicPhone === 'string' && tenantPicPhone.trim()) ||
+        '';
+      escalationWaPhone = rawPicPhone.replace(/\D/g, '').replace(/^0/, '62');
 
       if (activeAgents.length > 0) {
         const rrIdx = await this.redisService.client.incr(`handover_rr:${params.tenantId}`);

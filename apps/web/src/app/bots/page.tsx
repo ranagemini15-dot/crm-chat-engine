@@ -33,6 +33,8 @@ interface BotToolsConfig {
   toneStyle?: 'warm_emoji' | 'formal' | 'casual';
   fallbackMessage?: string;
   autoHandover?: boolean;
+  picName?: string;
+  picWaPhone?: string;
 }
 
 interface BotConfigItem {
@@ -2353,6 +2355,50 @@ export default function BotsStudioPage() {
                       }
                       className="h-4 w-4 accent-emerald-600"
                     />
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3.5 sm:grid-cols-2 dark:border-indigo-900/40 dark:bg-indigo-950/20">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-gray-700 dark:text-neutral-300">
+                        Nama PIC / Divisi Bot (Opsional)
+                      </label>
+                      <input
+                        value={editingBot.toolsConfig?.picName ?? ''}
+                        onChange={(e) =>
+                          setEditingBot({
+                            ...editingBot,
+                            toolsConfig: {
+                              ...editingBot.toolsConfig,
+                              picName: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="Misal: Tim Sales / Budi / HC"
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-gray-700 dark:text-neutral-300">
+                        Nomor WA PIC Bot Ini (Eskalasi &amp; Kontak)
+                      </label>
+                      <input
+                        value={editingBot.toolsConfig?.picWaPhone ?? ''}
+                        onChange={(e) =>
+                          setEditingBot({
+                            ...editingBot,
+                            toolsConfig: {
+                              ...editingBot.toolsConfig,
+                              picWaPhone: e.target.value,
+                            },
+                          })
+                        }
+                        placeholder="Misal: 628123456789"
+                        className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                      />
+                    </div>
+                    <p className="text-[11px] text-slate-600 sm:col-span-2 dark:text-neutral-400">
+                      Jika diisi, notifikasi eskalasi dari bot ini dikirim ke nomor PIC tersebut, dan bot akan membagikan nomor/link WA ini saat pelanggan meminta kontak langsung divisi ini.
+                    </p>
                   </div>
                 </div>
               )}
