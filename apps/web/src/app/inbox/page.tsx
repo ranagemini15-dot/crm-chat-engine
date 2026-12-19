@@ -986,7 +986,7 @@ export default function InboxPage() {
                         setComposerTab('reply');
                         setReplyText(partnerOffer.suggestedMessage || '');
                       }}
-                      className="mt-2.5 w-full rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700"
+                      className="mt-2.5 w-full rounded-lg bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover"
                     >
                       Gunakan Draf Pesan
                     </button>

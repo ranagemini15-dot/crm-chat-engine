@@ -587,8 +587,8 @@ export default function BroadcastsPage() {
                           }}
                           className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
                             active
-                              ? 'bg-blue-600 text-white'
-                              : 'border border-blue-200 bg-white text-blue-700 hover:bg-blue-50'
+                              ? 'bg-primary text-primary-foreground'
+                              : 'border border-primary/30 bg-card text-primary hover:bg-accent'
                           }`}
                         >
                           {seg.label}

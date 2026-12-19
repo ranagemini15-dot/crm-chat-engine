@@ -770,7 +770,7 @@ export function AppShell({
             >
               <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 dark:border-neutral-800">
                 <div className="flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-600 text-white">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-primary-foreground">
                     <HelpCircle className="h-4 w-4" />
                   </div>
                   <div>
@@ -814,7 +814,7 @@ export function AppShell({
                         onClick={() => setSelectedHelpId(topic.id)}
                         className={`w-full rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
                           activeTopic.id === topic.id
-                            ? 'bg-blue-600 text-white shadow-sm'
+                            ? 'bg-primary text-primary-foreground shadow-sm'
                             : 'text-slate-700 hover:bg-slate-200/60 dark:text-neutral-200 dark:hover:bg-neutral-700'
                         }`}
                       >
@@ -841,7 +841,7 @@ export function AppShell({
                         key={i}
                         className="flex items-start gap-2.5 rounded-xl border border-slate-100 bg-slate-50/80 p-3 text-xs text-slate-700 dark:border-neutral-800 dark:bg-neutral-800/60 dark:text-neutral-200"
                       >
-                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-blue-600 text-[11px] font-bold text-white">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-[11px] font-bold text-primary-foreground">
                           {i + 1}
                         </span>
                         <span className="leading-relaxed">{step}</span>

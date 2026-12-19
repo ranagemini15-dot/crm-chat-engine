@@ -1323,7 +1323,7 @@ export default function SuperAdminPage() {
                 <button
                   type="submit"
                   disabled={savingUser}
-                  className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                 >
                   {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>

@@ -630,7 +630,7 @@ export default function DashboardPage() {
                           window.location.href = cid ? `/inbox?contactId=${cid}` : '/inbox';
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover"
                     >
                       {rec.suggestedActionType === 'create_broadcast'
                         ? 'Buat Draft Broadcast'

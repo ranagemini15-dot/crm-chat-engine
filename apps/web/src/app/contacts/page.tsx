@@ -969,8 +969,8 @@ export default function ContactsAndSalesPage() {
           onClick={() => setTab('contacts')}
           className={`rounded-lg px-4 py-2 text-xs font-semibold ${
             tab === 'contacts'
-              ? 'bg-slate-900 text-white dark:bg-primary'
-              : 'border border-gray-200 bg-white text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
+              ? 'bg-primary text-primary-foreground'
+              : 'border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
           }`}
         >
           Buku Kontak ({contacts.length})
@@ -979,8 +979,8 @@ export default function ContactsAndSalesPage() {
           onClick={() => setTab('pipeline')}
           className={`rounded-lg px-4 py-2 text-xs font-semibold ${
             tab === 'pipeline'
-              ? 'bg-slate-900 text-white dark:bg-primary'
-              : 'border border-gray-200 bg-white text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
+              ? 'bg-primary text-primary-foreground'
+              : 'border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
           }`}
         >
           Pipeline Sales ({deals.length})
@@ -989,8 +989,8 @@ export default function ContactsAndSalesPage() {
           onClick={() => setTab('offers')}
           className={`inline-flex items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold ${
             tab === 'offers'
-              ? 'bg-blue-600 text-white'
-              : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              ? 'bg-primary text-primary-foreground'
+              : 'border border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
           }`}
         >
           <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
@@ -1515,7 +1515,7 @@ export default function ContactsAndSalesPage() {
                     onClick={() => setActiveFilter(st)}
                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
                       activeFilter === st
-                        ? 'bg-blue-600 text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
@@ -1914,7 +1914,7 @@ export default function ContactsAndSalesPage() {
                     onClick={() => setOfferTypeFilter(f.id)}
                     className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
                       offerTypeFilter === f.id
-                        ? 'bg-blue-600 text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                     }`}
                   >
@@ -1964,7 +1964,7 @@ export default function ContactsAndSalesPage() {
                       setOfferRecalculating(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${offerRecalculating ? 'animate-spin' : ''}`} strokeWidth={1.75} />
                   {offerRecalculating ? 'Menganalisa...' : 'Perbarui Analisa'}
@@ -2154,7 +2154,7 @@ export default function ContactsAndSalesPage() {
                     );
                     window.location.href = `/inbox?contactId=${encodeURIComponent(selectedOffer.contactId || '')}`;
                   }}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover"
                 >
                   <MessageSquare className="h-3.5 w-3.5" strokeWidth={1.75} />
                   Follow-up di Live Chat
@@ -2446,7 +2446,7 @@ export default function ContactsAndSalesPage() {
                     <button
                       type="submit"
                       disabled={savingContact}
-                      className="w-full rounded-lg bg-blue-600 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                      className="w-full rounded-lg bg-primary py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                     >
                       {savingContact ? 'Menyimpan...' : 'Simpan Perubahan Kontak'}
                     </button>
@@ -2918,7 +2918,7 @@ export default function ContactsAndSalesPage() {
                   type="button"
                   disabled={syncingSyspro}
                   onClick={() => void handleSyncFromSyspro()}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${syncingSyspro ? 'animate-spin' : ''}`} />
                   {syncingSyspro ? 'Menarik...' : 'Tarik dari SYSPRO'}

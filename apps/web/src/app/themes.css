@@ -93,3 +93,7 @@
   --sidebar-profile-fg: 222.2 47.4% 11.2%;
   --sidebar-profile-ring: rgba(15, 23, 42, 0.16);
 }
+
+.dark {
+  --primary-hover: 217.2 91.2% 52%;
+}
