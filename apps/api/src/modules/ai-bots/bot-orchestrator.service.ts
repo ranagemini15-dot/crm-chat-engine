@@ -812,7 +812,7 @@ export class BotOrchestratorService {
             {
               name: 'record_customer_order',
               description:
-                'Catat pesanan atau pengajuan pembelian pelanggan secara resmi ke Order Commerce, Sales Pipeline, dan Catatan Internal. Wajib dipanggil saat pelanggan menyetujui/meminta dicatatkan pesanannya.',
+                'Catat pesanan atau pengajuan pembelian pelanggan secara resmi ke Order Commerce, Sales Pipeline, dan Catatan Internal. Gunakan saat pelanggan meminta dicatat manual atau butuh persetujuan harga khusus pengelola.',
               parameters: {
                 type: 'object',
                 properties: {
@@ -823,6 +823,19 @@ export class BotOrchestratorService {
                   needsManagerApproval: { type: 'boolean' },
                 },
                 required: ['productName', 'qty'],
+              },
+            },
+            {
+              name: 'start_order_whatsapp_flow',
+              description:
+                'Geser percakapan ke Formulir WhatsApp Flow resmi untuk melengkapi data pemesanan (nama, alamat, jumlah, dll) setelah pelanggan membahas katalog dan siap melakukan order/pesan/checkout.',
+              parameters: {
+                type: 'object',
+                properties: {
+                  productName: { type: 'string' },
+                  qty: { type: 'number' },
+                  notes: { type: 'string' },
+                },
               },
             },
           ]
@@ -970,6 +983,11 @@ export class BotOrchestratorService {
       .filter(Boolean)
       .join('\n');
 
+    const activeOrderFlow =
+      params.botRole === BotRole.BOT_SALES
+        ? await this.flowRunner.findActiveOrderFlow(params.tenantId)
+        : null;
+
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
@@ -977,6 +995,11 @@ export class BotOrchestratorService {
       userMessage: params.userText,
       contextChunks: [
         companyContactChunk,
+        ...(activeOrderFlow
+          ? [
+              `Alur Order WhatsApp Flow (${activeOrderFlow.name}): Jika pelanggan sudah selesai melihat/bertanya katalog dan menyatakan ingin pesan / order / beli / checkout (bukan nego harga grosir ke pengelola), WAJIB panggil tool start_order_whatsapp_flow agar pelanggan langsung diarahkan mengisi Formulir WhatsApp Flow resmi.`,
+            ]
+          : []),
         ...(savedMemory
           ? [
               `Memori Konsistensi Percakapan Sebelumnya (WAJIB konsisten dengan fakta/kesepakatan ini):\n${savedMemory}`,
@@ -1092,6 +1115,64 @@ export class BotOrchestratorService {
             `Baik Kak, pesanan ${productName} sebanyak ${qty} pcs sudah kami catat dengan nomor ${orderCode}. Tim kami akan segera menindaklanjuti ya 😊`,
           );
           sentMediaViaTool = true;
+        }
+      } else if (call.name === 'start_order_whatsapp_flow') {
+        const chRow = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+          const [ch] = await tx
+            .select({ engineType: waChannels.engineType, instanceName: waChannels.instanceName })
+            .from(waChannels)
+            .where(eq(waChannels.id, params.channelId))
+            .limit(1);
+          return ch;
+        });
+
+        const flowResult = await this.flowRunner.startOrderFlowFromBot({
+          tenantId: params.tenantId,
+          contactId: params.contactId,
+          engineType: chRow?.engineType,
+          prefill: {
+            productName: call.args.productName ? String(call.args.productName) : undefined,
+            qty: call.args.qty ? Number(call.args.qty) : undefined,
+            notes: call.args.notes ? String(call.args.notes) : undefined,
+          },
+        });
+
+        if (flowResult.handled) {
+          if (flowResult.nativeFlow && chRow?.instanceName) {
+            try {
+              await this.evolutionApiClient.sendNativeFlow(
+                chRow.instanceName,
+                params.phone,
+                flowResult.nativeFlow,
+              );
+            } catch {
+              // Non-fatal in offline/test mode
+            }
+            const flowIntro = `📋 ${flowResult.nativeFlow.headerText}\n${flowResult.nativeFlow.bodyText}`;
+            await this.sendAndSaveBotReply(
+              params.tenantId,
+              params.conversationId,
+              params.channelId,
+              params.phone,
+              'wa_flow',
+              purpose,
+              flowIntro,
+            );
+            return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowIntro };
+          }
+
+          if (flowResult.replyText) {
+            await this.sendAndSaveBotReply(
+              params.tenantId,
+              params.conversationId,
+              params.channelId,
+              params.phone,
+              'wa_flow',
+              purpose,
+              flowResult.replyText,
+            );
+            return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowResult.replyText };
+          }
         }
       } else if (call.name === 'send_library_media') {
         const mediaId = String(call.args.mediaId ?? '');

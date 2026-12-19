@@ -218,6 +218,117 @@ export class FlowRunnerService {
     };
   }
 
+  async findActiveOrderFlow(tenantId: string, preferredFlowId?: string | null) {
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const activeFlows = await tx
+        .select()
+        .from(waFlows)
+        .where(eq(waFlows.isActive, true));
+
+      if (!activeFlows.length) return null;
+
+      if (preferredFlowId) {
+        const preferred = activeFlows.find((f) => f.id === preferredFlowId);
+        if (preferred) return preferred;
+      }
+
+      const orderKeyword = /(order|pesan|checkout|beli|formulir)/i;
+      return (
+        activeFlows.find(
+          (f) =>
+            orderKeyword.test(f.name) ||
+            (f.triggerKeywords ?? []).some((kw) => orderKeyword.test(kw)),
+        ) ??
+        activeFlows.find((f) => f.createDeal) ??
+        activeFlows[0]
+      );
+    });
+  }
+
+  async startOrderFlowFromBot(params: {
+    tenantId: string;
+    contactId: string;
+    engineType?: string;
+    preferredFlowId?: string | null;
+    prefill?: { productName?: string; qty?: number; notes?: string };
+  }): Promise<FlowHandleResult> {
+    const matchedFlow = await this.findActiveOrderFlow(params.tenantId, params.preferredFlowId);
+    if (!matchedFlow) {
+      return { handled: false };
+    }
+
+    if (
+      params.engineType === 'WHATSAPP_CLOUD' &&
+      matchedFlow.mode === 'native_cloud_flow' &&
+      matchedFlow.metaFlowId
+    ) {
+      return {
+        handled: true,
+        flowName: matchedFlow.name,
+        nativeFlow: {
+          metaFlowId: matchedFlow.metaFlowId,
+          headerText: matchedFlow.name,
+          bodyText:
+            matchedFlow.description ||
+            `Silakan lengkapi ${matchedFlow.name} melalui tombol di bawah ini ya Kak.`,
+          ctaText: 'Isi Formulir',
+        },
+      };
+    }
+
+    if (!matchedFlow.steps.length) {
+      return { handled: false };
+    }
+
+    const prefillAnswers: Record<string, string> = {};
+    for (const step of matchedFlow.steps) {
+      const keyAndLabel = `${step.key} ${step.label}`.toLowerCase();
+      if (
+        params.prefill?.productName &&
+        /(produk|product|item|barang|paket|judul|quran|buku)/.test(keyAndLabel)
+      ) {
+        prefillAnswers[step.key] = params.prefill.productName;
+      } else if (
+        params.prefill?.qty &&
+        /(jumlah|qty|quantity|banyak|eksemplar|pcs)/.test(keyAndLabel)
+      ) {
+        prefillAnswers[step.key] = String(params.prefill.qty);
+      } else if (params.prefill?.notes && /(catatan|note|keterangan)/.test(keyAndLabel)) {
+        prefillAnswers[step.key] = params.prefill.notes;
+      }
+    }
+
+    const firstUnfilledIdx = matchedFlow.steps.findIndex((s) => !prefillAnswers[s.key]);
+    const startIdx = firstUnfilledIdx >= 0 ? firstUnfilledIdx : 0;
+
+    await this.redisService.client.set(
+      this.getStateKey(params.tenantId, params.contactId),
+      JSON.stringify({
+        flowId: matchedFlow.id,
+        currentStepIndex: startIdx,
+        answers: prefillAnswers,
+      } satisfies ActiveFlowState),
+      'EX',
+      7200,
+    );
+
+    const intro =
+      Object.keys(prefillAnswers).length > 0
+        ? `Baik Kak, pesanan awal sudah kami siapkan (${Object.values(prefillAnswers).join(', ')}). Yuk lengkapi data pemesanannya lewat formulir singkat berikut:\n\n`
+        : '';
+
+    return {
+      handled: true,
+      flowName: matchedFlow.name,
+      replyText: `${intro}${this.formatStepPrompt(
+        matchedFlow.steps[startIdx],
+        startIdx + 1,
+        matchedFlow.steps.length,
+        matchedFlow.name,
+      )}`,
+    };
+  }
+
   private async completeNativeFlowSubmission(
     params: {
       tenantId: string;
