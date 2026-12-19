@@ -79,6 +79,20 @@ export function AiActionCenterDrawer({
     customer_maintenance: 'Maintenance Pelanggan',
     pipeline_followup: 'Follow-up Prospek',
     inventory_promo: 'Promo Stok Produk',
+    shipment_proactive: 'Pengiriman Proaktif',
+    ar_collection: 'Penagihan Piutang',
+    stock_promo: 'Stok & Promo ERP',
+  };
+
+  const sourceBadgeLabel: Record<string, string> = {
+    SYSPRO_STOCK: 'SYSPRO Stok',
+    SYSPRO_SHIPMENT: 'SYSPRO Pengiriman',
+    SYSPRO_AGING: 'SYSPRO Aging',
+    SYSPRO_SO: 'SYSPRO Order',
+    CRM_WHATSAPP: 'Chat WhatsApp',
+    CRM_TELEGRAM: 'Chat Telegram',
+    CRM_WEBCHAT: 'Web Chat',
+    CRM_COMMERCE: 'Katalog CRM',
   };
 
   return (
@@ -141,9 +155,19 @@ export function AiActionCenterDrawer({
                   className="rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <StatusBadge tone="sky" dot={false}>
-                      {categoryLabel[rec.category]}
-                    </StatusBadge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge tone="sky" dot={false}>
+                        {categoryLabel[rec.category] || rec.category}
+                      </StatusBadge>
+                      {(rec.dataSourceBadges ?? []).map((badge) => (
+                        <span
+                          key={badge}
+                          className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-600"
+                        >
+                          {sourceBadgeLabel[badge] || badge}
+                        </span>
+                      ))}
+                    </div>
                     <StatusBadge
                       tone={
                         rec.priority === 'high'

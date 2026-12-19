@@ -607,6 +607,18 @@ export class BotOrchestratorService {
     });
   }
 
+  async buildPromptWithDailyDirective(
+    tenantId: string,
+    botRole: string,
+    basePrompt: string,
+  ): Promise<string> {
+    const directive = this.aiAdvisorService
+      ? await this.aiAdvisorService.getActiveBotDirective(tenantId, botRole).catch(() => '')
+      : '';
+    if (!directive) return basePrompt;
+    return `${basePrompt}\n\n## Fokus Taktis Hari Ini (Berlaku 24 Jam)\n${directive}`;
+  }
+
   private buildEffectiveSystemPrompt(
     config: Awaited<ReturnType<BotOrchestratorService['getBotConfig']>> | undefined,
     fallbackPrompt: string,
@@ -1108,14 +1120,17 @@ export class BotOrchestratorService {
           .join(' -> ')
       : '';
 
-    const advisorEnrichment = this.aiAdvisorService
-      ? await this.aiAdvisorService.getPromptEnrichmentForBots(params.tenantId).catch(() => '')
-      : '';
+    const [advisorEnrichment, effectiveWithDirective] = await Promise.all([
+      this.aiAdvisorService
+        ? this.aiAdvisorService.getPromptEnrichmentForBots(params.tenantId).catch(() => '')
+        : Promise.resolve(''),
+      this.buildPromptWithDailyDirective(params.tenantId, params.botRole, combinedPrompt),
+    ]);
 
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
-      systemPrompt: combinedPrompt,
+      systemPrompt: effectiveWithDirective,
       userMessage: params.userText,
       contextChunks: [
         companyContactChunk,

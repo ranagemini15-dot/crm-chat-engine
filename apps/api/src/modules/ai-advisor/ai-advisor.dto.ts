@@ -58,6 +58,34 @@ export class UpsertAiProfileDto {
   @IsInt()
   @Min(1000)
   monthlyAdvisorTokenCap?: number | null;
+
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
+  @IsString()
+  nightlyAnalysisTime?: string;
+
+  @IsOptional()
+  @IsString()
+  morningBriefingTime?: string;
+
+  @IsOptional()
+  @IsString()
+  briefingChannelId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  metaBriefingTemplateName?: string | null;
+
+  @IsOptional()
+  @IsIn(['require_approval', 'auto_apply'])
+  botDirectiveMode?: 'require_approval' | 'auto_apply';
+
+  @IsOptional()
+  @IsBoolean()
+  enableExternalMarketContext?: boolean;
 }
 
 export class UpdateRecommendationStatusDto {
@@ -81,9 +109,62 @@ export class AskStrategistDto {
   question!: string;
 }
 
+export class UpsertErpIntegrationDto {
+  @IsString()
+  baseUrl!: string;
+
+  @IsString()
+  tenantCode!: string;
+
+  @IsOptional()
+  @IsString()
+  apiKey?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+export class UpdateBriefingRecipientDto {
+  @IsOptional()
+  @IsString()
+  whatsappPhone?: string | null;
+
+  @IsOptional()
+  @IsIn(['manager', 'spv', 'sales', 'none'])
+  briefingRole?: 'manager' | 'spv' | 'sales' | 'none';
+
+  @IsOptional()
+  @IsString()
+  erpSalesPersonCode?: string | null;
+
+  @IsOptional()
+  @IsString()
+  spvUserId?: string | null;
+
+  @IsOptional()
+  @IsBoolean()
+  briefingOptIn?: boolean;
+}
+
+export class BotDirectiveDecisionDto {
+  @IsIn(['approve', 'reject'])
+  decision!: 'approve' | 'reject';
+}
+
 export const llmRecommendationItemSchema = z.object({
-  category: z.enum(['campaign', 'customer_maintenance', 'pipeline_followup', 'inventory_promo']),
+  category: z.enum([
+    'campaign',
+    'customer_maintenance',
+    'pipeline_followup',
+    'inventory_promo',
+    'shipment_proactive',
+    'ar_collection',
+    'stock_promo',
+  ]),
   priority: z.enum(['high', 'medium', 'low']),
+  targetRole: z.enum(['manager', 'spv', 'sales']).optional().default('manager'),
+  dataSourceBadges: z.array(z.string()).optional().default([]),
   title: z.string().min(3).max(200),
   reasoning: z.string().min(5).max(1000),
   targetSummary: z.string().min(2).max(500),
@@ -103,8 +184,16 @@ export const llmRecommendationItemSchema = z.object({
   signalFingerprint: z.string().min(3).max(120),
 });
 
+export const llmBotDirectiveSchema = z.object({
+  botRole: z.enum(['sales', 'marketing', 'cs']),
+  directiveText: z.string().min(5).max(800),
+});
+
 export const llmStrategistOutputSchema = z.object({
-  recommendations: z.array(llmRecommendationItemSchema).min(1).max(3),
+  recommendations: z.array(llmRecommendationItemSchema).min(1).max(5),
+  managerBriefing: z.string().max(1800).optional(),
+  spvBriefing: z.string().max(1800).optional(),
+  botDirectives: z.array(llmBotDirectiveSchema).max(3).optional(),
 });
 
 export type LlmStrategistOutput = z.infer<typeof llmStrategistOutputSchema>;

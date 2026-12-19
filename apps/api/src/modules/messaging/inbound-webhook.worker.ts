@@ -1,13 +1,15 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Worker } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
-import { QUEUE_INBOUND_REALTIME, type InboundQueueJob } from '@crm/shared';
+import { QUEUE_INBOUND_REALTIME, RoutingPurpose, type InboundQueueJob } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { waChannels } from '../../database/schema';
+import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
 import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
 import { RedisService } from '../redis/redis.service';
+import { ChannelRouterService } from './channel-router.service';
 
 @Injectable()
 export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
@@ -19,6 +21,8 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     private readonly redisService: RedisService,
     private readonly botOrchestrator: BotOrchestratorService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly aiAdvisorService?: AiAdvisorService,
+    @Optional() private readonly channelRouter?: ChannelRouterService,
   ) {
     this.logger.setContext(InboundWebhookWorker.name);
   }
@@ -153,6 +157,29 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       );
 
       if (channelRow) {
+        if (
+          inboundSelection &&
+          inboundSelection.trim().toUpperCase() === 'SETUJU BOT' &&
+          this.aiAdvisorService
+        ) {
+          const approved = await this.aiAdvisorService.approveAllBotDirectivesFromWhatsapp(
+            job.tenantId,
+            phone,
+          );
+          if (approved.approvedCount > 0 && this.channelRouter) {
+            await this.channelRouter
+              .sendMessage({
+                tenantId: job.tenantId,
+                recipientPhone: phone,
+                purpose: RoutingPurpose.SALES_CONVERSATION,
+                preferredChannelId: channelRow.id,
+                text: `✅ Terima kasih ${approved.managerName || 'Manager'}. ${approved.approvedCount} arahan taktis harian AI Bot (Sales, Marketing & CS) telah diaktifkan untuk 24 jam ke depan.`,
+              })
+              .catch(() => null);
+            return { actionId: resolvedActionId };
+          }
+        }
+
         const referral = this.extractCtwaReferral(job.payload.data);
         const nfmResponseJson = this.extractNfmFlowResponse(job.payload.data);
         await this.botOrchestrator.handleInboundMessage({

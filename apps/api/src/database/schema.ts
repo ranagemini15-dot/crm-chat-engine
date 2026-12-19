@@ -8,6 +8,7 @@ import {
   bigint,
   jsonb,
   timestamp,
+  date,
   customType,
 } from 'drizzle-orm/pg-core';
 import type { BroadcastThrottleConfig, ChannelDelayConfig, TenantQuotas } from '@crm/shared';
@@ -72,6 +73,11 @@ export const users = pgTable('users', {
   fullName: varchar('full_name', { length: 150 }).notNull(),
   role: varchar('role', { length: 32 }).notNull().default('agent'),
   isActive: boolean('is_active').notNull().default(true),
+  whatsappPhone: varchar('whatsapp_phone', { length: 32 }),
+  briefingRole: varchar('briefing_role', { length: 16 }).notNull().default('none'),
+  erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
+  spvUserId: uuid('spv_user_id'),
+  briefingOptIn: boolean('briefing_opt_in').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -114,6 +120,9 @@ export const contacts = pgTable('contacts', {
   adSource: varchar('ad_source', { length: 150 }),
   loyaltyPoints: integer('loyalty_points').notNull().default(0),
   loyaltyTier: varchar('loyalty_tier', { length: 32 }).notNull().default('Silver'),
+  erpPartnerId: integer('erp_partner_id'),
+  erpPartnerCode: varchar('erp_partner_code', { length: 64 }),
+  erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -602,8 +611,38 @@ export const tenantAiProfiles = pgTable('tenant_ai_profiles', {
   brandTone: varchar('brand_tone', { length: 16 }).notNull().default('warm'),
   businessGuardrails: text('business_guardrails'),
   analysisSchedule: varchar('analysis_schedule', { length: 24 }).notNull().default('daily_morning'),
+  timezone: varchar('timezone', { length: 64 }).notNull().default('Asia/Jakarta'),
+  nightlyAnalysisTime: varchar('nightly_analysis_time', { length: 5 }).notNull().default('00:30'),
+  morningBriefingTime: varchar('morning_briefing_time', { length: 5 }).notNull().default('07:30'),
+  briefingChannelId: uuid('briefing_channel_id').references(() => waChannels.id, {
+    onDelete: 'set null',
+  }),
+  metaBriefingTemplateName: varchar('meta_briefing_template_name', { length: 120 }),
+  botDirectiveMode: varchar('bot_directive_mode', { length: 24 })
+    .notNull()
+    .default('require_approval'),
+  enableExternalMarketContext: boolean('enable_external_market_context')
+    .notNull()
+    .default(false),
   monthlyAdvisorTokenCap: integer('monthly_advisor_token_cap'),
   lastAnalyzedAt: timestamp('last_analyzed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const tenantErpIntegrations = pgTable('tenant_erp_integrations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  provider: varchar('provider', { length: 32 }).notNull().default('syspro_web'),
+  baseUrl: text('base_url').notNull(),
+  tenantCode: varchar('tenant_code', { length: 64 }).notNull(),
+  encryptedApiKey: text('encrypted_api_key').notNull(),
+  isActive: boolean('is_active').notNull().default(true),
+  lastSyncAt: timestamp('last_sync_at', { withTimezone: true }),
+  lastHealthStatus: varchar('last_health_status', { length: 24 }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -615,8 +654,13 @@ export const aiRecommendations = pgTable('ai_recommendations', {
     .references(() => tenants.id, { onDelete: 'cascade' }),
   category: varchar('category', { length: 40 }).notNull(),
   priority: varchar('priority', { length: 16 }).notNull().default('medium'),
+  targetRole: varchar('target_role', { length: 16 }).notNull().default('manager'),
+  assignedUserId: uuid('assigned_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
   title: varchar('title', { length: 200 }).notNull(),
   reasoning: text('reasoning').notNull(),
+  dataSourceBadges: jsonb('data_source_badges').$type<string[]>().notNull().default([]),
   targetSummary: text('target_summary').notNull(),
   recommendedTiming: text('recommended_timing').notNull(),
   suggestedActionType: varchar('suggested_action_type', { length: 40 }).notNull(),
@@ -629,5 +673,44 @@ export const aiRecommendations = pgTable('ai_recommendations', {
   snoozedUntil: timestamp('snoozed_until', { withTimezone: true }),
   toastShownAt: timestamp('toast_shown_at', { withTimezone: true }),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const aiDailyBriefings = pgTable('ai_daily_briefings', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  briefingDate: date('briefing_date').notNull(),
+  recipientUserId: uuid('recipient_user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  recipientRole: varchar('recipient_role', { length: 16 }).notNull(),
+  erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
+  whatsappMessageText: text('whatsapp_message_text').notNull(),
+  structuredSummary: jsonb('structured_summary')
+    .$type<Record<string, unknown>>()
+    .notNull()
+    .default({}),
+  deliveryStatus: varchar('delivery_status', { length: 16 }).notNull().default('pending'),
+  sentAt: timestamp('sent_at', { withTimezone: true }),
+  errorReason: text('error_reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const aiBotDailyDirectives = pgTable('ai_bot_daily_directives', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  directiveDate: date('directive_date').notNull(),
+  botRole: varchar('bot_role', { length: 24 }).notNull(),
+  directiveText: text('directive_text').notNull(),
+  status: varchar('status', { length: 24 }).notNull().default('pending_approval'),
+  approvedByUserId: uuid('approved_by_user_id').references(() => users.id, {
+    onDelete: 'set null',
+  }),
+  approvedAt: timestamp('approved_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });

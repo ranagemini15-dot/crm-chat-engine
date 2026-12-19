@@ -5,15 +5,20 @@ import {
   AlertTriangle,
   Bot,
   Building2,
+  CheckCircle2,
   Clock,
+  Database,
   KeyRound,
   Pencil,
   Plus,
   RefreshCw,
   Save,
+  Send,
   Sparkles,
   Trash2,
   Upload,
+  Users,
+  XCircle,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -109,23 +114,119 @@ export default function SettingsPage() {
   const [showAdvisorModal, setShowAdvisorModal] = useState(false);
   const [advisorAnalyzing, setAdvisorAnalyzing] = useState(false);
   const [advisorToggling, setAdvisorToggling] = useState(false);
+  const [strategistTab, setStrategistTab] = useState<'erp' | 'recipients' | 'directives'>('erp');
+  const [erpBaseUrl, setErpBaseUrl] = useState('');
+  const [erpTenantCode, setErpTenantCode] = useState('');
+  const [erpApiKey, setErpApiKey] = useState('');
+  const [erpMaskedKey, setErpMaskedKey] = useState('');
+  const [erpActive, setErpActive] = useState(true);
+  const [erpHealth, setErpHealth] = useState<string | null>(null);
+  const [erpSaving, setErpSaving] = useState(false);
+  const [erpTesting, setErpTesting] = useState(false);
+  const [sendingTestBriefing, setSendingTestBriefing] = useState(false);
+  const [recipients, setRecipients] = useState<
+    Array<{
+      id: string;
+      fullName: string;
+      email: string;
+      role: string;
+      whatsappPhone: string | null;
+      briefingRole: 'manager' | 'spv' | 'sales' | 'none';
+      erpSalesPersonCode: string | null;
+      briefingOptIn: boolean;
+    }>
+  >([]);
+  const [savingRecipientId, setSavingRecipientId] = useState<string | null>(null);
+  const [botDirectives, setBotDirectives] = useState<
+    Array<{
+      id: string;
+      directiveDate: string;
+      botRole: string;
+      directiveText: string;
+      status: string;
+      expiresAt: string;
+    }>
+  >([]);
+  const [briefingHistory, setBriefingHistory] = useState<
+    Array<{
+      id: string;
+      briefingDate: string;
+      recipientName: string;
+      recipientRole: string;
+      deliveryStatus: string;
+      sentAt: string | null;
+      errorReason: string | null;
+    }>
+  >([]);
 
   const loadSettingsData = async () => {
-    const [meRes, settingsRes, botsRes, quotaRes, advisorRes] = await Promise.all([
-      apiFetch<MeResponse>('/auth/me'),
-      apiFetch<SettingsResponse>('/settings'),
-      apiFetch<BotToggleItem[]>('/bots').catch(() => []),
-      apiFetch<{ items: QuotaUsageItem[] }>('/dashboard/quota-usage').catch(() => ({ items: [] })),
-      apiFetch<{ profile: AiAdvisorProfileData; tokenQuota: TokenQuotaInfo }>('/ai-advisor/profile').catch(
-        () => null,
-      ),
-    ]);
+    const [meRes, settingsRes, botsRes, quotaRes, advisorRes, erpRes, recUsersRes, dirRes, brfRes] =
+      await Promise.all([
+        apiFetch<MeResponse>('/auth/me'),
+        apiFetch<SettingsResponse>('/settings'),
+        apiFetch<BotToggleItem[]>('/bots').catch(() => []),
+        apiFetch<{ items: QuotaUsageItem[] }>('/dashboard/quota-usage').catch(() => ({ items: [] })),
+        apiFetch<{ profile: AiAdvisorProfileData; tokenQuota: TokenQuotaInfo }>(
+          '/ai-advisor/profile',
+        ).catch(() => null),
+        apiFetch<{
+          configured: boolean;
+          baseUrl: string;
+          tenantCode: string;
+          maskedApiKey: string;
+          isActive: boolean;
+          lastHealthStatus: string | null;
+        }>('/ai-advisor/erp-integration').catch(() => null),
+        apiFetch<
+          Array<{
+            id: string;
+            fullName: string;
+            email: string;
+            role: string;
+            whatsappPhone: string | null;
+            briefingRole: 'manager' | 'spv' | 'sales' | 'none';
+            erpSalesPersonCode: string | null;
+            briefingOptIn: boolean;
+          }>
+        >('/ai-advisor/briefing-recipients').catch(() => []),
+        apiFetch<
+          Array<{
+            id: string;
+            directiveDate: string;
+            botRole: string;
+            directiveText: string;
+            status: string;
+            expiresAt: string;
+          }>
+        >('/ai-advisor/bot-directives').catch(() => []),
+        apiFetch<
+          Array<{
+            id: string;
+            briefingDate: string;
+            recipientName: string;
+            recipientRole: string;
+            deliveryStatus: string;
+            sentAt: string | null;
+            errorReason: string | null;
+          }>
+        >('/ai-advisor/briefings').catch(() => []),
+      ]);
     setMe(meRes);
     setQuotaItems(quotaRes.items ?? []);
     if (advisorRes) {
       setAdvisorProfile(advisorRes.profile);
       setTokenQuota(advisorRes.tokenQuota);
     }
+    if (erpRes) {
+      setErpBaseUrl(erpRes.baseUrl || '');
+      setErpTenantCode(erpRes.tenantCode || '');
+      setErpMaskedKey(erpRes.maskedApiKey || '');
+      setErpActive(erpRes.isActive ?? true);
+      setErpHealth(erpRes.lastHealthStatus);
+    }
+    setRecipients(recUsersRes ?? []);
+    setBotDirectives(dirRes ?? []);
+    setBriefingHistory(brfRes ?? []);
     if (settingsRes?.timezone) setTimezone(settingsRes.timezone);
     if (settingsRes?.businessHours) {
       setStartHour(settingsRes.businessHours.startHour ?? 8);
@@ -284,8 +385,8 @@ export default function SettingsPage() {
           const accepted = await confirmDialog({
             title: 'Aktifkan AI CRM Strategist?',
             message:
-              'API Key AI berhasil tersimpan. Ingin dibantu Agen AI CRM Strategist untuk memberi saran kapan harus campaign dan kapan harus maintenance pelanggan perusahaan Anda?',
-            confirmLabel: 'Ya, Siapkan Agen AI',
+              'API Key AI berhasil tersimpan. Ingin dibantu Agen AI CRM Strategist untuk menganalisa data SYSPRO ERP & chat omnichannel Anda tiap malam serta mengirim rekomendasi strategi ke WhatsApp tim tiap pagi?',
+            confirmLabel: 'Ya, Aktifkan Agen Strategist',
             cancelLabel: 'Nanti Saja',
             danger: false,
           });
@@ -877,7 +978,35 @@ export default function SettingsPage() {
               className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
               <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
-              {advisorProfile?.industry ? 'Ubah Profil Bisnis' : 'Siapkan Agen AI'}
+              {advisorProfile?.industry ? 'Edit Profil & Jadwal' : 'Siapkan Agen AI'}
+            </button>
+            <button
+              type="button"
+              disabled={sendingTestBriefing}
+              onClick={async () => {
+                setSendingTestBriefing(true);
+                try {
+                  const res = await apiFetch<{ sentTo: string }>('/ai-advisor/briefings/send-test', {
+                    method: 'POST',
+                  });
+                  toast(`Contoh Morning Briefing dikirim ke ${res.sentTo}.`, 'success');
+                } catch (err) {
+                  await alertDialog({
+                    title: 'Gagal Mengirim Contoh Briefing',
+                    message:
+                      err instanceof Error
+                        ? err.message
+                        : 'Pastikan nomor WA Anda terisi di tabel Penerima Briefing & ada channel WA aktif.',
+                    variant: 'warning',
+                  });
+                } finally {
+                  setSendingTestBriefing(false);
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {sendingTestBriefing ? 'Mengirim...' : 'Kirim Contoh Briefing'}
             </button>
             <button
               type="button"
@@ -924,6 +1053,439 @@ export default function SettingsPage() {
               {advisorAnalyzing ? 'Menganalisa...' : 'Analisa Sekarang'}
             </button>
           </div>
+        </div>
+
+        {/* Panel Dual-Source: Konektor SYSPRO ERP, Penerima Briefing & Arahan 3 AI Bot */}
+        <div className="rounded-xl border border-slate-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-2">
+          <div className="flex flex-col gap-3 border-b border-slate-100 pb-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="font-semibold text-slate-900">
+                Konfigurasi Dual-Source, Tim Briefing &amp; Arahan 3 AI Bot
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Hubungkan SYSPRO Web ERP, atur penerima Morning WhatsApp Briefing, dan kelola fokus taktis 24 jam bot.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'erp' as const, label: 'Konektor SYSPRO ERP', Icon: Database },
+                { id: 'recipients' as const, label: 'Penerima Briefing Tim', Icon: Users },
+                { id: 'directives' as const, label: 'Arahan Bot & Riwayat', Icon: Bot },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setStrategistTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                    strategistTab === t.id
+                      ? 'bg-blue-600 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <t.Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {strategistTab === 'erp' && (
+            <div className="mt-4 space-y-4">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-medium text-slate-600">Status Sumber Data:</span>
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold ${
+                    erpHealth === 'UP'
+                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      erpHealth === 'UP' ? 'bg-emerald-500' : 'bg-slate-400'
+                    }`}
+                  />
+                  SYSPRO ERP: {erpHealth === 'UP' ? 'Terhubung' : 'Mode CRM-Only / Belum Teruji'}
+                </span>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-600/15">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  CRM Omnichannel (WA &amp; Telegram): Aktif
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    URL Server SYSPRO Web ERP
+                  </label>
+                  <input
+                    value={erpBaseUrl}
+                    onChange={(e) => setErpBaseUrl(e.target.value)}
+                    placeholder="https://erp.perusahaan.com"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Kode Tenant / Company Code
+                  </label>
+                  <input
+                    value={erpTenantCode}
+                    onChange={(e) => setErpTenantCode(e.target.value)}
+                    placeholder="Misal: SEG"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Kunci Integrasi SYSPRO {erpMaskedKey ? `(${erpMaskedKey})` : ''}
+                  </label>
+                  <PasswordInput
+                    value={erpApiKey}
+                    onChange={(e) => setErpApiKey(e.target.value)}
+                    placeholder={
+                      erpMaskedKey ? 'Kosongkan jika kunci tidak diubah' : 'Tempel kunci integrasi'
+                    }
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={erpActive}
+                    onChange={(e) => setErpActive(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Aktifkan penarikan snapshot harian dari SYSPRO ERP</span>
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={erpTesting}
+                    onClick={async () => {
+                      setErpTesting(true);
+                      try {
+                        const res = await apiFetch<{
+                          ok: boolean;
+                          status: string;
+                          message: string;
+                        }>('/ai-advisor/erp-integration/test-connection', { method: 'POST' });
+                        setErpHealth(res.status);
+                        await alertDialog({
+                          title: res.ok ? 'Koneksi SYSPRO Berhasil' : 'Koneksi SYSPRO Gagal',
+                          message: res.message,
+                          variant: res.ok ? 'success' : 'warning',
+                        });
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : 'Gagal menguji koneksi.', 'error');
+                      } finally {
+                        setErpTesting(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${erpTesting ? 'animate-spin' : ''}`}
+                      strokeWidth={1.75}
+                    />
+                    {erpTesting ? 'Menguji...' : 'Tes Koneksi SYSPRO'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={erpSaving}
+                    onClick={async () => {
+                      if (!erpBaseUrl.trim() || !erpTenantCode.trim()) {
+                        toast('URL Server dan Kode Tenant SYSPRO wajib diisi.', 'error');
+                        return;
+                      }
+                      setErpSaving(true);
+                      try {
+                        const saved = await apiFetch<{
+                          maskedApiKey: string;
+                          lastHealthStatus: string | null;
+                        }>('/ai-advisor/erp-integration', {
+                          method: 'PUT',
+                          body: JSON.stringify({
+                            baseUrl: erpBaseUrl.trim(),
+                            tenantCode: erpTenantCode.trim(),
+                            ...(erpApiKey.trim() ? { apiKey: erpApiKey.trim() } : {}),
+                            isActive: erpActive,
+                          }),
+                        });
+                        setErpMaskedKey(saved.maskedApiKey);
+                        setErpApiKey('');
+                        toast('Konfigurasi konektor SYSPRO ERP berhasil disimpan.', 'success');
+                      } catch (err) {
+                        toast(err instanceof Error ? err.message : 'Gagal menyimpan.', 'error');
+                      } finally {
+                        setErpSaving(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    {erpSaving ? 'Menyimpan...' : 'Simpan Konektor'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {strategistTab === 'recipients' && (
+            <div className="mt-4 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    <th className="py-2.5 pr-3">Nama User</th>
+                    <th className="py-2.5 px-3">Nomor WhatsApp (628xx)</th>
+                    <th className="py-2.5 px-3">Peran Briefing</th>
+                    <th className="py-2.5 px-3">Kode Sales ERP</th>
+                    <th className="py-2.5 px-3">Aktif</th>
+                    <th className="py-2.5 pl-3 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {recipients.map((u) => (
+                    <tr key={u.id} className="hover:bg-slate-50/80">
+                      <td className="py-3 pr-3">
+                        <div className="font-semibold text-slate-900">{u.fullName}</div>
+                        <div className="text-[11px] text-slate-500">{u.email}</div>
+                      </td>
+                      <td className="py-3 px-3">
+                        <input
+                          value={u.whatsappPhone || ''}
+                          onChange={(e) =>
+                            setRecipients((prev) =>
+                              prev.map((row) =>
+                                row.id === u.id ? { ...row, whatsappPhone: e.target.value } : row,
+                              ),
+                            )
+                          }
+                          placeholder="628123456789"
+                          className="w-36 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs tabular-nums"
+                        />
+                      </td>
+                      <td className="py-3 px-3">
+                        <select
+                          value={u.briefingRole || 'none'}
+                          onChange={(e) =>
+                            setRecipients((prev) =>
+                              prev.map((row) =>
+                                row.id === u.id
+                                  ? {
+                                      ...row,
+                                      briefingRole: e.target.value as
+                                        | 'manager'
+                                        | 'spv'
+                                        | 'sales'
+                                        | 'none',
+                                    }
+                                  : row,
+                              ),
+                            )
+                          }
+                          className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="none">Tidak Terima</option>
+                          <option value="manager">Manager (Eksekutif)</option>
+                          <option value="spv">SPV (Kontrol Tim)</option>
+                          <option value="sales">Sales (Personal)</option>
+                        </select>
+                      </td>
+                      <td className="py-3 px-3">
+                        <input
+                          value={u.erpSalesPersonCode || ''}
+                          onChange={(e) =>
+                            setRecipients((prev) =>
+                              prev.map((row) =>
+                                row.id === u.id
+                                  ? { ...row, erpSalesPersonCode: e.target.value }
+                                  : row,
+                              ),
+                            )
+                          }
+                          placeholder="SLS-04"
+                          disabled={u.briefingRole !== 'sales'}
+                          className="w-24 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs disabled:bg-slate-50"
+                        />
+                      </td>
+                      <td className="py-3 px-3">
+                        <input
+                          type="checkbox"
+                          checked={u.briefingOptIn}
+                          onChange={(e) =>
+                            setRecipients((prev) =>
+                              prev.map((row) =>
+                                row.id === u.id ? { ...row, briefingOptIn: e.target.checked } : row,
+                              ),
+                            )
+                          }
+                          className="rounded border-slate-300 text-blue-600"
+                        />
+                      </td>
+                      <td className="py-3 pl-3 text-right">
+                        <button
+                          type="button"
+                          disabled={savingRecipientId === u.id}
+                          onClick={async () => {
+                            setSavingRecipientId(u.id);
+                            try {
+                              await apiFetch(`/ai-advisor/briefing-recipients/${u.id}`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({
+                                  whatsappPhone: u.whatsappPhone || null,
+                                  briefingRole: u.briefingRole,
+                                  erpSalesPersonCode: u.erpSalesPersonCode || null,
+                                  briefingOptIn: u.briefingOptIn,
+                                }),
+                              });
+                              toast(`Pengaturan briefing ${u.fullName} disimpan.`, 'success');
+                            } catch (err) {
+                              toast(
+                                err instanceof Error ? err.message : 'Gagal menyimpan user.',
+                                'error',
+                              );
+                            } finally {
+                              setSavingRecipientId(null);
+                            }
+                          }}
+                          className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {savingRecipientId === u.id ? '...' : 'Simpan'}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {strategistTab === 'directives' && (
+            <div className="mt-4 grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  Arahan Taktis 3 AI Bot (Berlaku 24 Jam)
+                </h4>
+                {botDirectives.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                    Belum ada arahan harian. Jalankan Analisa Sekarang untuk menghasilkan arahan 3 Bot.
+                  </p>
+                ) : (
+                  botDirectives.map((dir) => (
+                    <div
+                      key={dir.id}
+                      className="rounded-xl border border-slate-200/80 bg-slate-50/50 p-3.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold uppercase text-slate-800">
+                          Bot {dir.botRole} &bull; {dir.directiveDate}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                            dir.status === 'active'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : dir.status === 'pending_approval'
+                                ? 'bg-amber-50 text-amber-700'
+                                : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {dir.status === 'active'
+                            ? 'Aktif (24 Jam)'
+                            : dir.status === 'pending_approval'
+                              ? 'Menunggu Persetujuan'
+                              : 'Ditolak / Kedaluwarsa'}
+                        </span>
+                      </div>
+                      <p className="mt-2 text-slate-700">{dir.directiveText}</p>
+                      {dir.status === 'pending_approval' && (
+                        <div className="mt-3 flex gap-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/ai-advisor/bot-directives/${dir.id}/decision`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ decision: 'approve' }),
+                              });
+                              toast(`Arahan Bot ${dir.botRole} diaktifkan.`, 'success');
+                              await loadSettingsData();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
+                          >
+                            <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
+                            Setujui &amp; Aktifkan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await apiFetch(`/ai-advisor/bot-directives/${dir.id}/decision`, {
+                                method: 'PATCH',
+                                body: JSON.stringify({ decision: 'reject' }),
+                              });
+                              toast(`Arahan Bot ${dir.botRole} ditolak.`, 'info');
+                              await loadSettingsData();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            <XCircle className="h-3 w-3" strokeWidth={1.75} />
+                            Tolak
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">
+                  Riwayat Pengiriman Morning WA Briefing
+                </h4>
+                {briefingHistory.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+                    Belum ada riwayat pengiriman Morning Briefing.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {briefingHistory.slice(0, 8).map((b) => (
+                      <div
+                        key={b.id}
+                        className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5 text-xs"
+                      >
+                        <div>
+                          <div className="font-semibold text-slate-900">
+                            {b.recipientName} ({b.recipientRole.toUpperCase()})
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            {b.briefingDate}
+                            {b.errorReason ? ` • ${b.errorReason}` : ''}
+                          </div>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                            b.deliveryStatus === 'sent'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : b.deliveryStatus === 'failed'
+                                ? 'bg-rose-50 text-rose-700'
+                                : 'bg-amber-50 text-amber-700'
+                          }`}
+                        >
+                          {b.deliveryStatus === 'sent'
+                            ? 'Terkirim'
+                            : b.deliveryStatus === 'failed'
+                              ? 'Gagal'
+                              : 'Menunggu'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Profil & Kuota */}

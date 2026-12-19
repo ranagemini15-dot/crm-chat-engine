@@ -25,6 +25,13 @@ export interface AiAdvisorProfileData {
   brandTone: 'formal' | 'warm' | 'casual';
   businessGuardrails?: string | null;
   analysisSchedule: 'daily_morning' | 'weekly_monday' | 'manual_only';
+  timezone?: string;
+  nightlyAnalysisTime?: string;
+  morningBriefingTime?: string;
+  briefingChannelId?: string | null;
+  metaBriefingTemplateName?: string | null;
+  botDirectiveMode?: 'require_approval' | 'auto_apply';
+  enableExternalMarketContext?: boolean;
   monthlyAdvisorTokenCap?: number | null;
   lastAnalyzedAt?: string | null;
 }
@@ -42,8 +49,17 @@ export interface TokenQuotaInfo {
 
 export interface AiRecommendationItem {
   id: string;
-  category: 'campaign' | 'customer_maintenance' | 'pipeline_followup' | 'inventory_promo';
+  category:
+    | 'campaign'
+    | 'customer_maintenance'
+    | 'pipeline_followup'
+    | 'inventory_promo'
+    | 'shipment_proactive'
+    | 'ar_collection'
+    | 'stock_promo';
   priority: 'high' | 'medium' | 'low';
+  targetRole?: 'manager' | 'spv' | 'sales';
+  dataSourceBadges?: string[];
   title: string;
   reasoning: string;
   targetSummary: string;
@@ -85,12 +101,27 @@ export function AiStrategistOnboardingModal({
   const [analysisSchedule, setAnalysisSchedule] = useState<
     'daily_morning' | 'weekly_monday' | 'manual_only'
   >('daily_morning');
+  const [nightlyAnalysisTime, setNightlyAnalysisTime] = useState('00:30');
+  const [morningBriefingTime, setMorningBriefingTime] = useState('07:30');
+  const [briefingChannelId, setBriefingChannelId] = useState('');
+  const [botDirectiveMode, setBotDirectiveMode] = useState<'require_approval' | 'auto_apply'>(
+    'require_approval',
+  );
+  const [enableExternalMarketContext, setEnableExternalMarketContext] = useState(false);
+  const [waChannelsList, setWaChannelsList] = useState<
+    Array<{ id: string; name: string; phoneNumber?: string | null; status: string }>
+  >([]);
   const [monthlyCap, setMonthlyCap] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setStep(1);
+    void apiFetch<Array<{ id: string; name: string; phoneNumber?: string | null; status: string }>>(
+      '/channels',
+    )
+      .then((rows) => setWaChannelsList(rows ?? []))
+      .catch(() => setWaChannelsList([]));
     if (initialProfile) {
       setIndustry(initialProfile.industry || '');
       setBusinessModel(initialProfile.businessModel || 'B2C');
@@ -104,6 +135,11 @@ export function AiStrategistOnboardingModal({
       setBrandTone(initialProfile.brandTone || 'warm');
       setBusinessGuardrails(initialProfile.businessGuardrails || '');
       setAnalysisSchedule(initialProfile.analysisSchedule || 'daily_morning');
+      setNightlyAnalysisTime(initialProfile.nightlyAnalysisTime || '00:30');
+      setMorningBriefingTime(initialProfile.morningBriefingTime || '07:30');
+      setBriefingChannelId(initialProfile.briefingChannelId || '');
+      setBotDirectiveMode(initialProfile.botDirectiveMode || 'require_approval');
+      setEnableExternalMarketContext(Boolean(initialProfile.enableExternalMarketContext));
       setMonthlyCap(
         initialProfile.monthlyAdvisorTokenCap ? String(initialProfile.monthlyAdvisorTokenCap) : '',
       );
@@ -134,6 +170,11 @@ export function AiStrategistOnboardingModal({
           brandTone,
           businessGuardrails,
           analysisSchedule,
+          nightlyAnalysisTime,
+          morningBriefingTime,
+          briefingChannelId: briefingChannelId || null,
+          botDirectiveMode,
+          enableExternalMarketContext,
           monthlyAdvisorTokenCap: monthlyCap.trim() ? Number(monthlyCap) : null,
         }),
       });
@@ -254,6 +295,18 @@ export function AiStrategistOnboardingModal({
                   <span className="text-xs text-slate-500">hari</span>
                 </div>
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Batasan Bisnis (Guardrails)
+                </label>
+                <textarea
+                  rows={2}
+                  value={businessGuardrails}
+                  onChange={(e) => setBusinessGuardrails(e.target.value)}
+                  placeholder="Contoh: Maksimal diskon 10%, jangan jadwalkan broadcast hari Minggu"
+                  className="w-full rounded-lg border border-slate-200 p-2.5 text-xs outline-none focus:border-blue-500"
+                />
+              </div>
             </>
           ) : (
             <>
@@ -322,31 +375,91 @@ export function AiStrategistOnboardingModal({
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Batasan Bisnis (Guardrails)
-                </label>
-                <textarea
-                  rows={2}
-                  value={businessGuardrails}
-                  onChange={(e) => setBusinessGuardrails(e.target.value)}
-                  placeholder="Contoh: Maksimal diskon 10%, jangan jadwalkan broadcast hari Minggu"
-                  className="w-full rounded-lg border border-slate-200 p-2.5 text-xs outline-none focus:border-emerald-500"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Jam Analisa Malam (SYSPRO + CRM)
+                  </label>
+                  <input
+                    type="time"
+                    value={nightlyAnalysisTime}
+                    onChange={(e) => setNightlyAnalysisTime(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Jam Kirim Morning WA Briefing
+                  </label>
+                  <input
+                    type="time"
+                    value={morningBriefingTime}
+                    onChange={(e) => setMorningBriefingTime(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium tabular-nums"
+                  />
+                </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Batas Token Strategist Bulanan (Opsional)
-                </label>
-                <input
-                  type="number"
-                  min={1000}
-                  value={monthlyCap}
-                  onChange={(e) => setMonthlyCap(e.target.value)}
-                  placeholder="Kosongkan untuk mengikuti kuota bulanan workspace"
-                  className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs tabular-nums"
-                />
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nomor WA Pengirim Briefing Internal
+                  </label>
+                  <select
+                    value={briefingChannelId}
+                    onChange={(e) => setBriefingChannelId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="">Otomatis (Channel Terhubung)</option>
+                    {waChannelsList.map((ch) => (
+                      <option key={ch.id} value={ch.id}>
+                        {ch.name} {ch.phoneNumber ? `(${ch.phoneNumber})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Mode Aktivasi Arahan 3 AI Bot
+                  </label>
+                  <select
+                    value={botDirectiveMode}
+                    onChange={(e) =>
+                      setBotDirectiveMode(e.target.value as 'require_approval' | 'auto_apply')
+                    }
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium"
+                  >
+                    <option value="require_approval">Persetujuan Manager Dulu (Disarankan)</option>
+                    <option value="auto_apply">Otomatis Aktif Tiap Pagi (24 Jam)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Batas Token Strategist Bulanan (Opsional)
+                  </label>
+                  <input
+                    type="number"
+                    min={1000}
+                    value={monthlyCap}
+                    onChange={(e) => setMonthlyCap(e.target.value)}
+                    placeholder="Ikuti kuota workspace"
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs tabular-nums"
+                  />
+                </div>
+                <div className="flex items-end pb-1">
+                  <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={enableExternalMarketContext}
+                      onChange={(e) => setEnableExternalMarketContext(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600"
+                    />
+                    <span>Sertakan konteks kalender/musiman</span>
+                  </label>
+                </div>
               </div>
             </>
           )}
