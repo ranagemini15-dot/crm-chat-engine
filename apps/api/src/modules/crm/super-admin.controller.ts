@@ -9,6 +9,8 @@ import {
   Param,
   Patch,
   Post,
+  Query,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -72,6 +74,17 @@ const planSchema = z.object({
   priceMonthly: z.number().int().min(0).default(0),
   quotas: quotasSchema,
 });
+
+interface AuthRequest {
+  user?: {
+    userId?: string;
+    sub?: string;
+    id?: string;
+    email?: string;
+  };
+  ip?: string;
+  headers?: Record<string, string | string[] | undefined>;
+}
 
 @Controller('super-admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -205,8 +218,75 @@ export class SuperAdminController {
     };
   }
 
+  private async writeAudit(
+    req: AuthRequest | undefined,
+    action: string,
+    targetType: string,
+    targetId: string | null,
+    targetTenantId: string | null,
+    metadata: Record<string, unknown> = {},
+  ): Promise<void> {
+    try {
+      const actorId = req?.user?.userId ?? req?.user?.sub ?? req?.user?.id ?? null;
+      const actorEmail = req?.user?.email ?? null;
+      const forwarded = req?.headers?.['x-forwarded-for'];
+      const ipAddress =
+        (Array.isArray(forwarded) ? forwarded[0] : forwarded?.split(',')[0]?.trim()) ||
+        req?.ip ||
+        null;
+
+      await this.databaseService.db.execute(
+        sql`SELECT super_admin_write_audit(
+          ${actorId}::uuid,
+          ${actorEmail},
+          ${action},
+          ${targetType},
+          ${targetId},
+          ${targetTenantId}::uuid,
+          ${JSON.stringify(metadata)}::jsonb,
+          ${ipAddress}
+        )`,
+      );
+    } catch (err) {
+      // Jangan menggagalkan aksi utama jika penulisan audit sementara terkendala
+      console.error('[SuperAdminAudit] gagal menulis log:', err);
+    }
+  }
+
+  @Get('audit-logs')
+  async getAuditLogs(@Query('limit') limitRaw?: string) {
+    const parsedLimit = Number(limitRaw);
+    const limit = Number.isFinite(parsedLimit)
+      ? Math.min(Math.max(Math.floor(parsedLimit), 1), 500)
+      : 100;
+
+    const res = await this.databaseService.db.execute<{
+      id: string;
+      actor_email: string | null;
+      action: string;
+      target_type: string;
+      target_id: string | null;
+      target_tenant_id: string | null;
+      metadata: Record<string, unknown>;
+      ip_address: string | null;
+      created_at: string;
+    }>(sql`SELECT * FROM super_admin_list_audit_logs(${limit})`);
+
+    return res.rows.map((r) => ({
+      id: r.id,
+      actorEmail: r.actor_email,
+      action: r.action,
+      targetType: r.target_type,
+      targetId: r.target_id,
+      targetTenantId: r.target_tenant_id,
+      metadata: r.metadata ?? {},
+      ipAddress: r.ip_address,
+      createdAt: r.created_at,
+    }));
+  }
+
   @Post('tenants')
-  async createTenant(@Body() body: unknown) {
+  async createTenant(@Req() req: AuthRequest, @Body() body: unknown) {
     const parsed = createTenantSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -250,11 +330,17 @@ export class SuperAdminController {
       }
     }
 
+    await this.writeAudit(req, 'tenant.create', 'tenant', tenantId, tenantId, {
+      companyName: d.companyName.trim(),
+      ownerEmail: d.email.trim().toLowerCase(),
+      planCode: d.planCode ?? null,
+    });
+
     return { ok: true, tenantId };
   }
 
   @Patch('tenants/:id')
-  async updateTenant(@Param('id') id: string, @Body() body: unknown) {
+  async updateTenant(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     const parsed = updateTenantSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -282,11 +368,18 @@ export class SuperAdminController {
       }
     }
 
+    await this.writeAudit(req, 'tenant.update', 'tenant', id, id, {
+      name: parsed.data.name?.trim(),
+      isActive: parsed.data.isActive,
+      quotasUpdated: Boolean(parsed.data.quotas),
+      logoUpdated: parsed.data.logoUrl !== undefined,
+    });
+
     return { ok: true };
   }
 
   @Post('users')
-  async createUser(@Body() body: unknown) {
+  async createUser(@Req() req: AuthRequest, @Body() body: unknown) {
     const parsed = createUserSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -297,7 +390,12 @@ export class SuperAdminController {
       const res = await this.databaseService.db.execute<{ super_admin_create_user: string }>(
         sql`SELECT super_admin_create_user(${d.tenantId}::uuid, ${d.fullName.trim()}, ${d.email.trim().toLowerCase()}, ${passwordHash}, ${d.role})`,
       );
-      return { ok: true, id: res.rows[0]?.super_admin_create_user };
+      const newUserId = res.rows[0]?.super_admin_create_user ?? null;
+      await this.writeAudit(req, 'user.create', 'user', newUserId, d.tenantId, {
+        email: d.email.trim().toLowerCase(),
+        role: d.role,
+      });
+      return { ok: true, id: newUserId };
     } catch (err) {
       if (err instanceof Error && err.message.includes('EMAIL_EXISTS')) {
         throw new BadRequestException('Email tersebut sudah terdaftar.');
@@ -307,7 +405,7 @@ export class SuperAdminController {
   }
 
   @Patch('users/:id')
-  async updateUser(@Param('id') id: string, @Body() body: unknown) {
+  async updateUser(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     const parsed = updateUserSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -353,22 +451,31 @@ export class SuperAdminController {
       );
     }
 
+    await this.writeAudit(req, 'user.update', 'user', id, d.tenantId ?? null, {
+      role: d.role,
+      isActive: d.isActive,
+      passwordReset: Boolean(d.password),
+      briefingRole: d.briefingRole,
+      erpSalesPersonCode: d.erpSalesPersonCode,
+    });
+
     return { ok: true, passwordReset: Boolean(d.password) };
   }
 
   @Delete('users/:id')
-  async deleteUser(@Param('id') id: string) {
+  async deleteUser(@Req() req: AuthRequest, @Param('id') id: string) {
     const res = await this.databaseService.db.execute<{ id: string }>(
       sql`UPDATE users SET deleted_at = NOW(), is_active = FALSE, updated_at = NOW() WHERE id = ${id}::uuid AND deleted_at IS NULL RETURNING id`,
     );
     if (res.rows.length === 0) {
       throw new NotFoundException('User tidak ditemukan.');
     }
+    await this.writeAudit(req, 'user.delete', 'user', id, null, {});
     return { deleted: true, id };
   }
 
   @Patch('plans/:id')
-  async updatePlan(@Param('id') id: string, @Body() body: unknown) {
+  async updatePlan(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
     const parsed = planSchema.partial().safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -387,11 +494,16 @@ export class SuperAdminController {
     if (res.rows.length === 0) {
       throw new NotFoundException('Paket tidak ditemukan.');
     }
+    await this.writeAudit(req, 'plan.update', 'plan', id, null, {
+      name: d.name?.trim(),
+      priceMonthly: d.priceMonthly,
+      quotasUpdated: Boolean(d.quotas),
+    });
     return { ok: true };
   }
 
   @Post('plans')
-  async createPlan(@Body() body: unknown) {
+  async createPlan(@Req() req: AuthRequest, @Body() body: unknown) {
     const parsed = planSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -402,14 +514,21 @@ export class SuperAdminController {
           VALUES (${d.code}, ${d.name.trim()}, ${d.description?.trim() ?? null}, ${d.priceMonthly}, ${JSON.stringify(d.quotas)}::jsonb)
           RETURNING id`,
     );
-    return { ok: true, id: res.rows[0]?.id };
+    const newPlanId = res.rows[0]?.id ?? null;
+    await this.writeAudit(req, 'plan.create', 'plan', newPlanId, null, {
+      code: d.code,
+      name: d.name.trim(),
+      priceMonthly: d.priceMonthly,
+    });
+    return { ok: true, id: newPlanId };
   }
 
   @Delete('plans/:id')
-  async deletePlan(@Param('id') id: string) {
+  async deletePlan(@Req() req: AuthRequest, @Param('id') id: string) {
     await this.databaseService.db.execute(
       sql`DELETE FROM platform_plans WHERE id = ${id}::uuid`,
     );
+    await this.writeAudit(req, 'plan.delete', 'plan', id, null, {});
     return { deleted: true };
   }
 
