@@ -3,7 +3,9 @@
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   Calendar,
+  FileSpreadsheet,
   Image as ImageIcon,
   Plus,
   RefreshCw,
@@ -11,13 +13,70 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
 import type { CtaAction, CtaFallbackMode, CtaType } from '@crm/shared';
 import { AppShell } from '@/components/AppShell';
+import { StatusBadge } from '@/components/StatusBadge';
 import { CampaignStatusBadge } from '@/components/StatusPill';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { WhatsAppText } from '@/components/WhatsAppText';
 import { apiFetch } from '@/lib/api';
+
+type TargetMode = 'all' | 'tags' | 'lead_temperature' | 'deal_stage' | 'excel';
+
+interface TargetAudienceFilter {
+  mode: TargetMode;
+  tags?: string[];
+  temperature?: 'hot' | 'warm' | 'cold';
+  dealStage?: 'all_deals' | 'new' | 'qualified' | 'negotiation' | 'won' | 'lost';
+  customTargets?: Array<{ phone: string; name?: string }>;
+}
+
+interface AudienceOptions {
+  totalOptIn: number;
+  temperatures: { hot: number; warm: number; cold: number };
+  tags: Array<{ name: string; count: number }>;
+  dealStages: Record<string, number>;
+}
+
+interface CampaignReportData {
+  campaign: {
+    id: string;
+    name: string;
+    status: string;
+    scheduledAt?: string | null;
+    createdAt: string;
+    targetFilter: TargetAudienceFilter;
+  };
+  metrics: {
+    totalTargets: number;
+    sentCount: number;
+    failedCount: number;
+    pendingCount: number;
+    ctaClicksCount: number;
+    repliedCount: number;
+    deliveryRatePct: number;
+    ctaClickRatePct: number;
+    replyRatePct: number;
+  };
+  effectiveness: {
+    verdict: 'sangat_tepat' | 'cukup_efektif' | 'perlu_evaluasi' | 'berjalan';
+    verdictLabel: string;
+    recommendation: string;
+  };
+  logs: Array<{
+    id: string;
+    phone: string;
+    status: string;
+    errorReason: string | null;
+    ctaClickedAt: string | null;
+    repliedAt: string | null;
+    sentAt: string | null;
+  }>;
+}
 
 interface CampaignItem {
   id: string;
@@ -39,10 +98,25 @@ interface ChannelOption {
 }
 
 export default function BroadcastsPage() {
+  const { confirmDialog, alertDialog } = useUiFeedback();
   const [campaigns, setCampaigns] = useState<CampaignItem[]>([]);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
+  const [audienceOptions, setAudienceOptions] = useState<AudienceOptions | null>(null);
   const [showWizard, setShowWizard] = useState(false);
   const [step, setStep] = useState(1);
+
+  // Target Segmentation state
+  const [targetMode, setTargetMode] = useState<TargetMode>('all');
+  const [selectedTags, setSelectedTags] = useState<string[]>([]);
+  const [temperature, setTemperature] = useState<'hot' | 'warm' | 'cold'>('hot');
+  const [dealStage, setDealStage] = useState<'all_deals' | 'new' | 'qualified' | 'negotiation' | 'won' | 'lost'>('all_deals');
+  const [excelTargets, setExcelTargets] = useState<Array<{ phone: string; name?: string }>>([]);
+  const [excelFileName, setExcelFileName] = useState('');
+  const [targetPreviewCount, setTargetPreviewCount] = useState<number | null>(null);
+
+  // Report modal state
+  const [reportData, setReportData] = useState<CampaignReportData | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
 
   // Wizard state
   const [name, setName] = useState('');
@@ -98,18 +172,94 @@ export default function BroadcastsPage() {
   });
 
   const loadData = async () => {
-    const [cRes, chRes] = await Promise.all([
+    const [cRes, chRes, audRes] = await Promise.all([
       apiFetch<CampaignItem[]>('/broadcasts'),
       apiFetch<ChannelOption[]>('/channels'),
+      apiFetch<AudienceOptions>('/broadcasts/audience-options').catch(() => null),
     ]);
     setCampaigns(cRes);
     setChannels(chRes);
+    if (audRes) setAudienceOptions(audRes);
     if (!channelId && chRes.length > 0) setChannelId(chRes[0].id);
   };
 
   useEffect(() => {
     void loadData();
   }, []);
+
+  const buildTargetFilter = (): TargetAudienceFilter => ({
+    mode: targetMode,
+    ...(targetMode === 'tags' ? { tags: selectedTags } : {}),
+    ...(targetMode === 'lead_temperature' ? { temperature } : {}),
+    ...(targetMode === 'deal_stage' ? { dealStage } : {}),
+    ...(targetMode === 'excel' ? { customTargets: excelTargets } : {}),
+  });
+
+  useEffect(() => {
+    if (!showWizard) return;
+    const filter = buildTargetFilter();
+    void apiFetch<{ count: number }>('/broadcasts/preview-targets', {
+      method: 'POST',
+      body: JSON.stringify(filter),
+    })
+      .then((res) => setTargetPreviewCount(res.count))
+      .catch(() => setTargetPreviewCount(null));
+  }, [showWizard, targetMode, selectedTags, temperature, dealStage, excelTargets]);
+
+  const handleExcelTargetUpload = async (file: File) => {
+    const buf = await file.arrayBuffer();
+    const wb = XLSX.read(buf, { type: 'array' });
+    const sheet = wb.Sheets[wb.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
+    const parsed: Array<{ phone: string; name?: string }> = [];
+    for (const r of rows) {
+      const rawPhone = String(
+        r.phone ?? r.Phone ?? r.nomor ?? r.Nomor ?? r.whatsapp ?? r.WhatsApp ?? r.hp ?? '',
+      ).trim();
+      const clean = rawPhone.replace(/\D/g, '').replace(/^0/, '62');
+      if (clean.length < 8) continue;
+      const rawName = String(r.name ?? r.Name ?? r.nama ?? r.Nama ?? '').trim();
+      parsed.push({ phone: clean, ...(rawName ? { name: rawName } : {}) });
+    }
+    setExcelTargets(parsed);
+    setExcelFileName(file.name);
+  };
+
+  const formatTargetSummary = (filter: TargetAudienceFilter): string => {
+    if (filter.mode === 'tags') {
+      return filter.tags?.length ? `Grup/Tag: ${filter.tags.join(', ')}` : 'Semua Grup/Tag';
+    }
+    if (filter.mode === 'lead_temperature') {
+      return filter.temperature === 'hot'
+        ? 'Hot Customer (Skor >= 60)'
+        : filter.temperature === 'warm'
+          ? 'Warm Customer (Skor 20-59)'
+          : 'Cold / Pelanggan Baru (Skor < 20)';
+    }
+    if (filter.mode === 'deal_stage') {
+      return `Prospek Pipeline (${filter.dealStage || 'Semua'})`;
+    }
+    if (filter.mode === 'excel') {
+      return `Upload Excel (${excelFileName || `${filter.customTargets?.length ?? 0} nomor`})`;
+    }
+    return 'Seluruh Kontak Aktif (Opt-In)';
+  };
+
+  const openCampaignReport = async (campaignId: string) => {
+    setReportLoading(true);
+    try {
+      const res = await apiFetch<CampaignReportData>(`/broadcasts/${campaignId}/report`);
+      setReportData(res);
+    } catch (err) {
+      await alertDialog({
+        title: 'Gagal Memuat Laporan',
+        message: err instanceof Error ? err.message : 'Laporan kampanye belum dapat dimuat.',
+        variant: 'error',
+      });
+    } finally {
+      setReportLoading(false);
+    }
+  };
 
   const selectedChannel = channels.find((c) => c.id === channelId);
   const isBaileysSelected = selectedChannel?.engineType === 'WHATSAPP_BAILEYS';
@@ -175,6 +325,32 @@ export default function BroadcastsPage() {
   };
 
   const handleLaunchCampaign = async () => {
+    const filter = buildTargetFilter();
+    const targetSummary = formatTargetSummary(filter);
+    const estCount = targetPreviewCount ?? 0;
+
+    if (estCount === 0) {
+      await alertDialog({
+        title: 'Target Penerima Kosong',
+        message: 'Tidak ada kontak yang cocok dengan segmen target yang dipilih. Silakan ubah pilihan target di Langkah 1.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    const confirmed = await confirmDialog({
+      title: scheduleMode === 'scheduled' ? 'Konfirmasi Jadwal Broadcast' : 'Konfirmasi Kirim Broadcast',
+      message:
+        `Kampanye "${name}" akan dikirim melalui ${selectedChannel?.name || 'Channel Aktif'} ke segmen "${targetSummary}" (${estCount} kontak).` +
+        (scheduleMode === 'scheduled' && scheduledAtInput
+          ? ` Dijadwalkan pada ${new Date(scheduledAtInput).toLocaleString('id-ID')}.`
+          : ' Pengiriman akan langsung berjalan ke antrean.'),
+      confirmLabel: scheduleMode === 'scheduled' ? 'Ya, Jadwalkan' : 'Ya, Kirim Sekarang',
+      cancelLabel: 'Periksa Lagi',
+      danger: false,
+    });
+    if (!confirmed) return;
+
     const created = await apiFetch<{ id: string }>('/broadcasts', {
       method: 'POST',
       body: JSON.stringify({
@@ -183,6 +359,7 @@ export default function BroadcastsPage() {
         templateContent: message,
         ctas,
         ctaFallbackMode: fallbackMode,
+        targetFilter: filter,
         media: media
           ? { base64: media.base64, mimeType: media.mimeType, fileName: media.fileName }
           : undefined,
@@ -208,8 +385,8 @@ export default function BroadcastsPage() {
     setScheduleMode('now');
     setNotice(
       scheduleMode === 'scheduled' && scheduledAtInput
-        ? `Kampanye broadcast dijadwalkan untuk ${new Date(scheduledAtInput).toLocaleString('id-ID')}!`
-        : 'Kampanye broadcast berhasil dijadwalkan ke antrean pengiriman!',
+        ? `Kampanye broadcast dijadwalkan untuk ${new Date(scheduledAtInput).toLocaleString('id-ID')} (${estCount} kontak)!`
+        : `Kampanye broadcast berhasil masuk antrean untuk ${estCount} kontak!`,
     );
     await loadData();
   };
@@ -271,7 +448,7 @@ export default function BroadcastsPage() {
             {step === 1 && (
               <div className="space-y-4">
                 <h3 className="text-base font-semibold text-slate-900">
-                  Langkah 1: Nama Kampanye & Target Kontak
+                  Langkah 1: Nama Kampanye &amp; Target Penerima
                 </h3>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -281,13 +458,199 @@ export default function BroadcastsPage() {
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Misal: Promo Akhir Bulan"
-                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-emerald-500"
                   />
                 </div>
-                <p className="rounded-xl bg-slate-50 p-3 text-xs text-slate-600">
-                  Sistem otomatis hanya mengirim ke kontak yang mengizinkan broadcast (Opt-In
-                  aktif).
-                </p>
+
+                <div>
+                  <label className="mb-2 block text-xs font-semibold text-slate-700">
+                    Mau Dikirim ke Siapa? (Pilih Target Kontak)
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {[
+                      {
+                        id: 'all',
+                        title: 'Seluruh Kontak Aktif',
+                        desc: `${audienceOptions?.totalOptIn ?? 0} kontak Opt-In`,
+                      },
+                      {
+                        id: 'tags',
+                        title: 'Grup / Tag Tertentu',
+                        desc: 'Filter berdasarkan label kontak',
+                      },
+                      {
+                        id: 'lead_temperature',
+                        title: 'Suhu Customer (Hot / Warm / Cold)',
+                        desc: 'Sesuai Lead Score interaksi',
+                      },
+                      {
+                        id: 'deal_stage',
+                        title: 'Prospek Pipeline Sales',
+                        desc: 'Kirim ke prospek tahap tertentu',
+                      },
+                      {
+                        id: 'excel',
+                        title: 'Upload File Excel (.xlsx / .csv)',
+                        desc: 'Daftar nomor khusus sekali kirim',
+                      },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTargetMode(opt.id as TargetMode)}
+                        className={`rounded-xl border p-3 text-left transition ${
+                          targetMode === opt.id
+                            ? 'border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold text-slate-900">{opt.title}</div>
+                        <div className="text-[11px] text-slate-500">{opt.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {targetMode === 'tags' && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/60 p-3.5">
+                    <div className="mb-2 text-xs font-semibold text-slate-700">
+                      Pilih Grup / Tag Kontak:
+                    </div>
+                    {audienceOptions && audienceOptions.tags.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {audienceOptions.tags.map((t) => {
+                          const active = selectedTags.includes(t.name);
+                          return (
+                            <button
+                              key={t.name}
+                              type="button"
+                              onClick={() =>
+                                setSelectedTags((prev) =>
+                                  active ? prev.filter((x) => x !== t.name) : [...prev, t.name],
+                                )
+                              }
+                              className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                                active
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              {t.name} ({t.count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs text-slate-500">
+                        Belum ada tag/grup pada kontak. Anda bisa menambahkannya di menu Kontak &amp; Sales.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {targetMode === 'lead_temperature' && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {[
+                      {
+                        id: 'hot',
+                        label: '🔥 Hot Customer',
+                        sub: `Skor >= 60 (${audienceOptions?.temperatures.hot ?? 0})`,
+                      },
+                      {
+                        id: 'warm',
+                        label: '🌤️ Warm',
+                        sub: `Skor 20–59 (${audienceOptions?.temperatures.warm ?? 0})`,
+                      },
+                      {
+                        id: 'cold',
+                        label: '❄️ Cold / Baru',
+                        sub: `Skor < 20 (${audienceOptions?.temperatures.cold ?? 0})`,
+                      },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setTemperature(t.id as 'hot' | 'warm' | 'cold')}
+                        className={`rounded-xl border p-2.5 text-left text-xs transition ${
+                          temperature === t.id
+                            ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                            : 'border-slate-200 bg-white text-slate-700'
+                        }`}
+                      >
+                        <div className="font-semibold">{t.label}</div>
+                        <div className="text-[11px] text-slate-500">{t.sub}</div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {targetMode === 'deal_stage' && (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-700">
+                      Tahap Prospek di Sales Pipeline
+                    </label>
+                    <select
+                      value={dealStage}
+                      onChange={(e) => setDealStage(e.target.value as typeof dealStage)}
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700"
+                    >
+                      <option value="all_deals">
+                        Semua Prospek di Pipeline ({audienceOptions?.dealStages?.all_deals ?? 0})
+                      </option>
+                      <option value="new">
+                        Baru / New ({audienceOptions?.dealStages?.new ?? 0})
+                      </option>
+                      <option value="qualified">
+                        Qualified ({audienceOptions?.dealStages?.qualified ?? 0})
+                      </option>
+                      <option value="negotiation">
+                        Negosiasi ({audienceOptions?.dealStages?.negotiation ?? 0})
+                      </option>
+                      <option value="won">
+                        Sudah Closing / Won ({audienceOptions?.dealStages?.won ?? 0})
+                      </option>
+                    </select>
+                  </div>
+                )}
+
+                {targetMode === 'excel' && (
+                  <div className="rounded-xl border border-dashed border-emerald-300 bg-emerald-50/40 p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-emerald-900">
+                        <FileSpreadsheet className="h-4 w-4 text-emerald-600" />
+                        <span>
+                          {excelFileName
+                            ? `${excelFileName} (${excelTargets.length} nomor valid)`
+                            : 'Pilih File Excel (.xlsx / .csv) berisi kolom nomor & nama'}
+                        </span>
+                      </div>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700">
+                        <Upload className="h-3.5 w-3.5" />
+                        Pilih File Excel
+                        <input
+                          type="file"
+                          accept=".xlsx,.xls,.csv"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) void handleExcelTargetUpload(f);
+                            e.target.value = '';
+                          }}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-emerald-900">
+                    <Users className="h-4 w-4 text-emerald-600" />
+                    Estimasi Target Penerima:
+                  </span>
+                  <span className="font-heading text-sm font-bold text-emerald-700 tabular-nums">
+                    {targetPreviewCount ?? 0} Kontak Cocok
+                  </span>
+                </div>
               </div>
             )}
 
@@ -841,14 +1204,25 @@ export default function BroadcastsPage() {
                           <CampaignStatusBadge status={c.status} />
                         </td>
                         <td className="px-5 py-3.5 text-right">
-                          {c.failedCount > 0 && (
+                          <div className="inline-flex items-center gap-1.5">
                             <button
-                              onClick={() => handleRetryFailed(c.id)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100"
+                              type="button"
+                              onClick={() => openCampaignReport(c.id)}
+                              disabled={reportLoading}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <RefreshCw className="h-3 w-3" /> Kirim Ulang Gagal
+                              <BarChart3 className="h-3.5 w-3.5 text-emerald-600" />
+                              Laporan
                             </button>
-                          )}
+                            {c.failedCount > 0 && (
+                              <button
+                                onClick={() => handleRetryFailed(c.id)}
+                                className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-700 hover:bg-amber-100"
+                              >
+                                <RefreshCw className="h-3 w-3" /> Kirim Ulang Gagal
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -856,6 +1230,155 @@ export default function BroadcastsPage() {
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* Modal / Sheet Laporan Efektivitas Campaign */}
+      {reportData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-end bg-slate-900/50 backdrop-blur-[2px]">
+          <div className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+              <div>
+                <h3 className="font-heading text-base font-bold text-slate-900">
+                  Laporan Efektivitas: {reportData.campaign.name}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Segmen: {formatTargetSummary(reportData.campaign.targetFilter)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReportData(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              {/* Verdict Ketepatan Sasaran */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                    Evaluasi Ketepatan Sasaran
+                  </span>
+                  <StatusBadge
+                    tone={
+                      reportData.effectiveness.verdict === 'sangat_tepat'
+                        ? 'emerald'
+                        : reportData.effectiveness.verdict === 'cukup_efektif'
+                          ? 'sky'
+                          : reportData.effectiveness.verdict === 'perlu_evaluasi'
+                            ? 'amber'
+                            : 'slate'
+                    }
+                  >
+                    {reportData.effectiveness.verdictLabel}
+                  </StatusBadge>
+                </div>
+                <p className="mt-2 text-xs text-slate-700">
+                  {reportData.effectiveness.recommendation}
+                </p>
+              </div>
+
+              {/* 4 Metrik Utama */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5">
+                  <div className="text-[11px] font-medium text-slate-500">Terkirim</div>
+                  <div className="mt-1 font-heading text-xl font-bold text-emerald-700 tabular-nums">
+                    {reportData.metrics.deliveryRatePct}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {reportData.metrics.sentCount}/{reportData.metrics.totalTargets} pesan
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5">
+                  <div className="text-[11px] font-medium text-slate-500">Klik CTA (CTR)</div>
+                  <div className="mt-1 font-heading text-xl font-bold text-sky-700 tabular-nums">
+                    {reportData.metrics.ctaClickRatePct}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {reportData.metrics.ctaClicksCount} klik tombol
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5">
+                  <div className="text-[11px] font-medium text-slate-500">Balasan Masuk</div>
+                  <div className="mt-1 font-heading text-xl font-bold text-indigo-700 tabular-nums">
+                    {reportData.metrics.replyRatePct}%
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {reportData.metrics.repliedCount} kontak balas
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200/80 bg-white p-3.5">
+                  <div className="text-[11px] font-medium text-slate-500">Gagal</div>
+                  <div className="mt-1 font-heading text-xl font-bold text-rose-600 tabular-nums">
+                    {reportData.metrics.failedCount}
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    Pending: {reportData.metrics.pendingCount}
+                  </div>
+                </div>
+              </div>
+
+              {/* Log Pengiriman */}
+              <div className="overflow-hidden rounded-xl border border-slate-200/80">
+                <div className="border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700">
+                  Rincian Log Penerima ({reportData.logs.length} terbaru)
+                </div>
+                <div className="max-h-72 overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 border-b border-slate-200 bg-white text-[11px] font-semibold uppercase text-slate-500">
+                      <tr>
+                        <th className="px-4 py-2">Nomor WA</th>
+                        <th className="px-4 py-2">Status</th>
+                        <th className="px-4 py-2">Waktu / Catatan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {reportData.logs.map((l) => (
+                        <tr key={l.id} className="hover:bg-slate-50/80">
+                          <td className="px-4 py-2.5 font-medium text-slate-900 tabular-nums">
+                            {l.phone}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <StatusBadge
+                              tone={
+                                l.status === 'cta_clicked'
+                                  ? 'sky'
+                                  : l.status === 'sent'
+                                    ? 'emerald'
+                                    : l.status === 'failed'
+                                      ? 'rose'
+                                      : 'slate'
+                              }
+                            >
+                              {l.status === 'cta_clicked'
+                                ? 'Klik CTA'
+                                : l.status === 'sent'
+                                  ? 'Terkirim'
+                                  : l.status === 'failed'
+                                    ? 'Gagal'
+                                    : 'Antrean'}
+                            </StatusBadge>
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500">
+                            {l.errorReason ? (
+                              <span className="text-rose-600">{l.errorReason}</span>
+                            ) : l.sentAt ? (
+                              new Date(l.sentAt).toLocaleString('id-ID')
+                            ) : (
+                              '-'
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       )}

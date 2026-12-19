@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -39,6 +40,39 @@ export class BroadcastMediaDto {
   fileName!: string;
 }
 
+export class CustomTargetItemDto {
+  @IsString()
+  phone!: string;
+
+  @IsOptional()
+  @IsString()
+  name?: string;
+}
+
+export class TargetAudienceFilterDto {
+  @IsIn(['all', 'tags', 'lead_temperature', 'deal_stage', 'excel'])
+  mode!: 'all' | 'tags' | 'lead_temperature' | 'deal_stage' | 'excel';
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsOptional()
+  @IsIn(['hot', 'warm', 'cold'])
+  temperature?: 'hot' | 'warm' | 'cold';
+
+  @IsOptional()
+  @IsIn(['all_deals', 'new', 'qualified', 'negotiation', 'won', 'lost'])
+  dealStage?: 'all_deals' | 'new' | 'qualified' | 'negotiation' | 'won' | 'lost';
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => CustomTargetItemDto)
+  customTargets?: CustomTargetItemDto[];
+}
+
 export class CreateCampaignDto {
   @IsString()
   name!: string;
@@ -62,6 +96,11 @@ export class CreateCampaignDto {
   @ValidateNested()
   @Type(() => BroadcastMediaDto)
   media?: BroadcastMediaDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TargetAudienceFilterDto)
+  targetFilter?: TargetAudienceFilterDto;
 
   @IsOptional()
   @IsString()
@@ -90,6 +129,11 @@ export class UpdateCampaignDto {
   @ValidateNested()
   @Type(() => BroadcastMediaDto)
   media?: BroadcastMediaDto;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TargetAudienceFilterDto)
+  targetFilter?: TargetAudienceFilterDto;
 
   @IsOptional()
   @IsString()

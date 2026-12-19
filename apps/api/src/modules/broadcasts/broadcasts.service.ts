@@ -6,15 +6,19 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   BroadcastLogStatus,
   CampaignStatus,
   QUEUE_OUTBOUND_BROADCAST,
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { broadcastCampaigns, broadcastLogs, contacts } from '../../database/schema';
-import { CreateCampaignDto, UpdateCampaignDto } from './dto/broadcast.dto';
+import { broadcastCampaigns, broadcastLogs, contacts, salesDeals } from '../../database/schema';
+import {
+  CreateCampaignDto,
+  type TargetAudienceFilterDto,
+  UpdateCampaignDto,
+} from './dto/broadcast.dto';
 
 export interface BroadcastJobData {
   tenantId: string;
@@ -46,7 +50,194 @@ export class BroadcastsService implements OnModuleDestroy {
 
   async list(tenantId: string) {
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx.select().from(broadcastCampaigns);
+      return tx.select().from(broadcastCampaigns).orderBy(desc(broadcastCampaigns.createdAt));
+    });
+  }
+
+  private async resolveTargetContacts(
+    tx: Parameters<Parameters<DatabaseService['runInTenantTransaction']>[1]>[0],
+    targetFilter?: TargetAudienceFilterDto,
+  ): Promise<
+    Array<{
+      contactId: string | null;
+      phone: string;
+      name: string | null;
+      leadScore: number;
+      tags: string[];
+      metadata: Record<string, unknown>;
+    }>
+  > {
+    const allOptIn = await tx
+      .select()
+      .from(contacts)
+      .where(eq(contacts.optInBroadcast, true));
+
+    if (!targetFilter || targetFilter.mode === 'all') {
+      return allOptIn.map((c) => ({
+        contactId: c.id,
+        phone: c.phone,
+        name: c.name,
+        leadScore: c.leadScore,
+        tags: c.tags ?? [],
+        metadata: (c.metadata as Record<string, unknown>) ?? {},
+      }));
+    }
+
+    if (targetFilter.mode === 'excel') {
+      const byPhone = new Map(allOptIn.map((c) => [c.phone.replace(/\D/g, ''), c]));
+      const seen = new Set<string>();
+      const out: Array<{
+        contactId: string | null;
+        phone: string;
+        name: string | null;
+        leadScore: number;
+        tags: string[];
+        metadata: Record<string, unknown>;
+      }> = [];
+      for (const item of targetFilter.customTargets ?? []) {
+        const clean = item.phone.replace(/\D/g, '').replace(/^0/, '62');
+        if (clean.length < 8 || seen.has(clean)) continue;
+        seen.add(clean);
+        const existing = byPhone.get(clean);
+        out.push({
+          contactId: existing?.id ?? null,
+          phone: clean,
+          name: item.name?.trim() || existing?.name || null,
+          leadScore: existing?.leadScore ?? 0,
+          tags: existing?.tags ?? [],
+          metadata: (existing?.metadata as Record<string, unknown>) ?? {},
+        });
+      }
+      return out;
+    }
+
+    if (targetFilter.mode === 'tags') {
+      const wanted = new Set((targetFilter.tags ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean));
+      const matched =
+        wanted.size === 0
+          ? allOptIn
+          : allOptIn.filter((c) => (c.tags ?? []).some((t) => wanted.has(t.toLowerCase())));
+      return matched.map((c) => ({
+        contactId: c.id,
+        phone: c.phone,
+        name: c.name,
+        leadScore: c.leadScore,
+        tags: c.tags ?? [],
+        metadata: (c.metadata as Record<string, unknown>) ?? {},
+      }));
+    }
+
+    if (targetFilter.mode === 'lead_temperature') {
+      const temp = targetFilter.temperature ?? 'hot';
+      const matched = allOptIn.filter((c) => {
+        if (temp === 'hot') return c.leadScore >= 60;
+        if (temp === 'warm') return c.leadScore >= 20 && c.leadScore < 60;
+        return c.leadScore < 20;
+      });
+      return matched.map((c) => ({
+        contactId: c.id,
+        phone: c.phone,
+        name: c.name,
+        leadScore: c.leadScore,
+        tags: c.tags ?? [],
+        metadata: (c.metadata as Record<string, unknown>) ?? {},
+      }));
+    }
+
+    if (targetFilter.mode === 'deal_stage') {
+      const stage = targetFilter.dealStage ?? 'all_deals';
+      const dealRows =
+        stage === 'all_deals'
+          ? await tx.select({ contactId: salesDeals.contactId }).from(salesDeals)
+          : await tx
+              .select({ contactId: salesDeals.contactId })
+              .from(salesDeals)
+              .where(eq(salesDeals.stage, stage));
+      const dealContactIds = new Set(dealRows.map((d) => d.contactId));
+      const matched = allOptIn.filter((c) => dealContactIds.has(c.id));
+      return matched.map((c) => ({
+        contactId: c.id,
+        phone: c.phone,
+        name: c.name,
+        leadScore: c.leadScore,
+        tags: c.tags ?? [],
+        metadata: (c.metadata as Record<string, unknown>) ?? {},
+      }));
+    }
+
+    return [];
+  }
+
+  async getAudienceOptions(tenantId: string) {
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [allOptIn, dealRows] = await Promise.all([
+        tx
+          .select({
+            id: contacts.id,
+            leadScore: contacts.leadScore,
+            tags: contacts.tags,
+          })
+          .from(contacts)
+          .where(eq(contacts.optInBroadcast, true)),
+        tx.select({ contactId: salesDeals.contactId, stage: salesDeals.stage }).from(salesDeals),
+      ]);
+
+      const tagCounts = new Map<string, number>();
+      let hot = 0;
+      let warm = 0;
+      let cold = 0;
+      const optInSet = new Set(allOptIn.map((c) => c.id));
+
+      for (const c of allOptIn) {
+        if (c.leadScore >= 60) hot += 1;
+        else if (c.leadScore >= 20) warm += 1;
+        else cold += 1;
+
+        for (const tag of c.tags ?? []) {
+          if (!tag) continue;
+          tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+        }
+      }
+
+      const stageSets: Record<string, Set<string>> = {
+        all_deals: new Set(),
+        new: new Set(),
+        qualified: new Set(),
+        negotiation: new Set(),
+        won: new Set(),
+        lost: new Set(),
+      };
+      for (const d of dealRows) {
+        if (!optInSet.has(d.contactId)) continue;
+        stageSets.all_deals.add(d.contactId);
+        if (stageSets[d.stage]) stageSets[d.stage].add(d.contactId);
+      }
+
+      return {
+        totalOptIn: allOptIn.length,
+        temperatures: { hot, warm, cold },
+        tags: Array.from(tagCounts.entries())
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count),
+        dealStages: Object.fromEntries(
+          Object.entries(stageSets).map(([k, s]) => [k, s.size]),
+        ),
+      };
+    });
+  }
+
+  async previewTargets(tenantId: string, targetFilter?: TargetAudienceFilterDto) {
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const resolved = await this.resolveTargetContacts(tx, targetFilter);
+      return {
+        count: resolved.length,
+        sample: resolved.slice(0, 5).map((r) => ({
+          name: r.name,
+          phone: r.phone,
+          leadScore: r.leadScore,
+          tags: r.tags,
+        })),
+      };
     });
   }
 
@@ -65,11 +256,12 @@ export class BroadcastsService implements OnModuleDestroy {
           status: CampaignStatus.DRAFT,
           templateContent: dto.templateContent,
           ctaPayload:
-            dto.ctas || dto.media
+            dto.ctas || dto.media || dto.targetFilter
               ? {
                   ctas: dto.ctas ?? [],
                   mode: dto.ctaFallbackMode ?? 'NUMBERED_TEXT',
                   ...(dto.media ? { media: dto.media } : {}),
+                  ...(dto.targetFilter ? { targetFilter: dto.targetFilter } : {}),
                 }
               : null,
           scheduledAt: validSchedule,
@@ -107,11 +299,12 @@ export class BroadcastsService implements OnModuleDestroy {
           name: dto.name ?? existing.name,
           templateContent: dto.templateContent ?? existing.templateContent,
           ctaPayload:
-            dto.ctas || dto.media
+            dto.ctas || dto.media || dto.targetFilter
               ? {
                   ...(existing.ctaPayload ?? {}),
                   ...(dto.ctas ? { ctas: dto.ctas } : {}),
                   ...(dto.media ? { media: dto.media } : {}),
+                  ...(dto.targetFilter ? { targetFilter: dto.targetFilter } : {}),
                 }
               : existing.ctaPayload,
           ...(validSchedule !== undefined ? { scheduledAt: validSchedule } : {}),
@@ -138,27 +331,24 @@ export class BroadcastsService implements OnModuleDestroy {
           throw new NotFoundException('Kampanye broadcast tidak ditemukan.');
         }
 
-        // Only contacts with opt_in_broadcast = true
-        const optedInContacts = await tx
-          .select()
-          .from(contacts)
-          .where(eq(contacts.optInBroadcast, true));
+        const targetFilter = camp.ctaPayload?.targetFilter as TargetAudienceFilterDto | undefined;
+        const resolvedTargets = await this.resolveTargetContacts(tx, targetFilter);
 
-        if (optedInContacts.length === 0) {
+        if (resolvedTargets.length === 0) {
           throw new BadRequestException(
-            'Tidak ada kontak aktif yang mengizinkan broadcast (opt-in).',
+            'Tidak ada kontak aktif (opt-in) yang cocok dengan segmen target yang dipilih.',
           );
         }
 
         const insertedLogs = await tx
           .insert(broadcastLogs)
           .values(
-            optedInContacts.map((c) => ({
+            resolvedTargets.map((t) => ({
               tenantId,
               campaignId,
-              contactId: c.id,
+              contactId: t.contactId,
               channelId: camp.channelId ?? null,
-              phone: c.phone,
+              phone: t.phone,
               status: BroadcastLogStatus.PENDING,
             })),
           )
@@ -181,21 +371,21 @@ export class BroadcastsService implements OnModuleDestroy {
           })
           .where(eq(broadcastCampaigns.id, campaignId));
 
-        const contactMap = new Map(optedInContacts.map((c) => [c.id, c]));
+        const targetByPhone = new Map(resolvedTargets.map((t) => [t.phone, t]));
         return {
           campaign: camp,
           delayMs: computedDelay,
           nextStatus: targetStatus,
           logsToEnqueue: insertedLogs.map((log, idx) => {
-            const c = log.contactId ? contactMap.get(log.contactId) : undefined;
+            const t = targetByPhone.get(log.phone);
             return {
               tenantId,
               campaignId,
               logId: log.id,
               contactId: log.contactId,
               phone: log.phone,
-              contactName: c?.name ?? null,
-              contactMetadata: (c?.metadata as Record<string, unknown>) ?? {},
+              contactName: t?.name ?? null,
+              contactMetadata: t?.metadata ?? {},
               indexInBatch: idx + 1,
             };
           }),
@@ -289,6 +479,110 @@ export class BroadcastsService implements OnModuleDestroy {
       campaignId,
       requeuedCount: failedJobs.length,
     };
+  }
+
+  async getCampaignReport(tenantId: string, campaignId: string) {
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [campaign] = await tx
+        .select()
+        .from(broadcastCampaigns)
+        .where(eq(broadcastCampaigns.id, campaignId))
+        .limit(1);
+
+      if (!campaign) {
+        throw new NotFoundException('Kampanye broadcast tidak ditemukan.');
+      }
+
+      const logs = await tx
+        .select({
+          id: broadcastLogs.id,
+          phone: broadcastLogs.phone,
+          status: broadcastLogs.status,
+          errorReason: broadcastLogs.errorReason,
+          ctaClickedAt: broadcastLogs.ctaClickedAt,
+          repliedAt: broadcastLogs.repliedAt,
+          sentAt: broadcastLogs.sentAt,
+          createdAt: broadcastLogs.createdAt,
+        })
+        .from(broadcastLogs)
+        .where(eq(broadcastLogs.campaignId, campaignId))
+        .orderBy(desc(broadcastLogs.createdAt))
+        .limit(100);
+
+      const totalTargets = campaign.totalTargets || logs.length;
+      const deliveredCount = logs.filter(
+        (l) => l.status === BroadcastLogStatus.SENT || l.status === BroadcastLogStatus.CTA_CLICKED,
+      ).length;
+      const sentCount = Math.max(campaign.sentCount, deliveredCount);
+      const failedCount = Math.max(
+        campaign.failedCount,
+        logs.filter((l) => l.status === BroadcastLogStatus.FAILED).length,
+      );
+      const pendingCount = Math.max(0, totalTargets - sentCount - failedCount);
+      const ctaClicksCount = logs.filter(
+        (l) => Boolean(l.ctaClickedAt) || l.status === BroadcastLogStatus.CTA_CLICKED,
+      ).length;
+      const repliedCount = logs.filter((l) => Boolean(l.repliedAt)).length;
+
+      const deliveryRatePct =
+        totalTargets > 0 ? Math.round((sentCount / totalTargets) * 100) : 0;
+      const ctaClickRatePct = sentCount > 0 ? Math.round((ctaClicksCount / sentCount) * 100) : 0;
+      const replyRatePct = sentCount > 0 ? Math.round((repliedCount / sentCount) * 100) : 0;
+
+      let verdict: 'sangat_tepat' | 'cukup_efektif' | 'perlu_evaluasi' | 'berjalan' = 'berjalan';
+      let verdictLabel = 'Masih Berjalan / Terjadwal';
+      let recommendation =
+        'Kampanye masih dalam antrean atau proses pengiriman. Pantau kembali setelah seluruh pesan terkirim.';
+
+      if (sentCount > 0 && pendingCount === 0) {
+        if (ctaClickRatePct >= 15 || replyRatePct >= 20) {
+          verdict = 'sangat_tepat';
+          verdictLabel = 'Sangat Tepat Sasaran';
+          recommendation =
+            'Respons dan klik CTA sangat tinggi! Pertahankan segmen target dan gaya penawaran pada kampanye ini.';
+        } else if (ctaClickRatePct >= 5 || replyRatePct >= 8 || deliveryRatePct >= 85) {
+          verdict = 'cukup_efektif';
+          verdictLabel = 'Cukup Efektif';
+          recommendation =
+            'Pengiriman lancar dan ada interaksi. Untuk hasil lebih tinggi, coba kirim ke segmen Hot/Warm atau pertajam tombol CTA.';
+        } else {
+          verdict = 'perlu_evaluasi';
+          verdictLabel = 'Perlu Evaluasi Target / Konten';
+          recommendation =
+            'Klik CTA dan balasan masih rendah. Pertimbangkan memfilter target lebih spesifik (Tag/Prospek Hot) atau ubah penawaran pesan.';
+        }
+      }
+
+      return {
+        campaign: {
+          id: campaign.id,
+          name: campaign.name,
+          status: campaign.status,
+          scheduledAt: campaign.scheduledAt,
+          createdAt: campaign.createdAt,
+          targetFilter: (campaign.ctaPayload?.targetFilter as TargetAudienceFilterDto | undefined) ?? {
+            mode: 'all',
+          },
+        },
+        metrics: {
+          totalTargets,
+          sentCount,
+          failedCount,
+          pendingCount,
+          ctaClicksCount,
+          repliedCount,
+          deliveryRatePct,
+          ctaClickRatePct,
+          replyRatePct,
+        },
+        effectiveness: {
+          verdict,
+          verdictLabel,
+          recommendation,
+        },
+        logs,
+      };
+    });
   }
 
   async onModuleDestroy(): Promise<void> {

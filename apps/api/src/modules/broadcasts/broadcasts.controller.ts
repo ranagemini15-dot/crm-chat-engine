@@ -14,7 +14,7 @@ import type { RequestWithTenant } from '../../common/tenant-context.middleware';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { BroadcastsService } from './broadcasts.service';
-import { CreateCampaignDto, UpdateCampaignDto } from './dto/broadcast.dto';
+import { CreateCampaignDto, TargetAudienceFilterDto, UpdateCampaignDto } from './dto/broadcast.dto';
 
 @Controller('broadcasts')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -32,6 +32,21 @@ export class BroadcastsController {
   @Get()
   list(@Req() req: RequestWithTenant) {
     return this.broadcastsService.list(this.requireTenantId(req));
+  }
+
+  @Get('audience-options')
+  getAudienceOptions(@Req() req: RequestWithTenant) {
+    return this.broadcastsService.getAudienceOptions(this.requireTenantId(req));
+  }
+
+  @Post('preview-targets')
+  previewTargets(@Req() req: RequestWithTenant, @Body() dto: TargetAudienceFilterDto) {
+    return this.broadcastsService.previewTargets(this.requireTenantId(req), dto);
+  }
+
+  @Get(':id/report')
+  getCampaignReport(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.getCampaignReport(this.requireTenantId(req), id);
   }
 
   @Post()
