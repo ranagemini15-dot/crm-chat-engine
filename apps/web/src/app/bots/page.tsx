@@ -251,6 +251,7 @@ export default function BotsStudioPage() {
   // Intent Rules & Universal Gallery Modals
   const [showIntentsModal, setShowIntentsModal] = useState(false);
   const [showGlobalGallery, setShowGlobalGallery] = useState(false);
+  const [detailMediaItem, setDetailMediaItem] = useState<BotMediaItem | null>(null);
   const [mediaScope, setMediaScope] = useState<string>('all');
   const [intentRules, setIntentRules] = useState<IntentRuleItem[]>([]);
   const [intentName, setIntentName] = useState('');
@@ -1469,17 +1470,49 @@ export default function BotsStudioPage() {
             }}
           />
         ) : (
-          <div className="space-y-2.5">
+          <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
             {visibleMedia.map((item) => (
               <div
                 key={item.id}
-                className="flex items-center justify-between rounded-xl border border-gray-200 p-4 dark:border-neutral-700"
+                className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-4 shadow-xs transition hover:border-emerald-300 dark:border-neutral-700 dark:bg-neutral-800/80"
               >
                 <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-gray-900 dark:text-white">
-                      {item.title}
-                    </span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${
+                          item.mediaType === 'image'
+                            ? 'bg-emerald-50 text-emerald-600'
+                            : 'bg-blue-50 text-blue-600'
+                        }`}
+                      >
+                        {item.mediaType === 'image' ? (
+                          <ImageIcon className="h-4 w-4" />
+                        ) : (
+                          <FileText className="h-4 w-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <h4 className="truncate text-sm font-semibold text-gray-900 dark:text-white">
+                          {item.title}
+                        </h4>
+                        <div className="truncate text-[11px] text-gray-500">{item.fileName}</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMediaActive(item)}
+                      className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        item.isActive
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-gray-100 text-gray-600'
+                      }`}
+                    >
+                      {item.isActive ? 'Aktif' : 'Nonaktif'}
+                    </button>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
                       {item.mediaType === 'image' ? 'Gambar' : 'PDF'}
                     </span>
@@ -1492,43 +1525,44 @@ export default function BotsStudioPage() {
                     >
                       {item.botRole === 'all' ? 'Universal (Semua Bot)' : `Khusus ${item.botRole}`}
                     </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                        item.aiSummary
+                          ? 'bg-blue-50 text-blue-700'
+                          : 'bg-amber-50 text-amber-700'
+                      }`}
+                    >
+                      {item.aiSummary ? '✓ Dipelajari AI' : 'Belum Dipelajari'}
+                    </span>
                   </div>
-                  <div className="mt-0.5 text-xs text-gray-500">
-                    {item.fileName}
-                    {item.fallbackUrl ? ` • Link: ${item.fallbackUrl}` : ''}
-                  </div>
+
                   {item.description && (
-                    <p className="mt-1 text-[11px] text-gray-500">{item.description}</p>
-                  )}
-                  {item.aiSummary && (
-                    <div className="mt-2 rounded-lg bg-emerald-50/70 px-3 py-2 text-[11px] leading-relaxed text-emerald-900">
-                      <span className="font-semibold">Dipelajari Bot: </span>
-                      {item.aiSummary}
-                    </div>
+                    <p className="mt-2 line-clamp-2 text-[11px] text-gray-500">
+                      {item.description}
+                    </p>
                   )}
                 </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+
+                <div className="mt-4 flex items-center justify-between gap-2 border-t border-gray-100 pt-3 dark:border-neutral-700">
+                  <button
+                    type="button"
+                    onClick={() => setDetailMediaItem(item)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-[11px] font-semibold text-blue-700 hover:bg-blue-100"
+                  >
+                    <Eye className="h-3.5 w-3.5" />
+                    Lihat Detail AI
+                  </button>
                   <button
                     type="button"
                     onClick={() => handleRelearnMedia(item.id)}
-                    className="rounded-lg bg-gray-100 px-2.5 py-1 text-[11px] font-medium text-gray-700 hover:bg-gray-200"
+                    className="rounded-lg bg-gray-100 px-2.5 py-1.5 text-[11px] font-medium text-gray-700 hover:bg-gray-200 dark:bg-neutral-700 dark:text-neutral-200"
                   >
                     Pelajari Ulang
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleToggleMediaActive(item)}
-                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
-                      item.isActive
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : 'bg-gray-100 text-gray-600'
-                    }`}
-                  >
-                    {item.isActive ? 'Aktif' : 'Nonaktif'}
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => handleDeleteMedia(item.id)}
+                    title="Hapus File"
                     className="rounded-lg p-1.5 text-gray-400 hover:bg-rose-50 hover:text-rose-600"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -3192,6 +3226,91 @@ export default function BotsStudioPage() {
                   ))
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: Detail Hasil Pembelajaran / Ekstrak AI untuk File Galeri */}
+      {detailMediaItem && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-neutral-800">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                    {detailMediaItem.title}
+                  </h3>
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                    {detailMediaItem.mediaType === 'image' ? 'Gambar' : 'PDF'}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                      detailMediaItem.isActive
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-gray-100 text-gray-600'
+                    }`}
+                  >
+                    {detailMediaItem.isActive ? 'Aktif' : 'Nonaktif'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {detailMediaItem.fileName}
+                  {detailMediaItem.fallbackUrl ? ` • Link: ${detailMediaItem.fallbackUrl}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailMediaItem(null)}
+                className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              {detailMediaItem.description && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-700 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200">
+                  <span className="font-semibold">Keterangan: </span>
+                  {detailMediaItem.description}
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1.5 text-xs font-bold text-slate-800 dark:text-neutral-200">
+                  Hasil Pembelajaran &amp; Ekstraksi AI:
+                </div>
+                {detailMediaItem.aiSummary ? (
+                  <div className="whitespace-pre-wrap rounded-xl border border-emerald-200 bg-emerald-50/60 p-4 leading-relaxed text-emerald-950 dark:border-emerald-900/40 dark:bg-emerald-950/20 dark:text-emerald-100">
+                    {detailMediaItem.aiSummary}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-slate-500">
+                    File ini belum memiliki ringkasan ekstraksi AI. Klik &quot;Pelajari Ulang&quot;
+                    untuk mengekstrak isi dokumen secara multimodal.
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-6 py-3.5 dark:border-neutral-800">
+              <button
+                type="button"
+                onClick={() => {
+                  void handleRelearnMedia(detailMediaItem.id);
+                  setDetailMediaItem(null);
+                }}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Pelajari Ulang AI
+              </button>
+              <button
+                type="button"
+                onClick={() => setDetailMediaItem(null)}
+                className="rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+              >
+                Tutup
+              </button>
             </div>
           </div>
         </div>
