@@ -26,14 +26,25 @@ export function StatCard({
     indigo: 'bg-indigo-50 text-indigo-600 ring-indigo-600/10',
   };
 
+  const barTone: Record<NonNullable<typeof accent>, string> = {
+    emerald: 'bg-emerald-600',
+    sky: 'bg-sky-500',
+    amber: 'bg-amber-500',
+    rose: 'bg-rose-500',
+    indigo: 'bg-indigo-500',
+  };
+
   return (
     <div className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:border-slate-300/80">
       <div className="flex items-center justify-between gap-3">
-        <span className="text-xs font-medium text-slate-500">{label}</span>
+        <div className="flex items-center gap-2">
+          <span className={`h-4 w-1 rounded-r-full ${barTone[accent]}`} />
+          <span className="text-xs font-semibold text-slate-600">{label}</span>
+        </div>
         <span
-          className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ring-1 ${iconTone[accent]}`}
+          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 ${iconTone[accent]}`}
         >
-          <Icon className="h-5 w-5" strokeWidth={1.75} />
+          <Icon className="h-4 w-4" strokeWidth={1.75} />
         </span>
       </div>
       <div className="mt-3 flex items-baseline justify-between gap-2">

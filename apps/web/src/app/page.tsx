@@ -16,6 +16,11 @@ import {
   Users,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import {
+  CardSectionHeader,
+  DotMatrixBarChart,
+  SegmentedDonutChart,
+} from '@/components/AnalyticsCharts';
 import { EmptyState } from '@/components/EmptyState';
 import { PageHeader } from '@/components/PageHeader';
 import { StatCard } from '@/components/StatCard';
@@ -250,115 +255,146 @@ export default function DashboardPage() {
           </div>
         )}
 
-        {/* Qontak-Style AI Resolution & Sales Pipeline Analytics */}
-        {data?.aiAnalytics && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
-              <div className="flex items-center justify-between text-xs font-semibold text-gray-500">
-                <span>AI RESOLUTION RATE</span>
-                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-emerald-700 tabular-nums">
-                  {data.aiAnalytics.aiResolutionRate}%
-                </span>
-              </div>
-              <div className="mt-2.5 text-xl font-bold tabular-nums text-gray-900 dark:text-white">
-                {data.aiAnalytics.aiHandledCount} / {data.aiAnalytics.totalConversations} Chat
-              </div>
-              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-100">
-                <div
-                  className="h-full rounded-full bg-emerald-600 transition-all"
-                  style={{ width: `${data.aiAnalytics.aiResolutionRate}%` }}
+        {/* Planix-Inspired Bento Analytics Row (12 Cols) */}
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+          {/* Aktivitas Broadcast & Pesan (6 Cols) */}
+          <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-6">
+            <CardSectionHeader
+              title="Aktivitas Pengiriman Broadcast"
+              subtitle="Volume pesan terkirim per kampanye terbaru"
+              right={
+                <Link
+                  href="/reports"
+                  className="text-xs font-semibold text-emerald-600 hover:text-emerald-700"
+                >
+                  Analisa Lengkap →
+                </Link>
+              }
+            />
+            <div className="p-5">
+              {data && data.recentBroadcasts.length > 0 ? (
+                <DotMatrixBarChart
+                  items={data.recentBroadcasts
+                    .slice(0, 8)
+                    .reverse()
+                    .map((c, idx, arr) => ({
+                      label: c.name.slice(0, 10),
+                      value: c.sentCount,
+                      highlight: idx === arr.length - 1,
+                    }))}
                 />
-              </div>
-              <p className="mt-2 text-[11px] text-gray-500">
-                {data.aiAnalytics.handoverCount} chat dialihkan ke Admin manusia.
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
-              <div className="text-xs font-semibold text-gray-500">TIKET LIVE CHAT</div>
-              <div className="mt-2.5 flex items-baseline gap-4">
-                <div>
-                  <span className="text-xl font-bold tabular-nums text-amber-600">
-                    {data.aiAnalytics.openTickets}
-                  </span>
-                  <span className="ml-1.5 text-xs text-gray-500">Open / Pending</span>
-                </div>
-                <div>
-                  <span className="text-xl font-bold tabular-nums text-emerald-600">
-                    {data.aiAnalytics.resolvedTickets}
-                  </span>
-                  <span className="ml-1.5 text-xs text-gray-500">Resolved</span>
-                </div>
-              </div>
-              <Link
-                href="/inbox"
-                className="mt-3 inline-block text-xs font-semibold text-emerald-700 hover:underline"
-              >
-                Buka Live Chat &amp; Tiket →
-              </Link>
-            </div>
-
-            <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
-              <div className="text-xs font-semibold text-gray-500">NILAI PIPELINE SALES</div>
-              <div className="mt-2.5 text-xl font-bold tabular-nums text-gray-900 dark:text-white">
-                Rp {data.aiAnalytics.pipelineTotalValue.toLocaleString('id-ID')}
-              </div>
-              <p className="mt-2 text-[11px] text-gray-500">
-                {data.aiAnalytics.wonDealsCount} transaksi berhasil closing (Won).
-              </p>
+              ) : (
+                <EmptyState
+                  icon={Megaphone}
+                  title="Belum Ada Grafik Broadcast"
+                  description="Buat kampanye broadcast pertama Anda untuk melihat statistik pengiriman di sini."
+                  actionLabel="+ Buat Broadcast"
+                  actionHref="/broadcasts"
+                />
+              )}
             </div>
           </div>
-        )}
 
-        {/* Quick Workflow Cards (Preline Action Strip) */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {[
-            {
-              href: '/inbox',
-              title: 'Live Chat & Handover',
-              desc: 'Balas chat pelanggan atau ambil alih dari AI',
-              icon: MessageSquare,
-            },
-            {
-              href: '/bots',
-              title: 'Otak AI (Bot Studio)',
-              desc: 'Buat bot baru, unggah PDF & hubungkan database',
-              icon: Bot,
-            },
-            {
-              href: '/broadcasts',
-              title: 'Kirim Broadcast Aman',
-              desc: 'Wizard bertahap dengan jeda anti-ban & CTA',
-              icon: Megaphone,
-            },
-            {
-              href: '/integrations',
-              title: 'Integrasi POS / ERP',
-              desc: 'Kirim nota PDF & invoice otomatis via API',
-              icon: Plug,
-            },
-          ].map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.href}
-                href={card.href}
-                className="group flex items-start gap-3.5 rounded-xl border border-gray-200 bg-white p-4 shadow-sm transition hover:border-emerald-400 dark:border-neutral-800 dark:bg-neutral-800"
-              >
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-700 group-hover:bg-emerald-50 group-hover:text-emerald-600 dark:bg-neutral-700 dark:text-neutral-200">
-                  <Icon className="h-4 w-4" />
+          {/* Ringkasan Penanganan Chat (3 Cols) */}
+          <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-3">
+            <CardSectionHeader
+              title="Ringkasan Penanganan"
+              subtitle="Porsi AI vs Admin"
+            />
+            <div className="flex flex-1 items-center justify-center p-5">
+              <SegmentedDonutChart
+                totalLabel="AI Resolution"
+                totalValue={`${data?.aiAnalytics?.aiResolutionRate ?? 0}%`}
+                segments={[
+                  {
+                    label: 'AI Bot',
+                    value: data?.aiAnalytics?.aiHandledCount ?? 0,
+                    color: '#059669',
+                    dotClass: 'bg-emerald-600',
+                  },
+                  {
+                    label: 'Butuh Admin',
+                    value: data?.aiAnalytics?.handoverCount ?? 0,
+                    color: '#F59E0B',
+                    dotClass: 'bg-amber-500',
+                  },
+                  {
+                    label: 'Resolved',
+                    value: data?.aiAnalytics?.resolvedTickets ?? 0,
+                    color: '#0EA5E9',
+                    dotClass: 'bg-sky-500',
+                  },
+                ]}
+              />
+            </div>
+          </div>
+
+          {/* Ringkasan Pipeline & Tugas (3 Cols) */}
+          <div className="flex flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-3">
+            <CardSectionHeader
+              title="Pipeline & Tugas"
+              subtitle="Aksi cepat operasional"
+              right={
+                <Link
+                  href="/contacts"
+                  className="text-xs font-semibold text-emerald-600 hover:text-emerald-700"
+                >
+                  Pipeline →
+                </Link>
+              }
+            />
+            <div className="flex flex-1 flex-col justify-between gap-4 p-5">
+              <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
+                  Nilai Pipeline Sales
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-gray-900 dark:text-neutral-100">
-                    {card.title}
-                  </div>
-                  <div className="mt-0.5 text-xs text-gray-500 dark:text-neutral-400">
-                    {card.desc}
-                  </div>
+                <div className="mt-1 font-heading text-xl font-bold text-slate-900 tabular-nums">
+                  Rp {(data?.aiAnalytics?.pipelineTotalValue ?? 0).toLocaleString('id-ID')}
                 </div>
-              </Link>
-            );
-          })}
+                <div className="mt-0.5 text-[11px] text-slate-600 tabular-nums">
+                  {data?.aiAnalytics?.wonDealsCount ?? 0} transaksi closing (Won)
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {[
+                  {
+                    href: '/inbox',
+                    title: 'Live Chat & Handover',
+                    sub: `${data?.aiAnalytics?.openTickets ?? 0} tiket aktif`,
+                    icon: MessageSquare,
+                  },
+                  {
+                    href: '/bots',
+                    title: 'Otak AI (3 Bot)',
+                    sub: `${bots.filter((b) => b.isActive).length} bot aktif`,
+                    icon: Bot,
+                  },
+                  {
+                    href: '/integrations',
+                    title: 'Integrasi POS / ERP',
+                    sub: 'Nota & Webhook otomatis',
+                    icon: Plug,
+                  },
+                ].map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-2 text-xs transition hover:border-emerald-200 hover:bg-slate-50/80"
+                    >
+                      <span className="flex items-center gap-2.5 font-medium text-slate-800">
+                        <Icon className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />
+                        {item.title}
+                      </span>
+                      <span className="text-[11px] text-slate-500 tabular-nums">{item.sub}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Bottom 2 Preline Cards / Tables */}

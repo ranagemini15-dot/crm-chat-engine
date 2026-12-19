@@ -11,6 +11,17 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import {
+  CardSectionHeader,
+  CompletionProgressPill,
+  DotMatrixBarChart,
+  SegmentedDonutChart,
+} from '@/components/AnalyticsCharts';
+import { EmptyState } from '@/components/EmptyState';
+import { PageHeader } from '@/components/PageHeader';
+import { StatCard } from '@/components/StatCard';
+import { StatusBadge } from '@/components/StatusBadge';
+import { CardGridSkeleton, TableSkeleton } from '@/components/TableSkeleton';
 import { apiFetch } from '@/lib/api';
 
 interface ReportOverview {
@@ -102,228 +113,236 @@ export default function ReportsPage() {
     URL.revokeObjectURL(url);
   }
 
-  const maxDaily = Math.max(
-    1,
-    ...(data?.dailySeries ?? []).map((d) => Math.max(d.inbound, d.outbound)),
-  );
-
   return (
-    <AppShell
-      title="Laporan, SLA & Agent Scorecard"
-      action={
-        <div className="flex items-center gap-2">
-          <select
-            value={days}
-            onChange={(e) => setDays(Number(e.target.value))}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700"
-          >
-            <option value={7}>7 Hari Terakhir</option>
-            <option value={30}>30 Hari Terakhir</option>
-            <option value={90}>90 Hari Terakhir</option>
-          </select>
-          <button
-            onClick={exportCsv}
-            disabled={!data}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-          >
-            <Download className="h-4 w-4" />
-            Export CSV
-          </button>
-        </div>
-      }
-    >
-      {loading || !data ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
-          Memuat analitik laporan & SLA...
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* Top KPI Row */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>RATA-RATA RESPON PERTAMA</span>
-                <Clock className="h-4 w-4 text-blue-600" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-slate-900">
-                {data.sla.avgFirstResponseMinutes} menit
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Target SLA: &le; {data.sla.slaTargetMinutes} menit
-              </p>
-            </div>
+    <AppShell title="Analisa Bisnis & SLA">
+      <div className="space-y-6">
+        <PageHeader
+          title="Analisa Bisnis, SLA & Agent Scorecard"
+          description="Pantau tren percakapan harian, kepatuhan SLA, funnel konversi, dan kinerja tim."
+          icon={BarChart3}
+          actions={
+            <>
+              <select
+                value={days}
+                onChange={(e) => setDays(Number(e.target.value))}
+                className="h-9 rounded-lg border border-slate-200/80 bg-white px-3 text-xs font-semibold text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+              >
+                <option value={7}>7 Hari Terakhir</option>
+                <option value={30}>30 Hari Terakhir</option>
+                <option value={90}>90 Hari Terakhir</option>
+              </select>
+              <button
+                onClick={exportCsv}
+                disabled={!data}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Download className="h-4 w-4" strokeWidth={1.75} />
+                Export CSV
+              </button>
+            </>
+          }
+        />
 
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>KEPATUHAN SLA</span>
-                <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-emerald-700">
-                {data.sla.slaCompliancePct}%
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Tiket Selesai: {data.sla.resolvedTickets} • Terbuka: {data.sla.openTickets}
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>VOLUME PESAN ({data.periodDays} HARI)</span>
-                <MessageSquare className="h-4 w-4 text-indigo-600" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-slate-900">
-                {data.messages.inbound + data.messages.outbound}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                Masuk: {data.messages.inbound} • AI: {data.messages.aiReplies} • Admin:{' '}
-                {data.messages.humanReplies}
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-5">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>DEAL MENANG (PIPELINE)</span>
-                <TrendingUp className="h-4 w-4 text-amber-600" />
-              </div>
-              <p className="mt-2 text-2xl font-bold text-slate-900">
-                Rp {data.funnel.wonValue.toLocaleString('id-ID')}
-              </p>
-              <p className="mt-1 text-xs text-slate-500">
-                {data.funnel.wonDeals} menang dari {data.funnel.totalDeals} deal
-              </p>
-            </div>
+        {loading || !data ? (
+          <div className="space-y-6">
+            <CardGridSkeleton count={4} />
+            <TableSkeleton rows={4} columns={5} />
           </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Top KPI Row */}
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+              <StatCard
+                label="Rata-Rata Respon"
+                value={`${data.sla.avgFirstResponseMinutes} mnt`}
+                subtext={`Target SLA: ≤ ${data.sla.slaTargetMinutes} menit`}
+                icon={Clock}
+                accent="sky"
+              />
+              <StatCard
+                label="Kepatuhan SLA"
+                value={`${data.sla.slaCompliancePct}%`}
+                subtext={`Selesai: ${data.sla.resolvedTickets} • Terbuka: ${data.sla.openTickets}`}
+                icon={CheckCircle2}
+                accent="emerald"
+              />
+              <StatCard
+                label={`Volume Pesan (${data.periodDays}H)`}
+                value={(data.messages.inbound + data.messages.outbound).toLocaleString('id-ID')}
+                subtext={`AI: ${data.messages.aiReplies} • Admin: ${data.messages.humanReplies}`}
+                icon={MessageSquare}
+                accent="indigo"
+              />
+              <StatCard
+                label="Deal Menang (Won)"
+                value={`Rp ${data.funnel.wonValue.toLocaleString('id-ID')}`}
+                subtext={`${data.funnel.wonDeals} menang dari ${data.funnel.totalDeals} deal`}
+                icon={TrendingUp}
+                accent="amber"
+              />
+            </div>
 
-          {/* Daily Traffic Chart + Funnel */}
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 lg:col-span-7">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Grafik Volume Pesan Harian
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Perbandingan pesan masuk (biru) dan pesan keluar (hijau)
-                  </p>
+            {/* Planix Analytics Row: DotMatrix + Segmented Donut + Completion Rate */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-6">
+                <CardSectionHeader
+                  title="Grafik Volume Pesan Harian"
+                  subtitle="Total pesan masuk & keluar per hari"
+                />
+                <div className="p-5">
+                  {data.dailySeries.length === 0 ? (
+                    <EmptyState
+                      icon={BarChart3}
+                      title="Belum Ada Data Pesan"
+                      description="Data trafik harian akan muncul setelah ada percakapan masuk atau broadcast terkirim."
+                    />
+                  ) : (
+                    <DotMatrixBarChart
+                      items={data.dailySeries.slice(-12).map((d, idx, arr) => ({
+                        label: d.day.slice(5),
+                        value: d.inbound + d.outbound,
+                        highlight: idx === arr.length - 1,
+                      }))}
+                    />
+                  )}
                 </div>
-                <BarChart3 className="h-5 w-5 text-slate-400" />
               </div>
 
-              {data.dailySeries.length === 0 ? (
-                <p className="py-12 text-center text-xs text-slate-400">
-                  Belum ada data pesan pada periode ini.
-                </p>
+              <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-3">
+                <CardSectionHeader
+                  title="Komposisi Balasan"
+                  subtitle="AI Bot vs Admin Manusia"
+                />
+                <div className="flex items-center justify-center p-5">
+                  <SegmentedDonutChart
+                    totalLabel="Total Balasan"
+                    totalValue={(
+                      data.messages.aiReplies + data.messages.humanReplies
+                    ).toLocaleString('id-ID')}
+                    segments={[
+                      {
+                        label: 'AI Bot',
+                        value: data.messages.aiReplies,
+                        color: '#059669',
+                        dotClass: 'bg-emerald-600',
+                      },
+                      {
+                        label: 'Admin',
+                        value: data.messages.humanReplies,
+                        color: '#0EA5E9',
+                        dotClass: 'bg-sky-500',
+                      },
+                    ]}
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-3">
+                <CardSectionHeader
+                  title="Tingkat Kepatuhan SLA"
+                  subtitle="Target respons ≤ 15 menit"
+                />
+                <div className="p-5">
+                  <CompletionProgressPill
+                    label="Sesuai Target"
+                    percentage={data.sla.slaCompliancePct}
+                    subtext={`Dari ${data.sla.totalMeasured} percakapan terukur (${data.sla.escalatedHandover} eskalasi handover).`}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Marketing Funnel */}
+            <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <CardSectionHeader
+                title="Ringkasan Marketing & Funnel Konversi"
+                subtitle="Broadcast, klik CTA, Iklan CTWA, dan WhatsApp Flows"
+              />
+              <div className="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs font-medium text-slate-500">Broadcast Terkirim / Gagal</div>
+                  <div className="mt-1.5 font-heading text-lg font-bold text-slate-900 tabular-nums">
+                    {data.funnel.broadcastSent} / {data.funnel.broadcastFailed}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs font-medium text-slate-500">Klik Tombol CTA</div>
+                  <div className="mt-1.5 font-heading text-lg font-bold text-emerald-700 tabular-nums">
+                    {data.funnel.ctaClicks}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs font-medium text-slate-500">Iklan CTWA (Klik → Lead)</div>
+                  <div className="mt-1.5 font-heading text-lg font-bold text-sky-700 tabular-nums">
+                    {data.funnel.ctwaClicks} → {data.funnel.ctwaLeads}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-4">
+                  <div className="text-xs font-medium text-slate-500">Formulir WA Flows Terisi</div>
+                  <div className="mt-1.5 font-heading text-lg font-bold text-indigo-700 tabular-nums">
+                    {data.funnel.flowSubmissions}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Agent Scorecard */}
+            <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+              <CardSectionHeader
+                title="Agent Scorecard"
+                subtitle="Evaluasi kinerja Admin & Agen Customer Service dalam menyelesaikan tiket"
+                right={<Award className="h-5 w-5 text-amber-500" strokeWidth={1.75} />}
+              />
+              {data.agentScorecard.length === 0 ? (
+                <div className="p-5">
+                  <EmptyState
+                    icon={Award}
+                    title="Belum Ada Data Agen"
+                    description="Scorecard akan terisi setelah ada tiket yang ditangani oleh admin atau agen."
+                  />
+                </div>
               ) : (
-                <div className="mt-6 flex h-52 items-end gap-2 overflow-x-auto pb-2">
-                  {data.dailySeries.map((d) => (
-                    <div
-                      key={d.day}
-                      className="flex min-w-[28px] flex-1 flex-col items-center gap-1"
-                    >
-                      <div className="flex h-40 w-full items-end justify-center gap-1">
-                        <div
-                          title={`Masuk: ${d.inbound}`}
-                          style={{ height: `${Math.max(4, (d.inbound / maxDaily) * 100)}%` }}
-                          className="w-2.5 rounded-t bg-blue-500"
-                        />
-                        <div
-                          title={`Keluar: ${d.outbound}`}
-                          style={{ height: `${Math.max(4, (d.outbound / maxDaily) * 100)}%` }}
-                          className="w-2.5 rounded-t bg-emerald-500"
-                        />
-                      </div>
-                      <span className="text-[10px] text-slate-400">{d.day.slice(5)}</span>
-                    </div>
-                  ))}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-slate-200/80 bg-slate-50/70 text-xs font-semibold uppercase text-slate-500">
+                      <tr>
+                        <th className="px-6 py-3">Nama Agen / Admin</th>
+                        <th className="px-6 py-3">Peran</th>
+                        <th className="px-6 py-3 text-center">Tiket Ditangani</th>
+                        <th className="px-6 py-3 text-center">Tiket Selesai</th>
+                        <th className="px-6 py-3 text-center">Rasio Resolusi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {data.agentScorecard.map((agent) => (
+                        <tr key={agent.id} className="hover:bg-slate-50/80">
+                          <td className="px-6 py-3.5 font-semibold text-slate-900">
+                            {agent.fullName}
+                          </td>
+                          <td className="px-6 py-3.5 text-xs uppercase text-slate-500">
+                            {agent.role}
+                          </td>
+                          <td className="px-6 py-3.5 text-center font-medium tabular-nums">
+                            {agent.assignedCount}
+                          </td>
+                          <td className="px-6 py-3.5 text-center font-semibold text-emerald-700 tabular-nums">
+                            {agent.resolvedCount}
+                          </td>
+                          <td className="px-6 py-3.5 text-center">
+                            <StatusBadge tone="emerald" dot={false} className="tabular-nums">
+                              {agent.resolutionRate}%
+                            </StatusBadge>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>
-
-            <div className="rounded-2xl border border-slate-200/80 bg-white p-6 lg:col-span-5">
-              <h3 className="text-base font-bold text-slate-900">
-                Ringkasan Marketing & Saluran
-              </h3>
-              <div className="mt-4 space-y-3 text-sm">
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
-                  <span className="text-xs font-medium text-slate-600">
-                    Broadcast Terkirim / Gagal
-                  </span>
-                  <span className="font-bold text-slate-900">
-                    {data.funnel.broadcastSent} / {data.funnel.broadcastFailed}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
-                  <span className="text-xs font-medium text-slate-600">Klik Tombol CTA</span>
-                  <span className="font-bold text-blue-700">{data.funnel.ctaClicks}</span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
-                  <span className="text-xs font-medium text-slate-600">
-                    Iklan CTWA (Klik → Lead)
-                  </span>
-                  <span className="font-bold text-emerald-700">
-                    {data.funnel.ctwaClicks} → {data.funnel.ctwaLeads}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">
-                  <span className="text-xs font-medium text-slate-600">
-                    Formulir WhatsApp Flows Terisi
-                  </span>
-                  <span className="font-bold text-indigo-700">{data.funnel.flowSubmissions}</span>
-                </div>
-              </div>
-            </div>
           </div>
-
-          {/* Agent Scorecard */}
-          <div className="rounded-2xl border border-slate-200/80 bg-white">
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-              <div>
-                <h3 className="text-base font-bold text-slate-900">Agent Scorecard</h3>
-                <p className="text-xs text-slate-500">
-                  Evaluasi kinerja Admin & Agen Customer Service dalam menyelesaikan tiket
-                </p>
-              </div>
-              <Award className="h-5 w-5 text-amber-500" />
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="border-b border-slate-200 bg-slate-50/70 text-xs font-semibold uppercase text-slate-500">
-                  <tr>
-                    <th className="px-6 py-3">Nama Agen / Admin</th>
-                    <th className="px-6 py-3">Peran</th>
-                    <th className="px-6 py-3 text-center">Tiket Ditangani</th>
-                    <th className="px-6 py-3 text-center">Tiket Selesai</th>
-                    <th className="px-6 py-3 text-center">Rasio Resolusi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {data.agentScorecard.map((agent) => (
-                    <tr key={agent.id} className="hover:bg-slate-50/60">
-                      <td className="px-6 py-3.5 font-semibold text-slate-900">
-                        {agent.fullName}
-                      </td>
-                      <td className="px-6 py-3.5 text-xs uppercase text-slate-500">
-                        {agent.role}
-                      </td>
-                      <td className="px-6 py-3.5 text-center font-medium">
-                        {agent.assignedCount}
-                      </td>
-                      <td className="px-6 py-3.5 text-center font-semibold text-emerald-700">
-                        {agent.resolvedCount}
-                      </td>
-                      <td className="px-6 py-3.5 text-center">
-                        <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-xs font-bold text-blue-700">
-                          {agent.resolutionRate}%
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </div>
     </AppShell>
   );
 }
