@@ -45,6 +45,7 @@ interface SettingsResponse {
     phone: string;
     address: string;
     website: string;
+    escalationWaPhone?: string;
   };
   hasAiApiKey?: boolean;
   aiApiKeyMasked?: string | null;
@@ -77,6 +78,7 @@ export default function SettingsPage() {
   const [companyPhone, setCompanyPhone] = useState('');
   const [companyWebsite, setCompanyWebsite] = useState('');
   const [companyAddress, setCompanyAddress] = useState('');
+  const [escalationWaPhone, setEscalationWaPhone] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
@@ -102,6 +104,7 @@ export default function SettingsPage() {
       setCompanyPhone(settingsRes.companyProfile.phone || '');
       setCompanyWebsite(settingsRes.companyProfile.website || '');
       setCompanyAddress(settingsRes.companyProfile.address || '');
+      setEscalationWaPhone(settingsRes.companyProfile.escalationWaPhone || '');
     } else if (meRes?.tenant?.name) {
       setCompanyName(meRes.tenant.name);
     }
@@ -165,6 +168,7 @@ export default function SettingsPage() {
           companyPhone: companyPhone.trim(),
           companyWebsite: companyWebsite.trim(),
           companyAddress: companyAddress.trim(),
+          escalationWaPhone: escalationWaPhone.trim(),
         }),
       });
       if (res.companyProfile) {
@@ -397,6 +401,17 @@ export default function SettingsPage() {
                   value={companyAddress}
                   onChange={(e) => setCompanyAddress(e.target.value)}
                   placeholder="Jl. Soekarno Hatta No. 123, Bandung"
+                  className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-medium text-gray-700 dark:text-neutral-300">
+                  Nomor WA PIC Pengelola (Notifikasi Eskalasi Bot)
+                </label>
+                <input
+                  value={escalationWaPhone}
+                  onChange={(e) => setEscalationWaPhone(e.target.value)}
+                  placeholder="Misal: 628123456789 (dikirim notifikasi saat bot butuh keputusan manajemen)"
                   className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-900"
                 />
               </div>

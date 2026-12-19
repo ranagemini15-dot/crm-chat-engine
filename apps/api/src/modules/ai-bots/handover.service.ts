@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { ActiveHandler, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, conversations, users } from '../../database/schema';
+import { contacts, conversations, tenants, users } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
@@ -25,12 +25,24 @@ export class HandoverService {
     notifyCustomer?: boolean;
   }): Promise<void> {
     let assignedAgent: { id: string; fullName: string } | undefined;
+    let escalationWaPhone = '';
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      const activeAgents = await tx
-        .select({ id: users.id, fullName: users.fullName })
-        .from(users)
-        .where(eq(users.isActive, true));
+      const [activeAgents, [tenantRow]] = await Promise.all([
+        tx
+          .select({ id: users.id, fullName: users.fullName })
+          .from(users)
+          .where(eq(users.isActive, true)),
+        tx
+          .select({ quotas: tenants.quotas })
+          .from(tenants)
+          .where(eq(tenants.id, params.tenantId))
+          .limit(1),
+      ]);
+
+      const rawPicPhone = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined)
+        ?.escalationWaPhone;
+      escalationWaPhone = typeof rawPicPhone === 'string' ? rawPicPhone.replace(/\D/g, '') : '';
 
       if (activeAgents.length > 0) {
         const rrIdx = await this.redisService.client.incr(`handover_rr:${params.tenantId}`);
@@ -78,6 +90,24 @@ export class HandoverService {
       assignedAgentId: assignedAgent?.id ?? null,
       assignedAgentName: assignedAgent?.fullName ?? null,
     });
+
+    if (escalationWaPhone && escalationWaPhone !== params.phone.replace(/\D/g, '')) {
+      try {
+        await this.channelRouter.sendMessage({
+          tenantId: params.tenantId,
+          purpose: RoutingPurpose.CS_SUPPORT,
+          recipientPhone: escalationWaPhone,
+          preferredChannelId: params.channelId,
+          text:
+            `🔔 *Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
+            `Pelanggan: ${params.phone}\n` +
+            `Alasan: ${params.reason}\n\n` +
+            `Silakan buka *Live Chat / Inbox* lalu pilih tab *"Jawab via Bot"* untuk menuliskan keputusan Anda — Bot akan otomatis merangkai & mengirim jawabannya ke pelanggan.`,
+        });
+      } catch {
+        // Non-fatal: WA notification to PIC is best-effort
+      }
+    }
   }
 
   async takeover(tenantId: string, conversationId: string) {

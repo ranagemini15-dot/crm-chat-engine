@@ -34,6 +34,7 @@ import {
   users,
   waChannels,
 } from '../../database/schema';
+import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
 import { HandoverService } from '../ai-bots/handover.service';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { EmbeddingService } from '../knowledge/embedding.service';
@@ -66,6 +67,15 @@ class AddInternalNoteDto {
   text!: string;
 }
 
+class RelayViaBotDto {
+  @IsString()
+  text!: string;
+
+  @IsOptional()
+  @IsString()
+  botRole?: ActiveHandler;
+}
+
 class CreateQuickReplyDto {
   @IsString()
   shortcut!: string;
@@ -84,6 +94,7 @@ export class InboxController {
     private readonly databaseService: DatabaseService,
     private readonly channelRouter: ChannelRouterService,
     private readonly handoverService: HandoverService,
+    private readonly botOrchestrator: BotOrchestratorService,
     private readonly embeddingService: EmbeddingService,
     private readonly inboxGateway: InboxGateway,
   ) {}
@@ -560,5 +571,24 @@ export class InboxController {
     });
 
     return { ok: true, botRole: targetBot, message: 'Percakapan berhasil dipelajari oleh Bot!' };
+  }
+
+  @Post('conversations/:id/relay-via-bot')
+  async relayViaBot(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: RelayViaBotDto,
+  ) {
+    if (!dto.text?.trim()) {
+      throw new BadRequestException('Isi keputusan / jawaban untuk diteruskan oleh bot wajib diisi.');
+    }
+
+    return this.botOrchestrator.relayManagerAnswerViaBot({
+      tenantId: req.tenantId!,
+      conversationId: id,
+      managerNote: dto.text.trim(),
+      managerName: req.user?.email || 'Pengelola',
+      botRole: dto.botRole,
+    });
   }
 }

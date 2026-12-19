@@ -808,17 +808,18 @@ export class BotOrchestratorService {
                 required: ['title'],
               },
             },
-            {
-              name: 'request_human_handover',
-              description: 'Serahkan percakapan ke admin manusia',
-              parameters: {
-                type: 'object',
-                properties: { reason: { type: 'string' } },
-                required: ['reason'],
-              },
-            },
           ]
         : []),
+      {
+        name: 'request_human_handover',
+        description:
+          'Serahkan atau eskalasikan percakapan ke Admin/Tim Pengelola jika butuh keputusan khusus (misal diskon grosir, nego harga, komplain berat, atau permintaan di luar wewenang bot)',
+        parameters: {
+          type: 'object',
+          properties: { reason: { type: 'string' } },
+          required: ['reason'],
+        },
+      },
     ];
 
     const apiKeyOverride = config?.encryptedApiKeys
@@ -1086,6 +1087,22 @@ export class BotOrchestratorService {
         purpose,
         llmRes.text,
       );
+
+      if (
+        /(koordinasi(?:kan)?|tanyakan\s+(?:terlebih\s+dahulu\s+)?(?:dengan|ke)\s+(?:tim|pengelola|admin|manajemen)|cek\s+ke\s+(?:tim|pengelola|admin)|mohon\s+izin\s+sebentar.*(?:tim|pengelola|admin))/i.test(
+          llmRes.text,
+        )
+      ) {
+        await this.handoverService.requestHandover({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          phone: params.phone,
+          channelId: params.channelId,
+          reason: `Butuh koordinasi pengelola terkait: "${params.userText.slice(0, 140)}"`,
+          notifyCustomer: false,
+        });
+        return { handledBy: ActiveHandler.HUMAN, skippedLlm: false, replyText: llmRes.text };
+      }
     }
 
     if (llmRes.text && chatHistory.length >= 2) {
@@ -1102,6 +1119,146 @@ export class BotOrchestratorService {
     }
 
     return { handledBy: params.botRole, skippedLlm: false, replyText: llmRes.text };
+  }
+
+  async relayManagerAnswerViaBot(params: {
+    tenantId: string;
+    conversationId: string;
+    managerNote: string;
+    managerName: string;
+    botRole?: ActiveHandler;
+  }): Promise<{ ok: boolean; replyText: string; botRole: ActiveHandler }> {
+    const convData = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      const [conv] = await tx
+        .select({
+          id: conversations.id,
+          channelId: conversations.channelId,
+          contactId: conversations.contactId,
+          activeHandler: conversations.activeHandler,
+          internalNotes: conversations.internalNotes,
+        })
+        .from(conversations)
+        .where(eq(conversations.id, params.conversationId))
+        .limit(1);
+
+      if (!conv) return null;
+
+      const [contact] = await tx
+        .select({ phone: contacts.phone, name: contacts.name })
+        .from(contacts)
+        .where(eq(contacts.id, conv.contactId))
+        .limit(1);
+
+      const recentRows = await tx
+        .select({
+          direction: messages.direction,
+          content: messages.content,
+          senderType: messages.senderType,
+        })
+        .from(messages)
+        .where(eq(messages.conversationId, conv.id))
+        .orderBy(desc(messages.createdAt))
+        .limit(10);
+
+      return { conv, contact, recentRows };
+    });
+
+    if (!convData?.conv || !convData.contact) {
+      throw new Error('Percakapan atau kontak tidak ditemukan.');
+    }
+
+    const { conv, contact, recentRows } = convData;
+    let targetBot: ActiveHandler = params.botRole ?? ActiveHandler.BOT_SALES;
+    if (!params.botRole || targetBot === ActiveHandler.HUMAN) {
+      const lastBotMsg = recentRows.find(
+        (m) =>
+          m.senderType === ActiveHandler.BOT_SALES ||
+          m.senderType === ActiveHandler.BOT_MARKETING ||
+          m.senderType === ActiveHandler.BOT_CS,
+      );
+      targetBot = (lastBotMsg?.senderType as ActiveHandler) ?? ActiveHandler.BOT_SALES;
+    }
+
+    const config = await this.getBotConfig(params.tenantId, targetBot);
+    const apiKeyOverride = config?.encryptedApiKeys
+      ? this.cryptoService.decrypt(config.encryptedApiKeys)
+      : undefined;
+
+    const chatHistory = [...recentRows]
+      .reverse()
+      .filter((r) => Boolean(r.content))
+      .map((r) => ({
+        role: (r.direction === MessageDirection.INBOUND ? 'user' : 'model') as 'user' | 'model',
+        text: r.content!,
+      }));
+
+    const combinedPrompt = this.buildEffectiveSystemPrompt(
+      config,
+      'Anda adalah asisten WhatsApp bisnis yang ramah, singkat, dan menggunakan Bahasa Indonesia.',
+      undefined,
+      chatHistory.length > 0,
+    );
+
+    const relayInstruction =
+      `Tim Pengelola / Admin internal baru saja memberikan jawaban/keputusan resmi berikut untuk disampaikan ke pelanggan (${contact.name || contact.phone}):\n` +
+      `"${params.managerNote}"\n\n` +
+      `Tugasmu sekarang: Sampaikan keputusan ini ke pelanggan dengan bahasa yang sopan, hangat, natural sesuai personamu, tanpa menyebut kata "sistem/AI/prompt", dan tanpa mengulang salam pembuka jika percakapan sedang berlangsung. Langsung tulis pesan balasan siap kirim untuk pelanggan.`;
+
+    const llmRes = await this.llmAdapter.generate({
+      tenantId: params.tenantId,
+      modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
+      systemPrompt: combinedPrompt,
+      userMessage: relayInstruction,
+      contextChunks: [],
+      chatHistory,
+      apiKeyOverride,
+    });
+
+    const finalReply = (llmRes.text || params.managerNote).trim();
+    const purpose =
+      targetBot === ActiveHandler.BOT_SALES
+        ? RoutingPurpose.SALES_CONVERSATION
+        : RoutingPurpose.CS_SUPPORT;
+
+    await this.sendAndSaveBotReply(
+      params.tenantId,
+      conv.id,
+      conv.channelId,
+      contact.phone,
+      targetBot,
+      purpose,
+      finalReply,
+    );
+
+    await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      const nextNotes = [
+        ...(conv.internalNotes ?? []),
+        {
+          id: randomUUID(),
+          authorName: `${params.managerName} (via ${targetBot})`,
+          text: `Keputusan pengelola diteruskan oleh bot: "${params.managerNote}"`,
+          createdAt: new Date().toISOString(),
+        },
+      ];
+      await tx
+        .update(conversations)
+        .set({
+          activeHandler: targetBot,
+          handoverReason: null,
+          internalNotes: nextNotes,
+          updatedAt: new Date(),
+        })
+        .where(eq(conversations.id, conv.id));
+    });
+
+    await this.redisService.client.set(
+      `conv_handler:${params.tenantId}:${contact.phone}`,
+      targetBot,
+      'EX',
+      86400,
+    );
+
+    return { ok: true, replyText: finalReply, botRole: targetBot };
   }
 
   private async updateConversationMemoryAsync(params: {

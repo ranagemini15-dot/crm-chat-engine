@@ -65,8 +65,10 @@ export default function InboxPage() {
   const [selected, setSelected] = useState<ConversationItem | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [replyText, setReplyText] = useState('');
-  const [composerTab, setComposerTab] = useState<'reply' | 'note'>('reply');
+  const [composerTab, setComposerTab] = useState<'reply' | 'note' | 'bot_relay'>('reply');
   const [noteText, setNoteText] = useState('');
+  const [relayText, setRelayText] = useState('');
+  const [relaying, setRelaying] = useState(false);
   const [agents, setAgents] = useState<Array<{ id: string; fullName: string }>>([]);
   const [quickReplies, setQuickReplies] = useState<QuickReplyItem[]>([]);
   const [showAddQuickReply, setShowAddQuickReply] = useState(false);
@@ -159,6 +161,30 @@ export default function InboxPage() {
     });
     setReplyText('');
     setMessages((prev) => [...prev, msg]);
+  };
+
+  const handleRelayViaBot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected || !relayText.trim() || relaying) return;
+    setRelaying(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; replyText: string; botRole: string }>(
+        `/inbox/conversations/${selected.id}/relay-via-bot`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ text: relayText.trim() }),
+        },
+      );
+      setRelayText('');
+      setSelected({ ...selected, activeHandler: res.botRole, handoverReason: null });
+      const refreshedMsgs = await apiFetch<MessageItem[]>(
+        `/inbox/conversations/${selected.id}/messages`,
+      );
+      setMessages(refreshedMsgs);
+      await loadConversations(filter);
+    } finally {
+      setRelaying(false);
+    }
   };
 
   const handleTakeover = async () => {
@@ -564,6 +590,17 @@ export default function InboxPage() {
                     >
                       Catatan Internal (Privat)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => setComposerTab('bot_relay')}
+                      className={`rounded-t-lg px-3 py-1.5 transition ${
+                        composerTab === 'bot_relay'
+                          ? 'border-b-2 border-indigo-600 bg-indigo-50/70 text-indigo-700'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      🤖 Jawab via Bot
+                    </button>
                   </div>
                   <button
                     type="button"
@@ -607,7 +644,7 @@ export default function InboxPage() {
                       Kirim
                     </button>
                   </form>
-                ) : (
+                ) : composerTab === 'note' ? (
                   <form
                     onSubmit={handleAddInternalNote}
                     className="flex items-center gap-2 bg-amber-50/70 p-3"
@@ -624,6 +661,32 @@ export default function InboxPage() {
                     >
                       Simpan Catatan
                     </button>
+                  </form>
+                ) : (
+                  <form
+                    onSubmit={handleRelayViaBot}
+                    className="flex flex-col gap-2 bg-indigo-50/60 p-3"
+                  >
+                    <p className="text-[11px] font-medium text-indigo-800">
+                      Tulis keputusan singkat (misal: &quot;kasih diskon 20% jadi Rp 79.200/eks, free ongkir&quot;). Bot akan merangkai bahasa yang ramah, mengirim ke WA pelanggan, dan otomatis melanjutkan chat.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        value={relayText}
+                        onChange={(e) => setRelayText(e.target.value)}
+                        disabled={relaying}
+                        placeholder="Ketik keputusan pengelola untuk diteruskan oleh Bot..."
+                        className="flex-1 rounded-xl border border-indigo-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="submit"
+                        disabled={relaying || !relayText.trim()}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Send className="h-4 w-4" />
+                        {relaying ? 'Bot Mengirim...' : 'Teruskan via Bot'}
+                      </button>
+                    </div>
                   </form>
                 )}
               </div>

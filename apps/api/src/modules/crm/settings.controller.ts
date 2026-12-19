@@ -59,6 +59,10 @@ class UpdateSettingsDto {
   @IsOptional()
   @IsString()
   companyWebsite?: string;
+
+  @IsOptional()
+  @IsString()
+  escalationWaPhone?: string;
 }
 
 class CreateAiKeyDto {
@@ -182,6 +186,8 @@ export class SettingsController {
         phone: typeof data.quotas.companyPhone === 'string' ? data.quotas.companyPhone : '',
         address: typeof data.quotas.companyAddress === 'string' ? data.quotas.companyAddress : '',
         website: typeof data.quotas.companyWebsite === 'string' ? data.quotas.companyWebsite : '',
+        escalationWaPhone:
+          typeof data.quotas.escalationWaPhone === 'string' ? data.quotas.escalationWaPhone : '',
       },
       hasAiApiKey: Boolean(activeKey || data.encryptedAiApiKey),
       aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? data.encryptedAiApiKey),
@@ -204,6 +210,9 @@ export class SettingsController {
       ...(dto.companyPhone !== undefined ? { companyPhone: dto.companyPhone.trim() } : {}),
       ...(dto.companyAddress !== undefined ? { companyAddress: dto.companyAddress.trim() } : {}),
       ...(dto.companyWebsite !== undefined ? { companyWebsite: dto.companyWebsite.trim() } : {}),
+      ...(dto.escalationWaPhone !== undefined
+        ? { escalationWaPhone: dto.escalationWaPhone.trim() }
+        : {}),
     } as typeof tenants.$inferInsert.quotas;
 
     const [updated] = await this.databaseService.db
@@ -238,6 +247,10 @@ export class SettingsController {
         phone: typeof updatedQuotas.companyPhone === 'string' ? updatedQuotas.companyPhone : '',
         address: typeof updatedQuotas.companyAddress === 'string' ? updatedQuotas.companyAddress : '',
         website: typeof updatedQuotas.companyWebsite === 'string' ? updatedQuotas.companyWebsite : '',
+        escalationWaPhone:
+          typeof updatedQuotas.escalationWaPhone === 'string'
+            ? updatedQuotas.escalationWaPhone
+            : '',
       },
       hasAiApiKey: Boolean(updated.encryptedAiApiKey || (updated.aiApiKeys ?? []).some((k) => k.isActive)),
       aiApiKeyMasked: this.maskKey(updated.encryptedAiApiKey),
