@@ -6,8 +6,8 @@ import * as XLSX from 'xlsx';
 import { useUiFeedback } from '@/components/UiFeedback';
 import {
   Briefcase,
+  Building2,
   Check,
-  CheckCircle2,
   Copy,
   Download,
   Folder,
@@ -43,12 +43,26 @@ interface ContactItem {
   leadScore: number;
   optInBroadcast: boolean;
   metadata?: {
+    customerType?: 'institution' | 'person';
     waCheck?: {
       validFormat?: boolean;
       exists?: boolean | null;
       checkedAt?: string;
     };
   };
+}
+
+function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  return digits;
+}
+
+function detectCustomerType(name?: string | null): 'institution' | 'person' {
+  if (!name) return 'person';
+  const instRegex =
+    /\b(cv|pt|ud|fa|tb|pd|koperasi|yayasan|toko|agen|reseller|distributor|firma|klinik|sekolah|pondok|pesantren|masjid|lembaga|perkumpulan|grup|group|corp|inc|ltd)\b/i;
+  return instRegex.test(name) ? 'institution' : 'person';
 }
 
 interface DealItem {
@@ -147,6 +161,27 @@ export default function ContactsAndSalesPage() {
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
   const [newGroup, setNewGroup] = useState('');
+  const [newGroupMode, setNewGroupMode] = useState<'select' | 'new'>('select');
+  const [newCustomerType, setNewCustomerType] = useState<'institution' | 'person'>('person');
+  const [newCustomerTypeManual, setNewCustomerTypeManual] = useState(false);
+
+  // Edit Contact inside Detail Drawer
+  const [editPhone, setEditPhone] = useState('');
+  const [editName, setEditName] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editCustomerType, setEditCustomerType] = useState<'institution' | 'person'>('person');
+  const [savingContact, setSavingContact] = useState(false);
+
+  useEffect(() => {
+    if (selectedContact) {
+      setEditPhone(selectedContact.phone ? `+${selectedContact.phone}` : '');
+      setEditName(selectedContact.name || '');
+      setEditEmail(selectedContact.email || '');
+      setEditCustomerType(
+        selectedContact.metadata?.customerType ?? detectCustomerType(selectedContact.name),
+      );
+    }
+  }, [selectedContact?.id]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -439,19 +474,58 @@ export default function ContactsAndSalesPage() {
 
   const handleAddContact = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanDigits = normalizePhoneDigits(newPhone);
+    if (cleanDigits.length < 9) {
+      toast('Nomor telepon minimal 9 digit (contoh: 0856... atau +62856...).', 'error');
+      return;
+    }
     await apiFetch('/contacts', {
       method: 'POST',
       body: JSON.stringify({
-        phone: newPhone,
-        name: newName,
+        phone: cleanDigits,
+        name: newName.trim(),
         tags: newGroup.trim() ? [newGroup.trim()] : [],
+        customerType: newCustomerType,
       }),
     });
     setShowAdd(false);
     setNewPhone('');
     setNewName('');
     setNewGroup('');
+    setNewGroupMode('select');
+    setNewCustomerType('person');
+    setNewCustomerTypeManual(false);
+    toast('Kontak baru berhasil ditambahkan.', 'success');
     await loadAll();
+  };
+
+  const handleSaveContactEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedContact) return;
+    const cleanDigits = normalizePhoneDigits(editPhone);
+    if (cleanDigits.length < 9) {
+      toast('Nomor telepon minimal 9 digit (contoh: 0856... atau +62856...).', 'error');
+      return;
+    }
+    setSavingContact(true);
+    try {
+      const updated = await apiFetch<ContactItem>(`/contacts/${selectedContact.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          phone: cleanDigits,
+          name: editName.trim() || undefined,
+          email: editEmail.trim() || undefined,
+          customerType: editCustomerType,
+        }),
+      });
+      setSelectedContact(updated);
+      toast('Data kontak berhasil diperbarui.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memperbarui kontak.', 'error');
+    } finally {
+      setSavingContact(false);
+    }
   };
 
   const handleSyncFromWa = async () => {
@@ -882,10 +956,26 @@ export default function ContactsAndSalesPage() {
                           />
                         </td>
                         <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900 dark:text-neutral-100">
-                          {c.name || 'Tanpa Nama'}
+                          <div className="flex items-center gap-2">
+                            <span>{c.name || 'Tanpa Nama'}</span>
+                            {(() => {
+                              const cType = c.metadata?.customerType ?? detectCustomerType(c.name);
+                              return cType === 'institution' ? (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                  <Building2 className="h-2.5 w-2.5" strokeWidth={1.75} />
+                                  Institusi
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
+                                  <User className="h-2.5 w-2.5" strokeWidth={1.75} />
+                                  Person
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-6 py-4">
-                          <div className="flex flex-wrap items-center gap-2">
+                          <div className="inline-flex items-center gap-1.5">
                             <span className="font-mono text-xs text-emerald-700 tabular-nums dark:text-emerald-400">
                               +{c.phone}
                             </span>
@@ -893,25 +983,41 @@ export default function ContactsAndSalesPage() {
                               const cleanDigits = c.phone.replace(/[^0-9]/g, '');
                               const formatOk = /^[1-9]\d{8,14}$/.test(cleanDigits);
                               const waExists = c.metadata?.waCheck?.exists;
-                              if (waExists === true) {
-                                return (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/15">
-                                    <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
-                                    WA Aktif
-                                  </span>
-                                );
-                              }
                               if (!formatOk || waExists === false) {
                                 return (
-                                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-600/15">
-                                    <XCircle className="h-3 w-3" strokeWidth={1.75} />
-                                    {!formatOk ? 'Format Salah' : 'Tidak Ada WA'}
+                                  <span
+                                    title={
+                                      !formatOk
+                                        ? 'Format nomor tidak valid'
+                                        : 'Nomor tidak terdaftar di WhatsApp'
+                                    }
+                                    className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-rose-50 text-rose-500"
+                                  >
+                                    <XCircle className="h-3.5 w-3.5" strokeWidth={1.75} />
                                   </span>
                                 );
                               }
                               return (
-                                <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
-                                  Format Valid
+                                <span
+                                  title={
+                                    waExists === true
+                                      ? 'Terverifikasi aktif di WhatsApp'
+                                      : 'Format nomor benar (klik Cek Nomor WA untuk verifikasi)'
+                                  }
+                                  className={`inline-flex h-5 w-5 items-center justify-center rounded-full ${
+                                    waExists === true
+                                      ? 'bg-emerald-50 text-emerald-600'
+                                      : 'bg-slate-100 text-slate-400'
+                                  }`}
+                                >
+                                  <svg
+                                    viewBox="0 0 24 24"
+                                    fill="currentColor"
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  >
+                                    <path d="M12.031 2c-5.516 0-9.969 4.453-9.969 9.969 0 1.766.469 3.484 1.344 5l-1.406 5.156 5.281-1.375c1.469.797 3.109 1.219 4.75 1.219 5.516 0 9.969-4.453 9.969-9.969S17.547 2 12.031 2zm5.813 14.125c-.25.703-1.438 1.344-2 1.422-.516.078-1.188.109-1.922-.125-.453-.141-1.031-.344-1.766-.656-3.094-1.344-5.109-4.469-5.266-4.672-.156-.203-1.266-1.688-1.266-3.219s.797-2.281 1.078-2.594c.281-.313.609-.391.813-.391.203 0 .406.016.578.016.188 0 .438-.078.688.516.25.609.859 2.094.938 2.25.078.156.125.344.031.547-.094.203-.141.328-.281.5-.141.172-.297.391-.422.516-.141.141-.297.297-.125.594.172.297.766 1.266 1.641 2.047 1.125 1 2.078 1.313 2.375 1.453.297.141.469.125.641-.078.172-.203.75-.875.953-1.172.203-.297.406-.25.672-.156.266.094 1.703.813 2 .953.297.141.484.219.563.344.078.125.078.734-.172 1.438z" />
+                                  </svg>
                                 </span>
                               );
                             })()}
@@ -1387,16 +1493,93 @@ export default function ContactsAndSalesPage() {
 
             <div className="flex-1 overflow-y-auto p-6">
               {detailTab === 'overview' ? (
-                <div className="space-y-4 text-sm">
-                  <div className="rounded-xl border border-gray-200 p-4 dark:border-neutral-800">
-                    <div className="text-xs text-gray-500">Email</div>
-                    <div className="mt-0.5 font-medium text-gray-900 dark:text-neutral-100">
-                      {selectedContact.email || '-'}
+                <form onSubmit={handleSaveContactEdit} className="space-y-4 text-sm">
+                  <div className="rounded-xl border border-slate-200 p-4 space-y-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Nomor WhatsApp / Telepon
+                      </label>
+                      <input
+                        required
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        onBlur={() => {
+                          const d = normalizePhoneDigits(editPhone);
+                          if (d) setEditPhone(`+${d}`);
+                        }}
+                        placeholder="0856... atau +62856..."
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 font-mono text-xs tabular-nums"
+                      />
+                      {editPhone.trim().startsWith('0') && (
+                        <div className="mt-1 text-[11px] font-medium text-emerald-700">
+                          Dikonversi ke: +{normalizePhoneDigits(editPhone)}
+                        </div>
+                      )}
                     </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Nama Pelanggan / Institusi
+                      </label>
+                      <input
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Kategori Kontak
+                      </label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditCustomerType('institution')}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                            editCustomerType === 'institution'
+                              ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          <Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          Institusi (CV/PT/Agen)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditCustomerType('person')}
+                          className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                            editCustomerType === 'person'
+                              ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                              : 'border-slate-200 bg-white text-slate-600'
+                          }`}
+                        >
+                          <User className="h-3.5 w-3.5" strokeWidth={1.75} />
+                          Person (Perorangan)
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Email
+                      </label>
+                      <input
+                        type="email"
+                        value={editEmail}
+                        onChange={(e) => setEditEmail(e.target.value)}
+                        placeholder="email@perusahaan.com"
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={savingContact}
+                      className="w-full rounded-lg bg-blue-600 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                    >
+                      {savingContact ? 'Menyimpan...' : 'Simpan Perubahan Kontak'}
+                    </button>
                   </div>
                   <div className="rounded-xl border border-gray-200 p-4 dark:border-neutral-800">
                     <div className="text-xs text-gray-500">Lead Score</div>
-                    <div className="mt-0.5 text-lg font-bold text-indigo-600">
+                    <div className="mt-0.5 text-lg font-bold text-indigo-600 tabular-nums">
                       {selectedContact.leadScore}
                     </div>
                   </div>
@@ -1424,7 +1607,7 @@ export default function ContactsAndSalesPage() {
                     <MessageSquare className="h-4 w-4" />
                     Buka di Live Chat
                   </Link>
-                </div>
+                </form>
               ) : (
                 <div className="space-y-3">
                   {contactDeals.length === 0 ? (
@@ -1456,32 +1639,133 @@ export default function ContactsAndSalesPage() {
       )}
 
       {showAdd && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
+        <div
+          onClick={() => setShowAdd(false)}
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px]"
+        >
           <form
+            onClick={(e) => e.stopPropagation()}
             onSubmit={handleAddContact}
-            className="w-full max-w-sm rounded-2xl bg-white p-6 dark:bg-neutral-900"
+            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-neutral-900"
           >
             <h3 className="text-lg font-semibold dark:text-white">Tambah Kontak Baru</h3>
             <div className="mt-4 space-y-3">
-              <input
-                required
-                placeholder="Nomor WA (62812...)"
-                value={newPhone}
-                onChange={(e) => setNewPhone(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              />
-              <input
-                placeholder="Nama Lengkap"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              />
-              <input
-                placeholder="Nama Grup (opsional, misal: Reseller atau VIP)"
-                value={newGroup}
-                onChange={(e) => setNewGroup(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              />
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nomor WhatsApp
+                </label>
+                <input
+                  required
+                  placeholder="Misal: 08561234567 atau +628561234567"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  onBlur={() => {
+                    const digits = normalizePhoneDigits(newPhone);
+                    if (digits) setNewPhone(`+${digits}`);
+                  }}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 font-mono text-sm tabular-nums dark:border-neutral-700 dark:bg-neutral-800"
+                />
+                {newPhone.trim() && (
+                  <div className="mt-1 flex items-center gap-1.5 text-[11px] font-medium text-emerald-700">
+                    <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    <span>
+                      Konfirmasi format WhatsApp: <strong>+{normalizePhoneDigits(newPhone)}</strong>
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Nama Lengkap / Nama Usaha
+                </label>
+                <input
+                  required
+                  placeholder="Misal: CV Berkah / PT Syaamil / Rana"
+                  value={newName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewName(val);
+                    if (!newCustomerTypeManual) {
+                      setNewCustomerType(detectCustomerType(val));
+                    }
+                  }}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Tipe Kontak
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCustomerType('institution');
+                      setNewCustomerTypeManual(true);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                      newCustomerType === 'institution'
+                        ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                        : 'border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    <Building2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Institusi (CV/PT/Agen)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewCustomerType('person');
+                      setNewCustomerTypeManual(true);
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                      newCustomerType === 'person'
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-white text-slate-600'
+                    }`}
+                  >
+                    <User className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    Person (Perorangan)
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Grup Kontak (Opsional)
+                </label>
+                <select
+                  value={newGroupMode === 'new' ? '__NEW__' : newGroup}
+                  onChange={(e) => {
+                    if (e.target.value === '__NEW__') {
+                      setNewGroupMode('new');
+                      setNewGroup('');
+                    } else {
+                      setNewGroupMode('select');
+                      setNewGroup(e.target.value);
+                    }
+                  }}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 dark:border-neutral-700 dark:bg-neutral-800"
+                >
+                  <option value="">-- Tanpa Grup / Pilih Grup --</option>
+                  {groupEntries.map(([gName, count]) => (
+                    <option key={gName} value={gName}>
+                      {gName} ({count})
+                    </option>
+                  ))}
+                  <option value="__NEW__">+ Buat Grup Baru...</option>
+                </select>
+                {newGroupMode === 'new' && (
+                  <input
+                    placeholder="Ketik nama grup baru (misal: Agen VIP)"
+                    value={newGroup}
+                    onChange={(e) => setNewGroup(e.target.value)}
+                    className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+                  />
+                )}
+              </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button
@@ -1493,7 +1777,7 @@ export default function ContactsAndSalesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm text-white"
+                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
               >
                 Simpan
               </button>

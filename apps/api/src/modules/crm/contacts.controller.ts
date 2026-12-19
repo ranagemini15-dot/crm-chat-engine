@@ -11,7 +11,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { IsArray, IsBoolean, IsEmail, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsBoolean, IsEmail, IsIn, IsOptional, IsString } from 'class-validator';
 import { desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, tenants, waChannels } from '../../database/schema';
@@ -38,9 +38,17 @@ class CreateContactDto {
   @IsOptional()
   @IsBoolean()
   optInBroadcast?: boolean;
+
+  @IsOptional()
+  @IsIn(['institution', 'person'])
+  customerType?: 'institution' | 'person';
 }
 
 class UpdateContactDto {
+  @IsOptional()
+  @IsString()
+  phone?: string;
+
   @IsOptional()
   @IsString()
   name?: string;
@@ -56,6 +64,10 @@ class UpdateContactDto {
   @IsOptional()
   @IsBoolean()
   optInBroadcast?: boolean;
+
+  @IsOptional()
+  @IsIn(['institution', 'person'])
+  customerType?: 'institution' | 'person';
 }
 
 class ImportCsvDto {
@@ -112,6 +124,19 @@ export class ContactsController {
     private readonly sysproClient: SysproErpClientService,
   ) {}
 
+  private normalizeIndoPhone(raw: string): string {
+    const digits = raw.replace(/[^0-9]/g, '');
+    if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+    return digits;
+  }
+
+  private detectCustomerType(name?: string | null): 'institution' | 'person' {
+    if (!name) return 'person';
+    const instRegex =
+      /\b(cv|pt|ud|fa|tb|pd|koperasi|yayasan|toko|agen|reseller|distributor|firma|klinik|sekolah|pondok|pesantren|masjid|lembaga|perkumpulan|grup|group|corp|inc|ltd)\b/i;
+    return instRegex.test(name) ? 'institution' : 'person';
+  }
+
   @Get()
   async list(
     @Req() req: AuthenticatedRequest,
@@ -144,7 +169,8 @@ export class ContactsController {
   @Post()
   async create(@Req() req: AuthenticatedRequest, @Body() dto: CreateContactDto) {
     const tenantId = req.tenantId!;
-    const cleanPhone = dto.phone.replace(/[^0-9]/g, '');
+    const cleanPhone = this.normalizeIndoPhone(dto.phone);
+    const resolvedType = dto.customerType ?? this.detectCustomerType(dto.name);
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
@@ -156,6 +182,7 @@ export class ContactsController {
           email: dto.email ?? null,
           tags: dto.tags ?? [],
           optInBroadcast: dto.optInBroadcast ?? true,
+          metadata: { customerType: resolvedType },
         })
         .onConflictDoUpdate({
           target: [contacts.tenantId, contacts.phone],
@@ -231,14 +258,36 @@ export class ContactsController {
         throw new NotFoundException('Kontak tidak ditemukan.');
       }
 
+      const existingMeta = (existing.metadata ?? {}) as Record<string, unknown>;
+      const nextPhone =
+        dto.phone !== undefined && dto.phone.trim()
+          ? this.normalizeIndoPhone(dto.phone)
+          : existing.phone;
+      const phoneChanged = nextPhone !== existing.phone;
+      const nextName = dto.name !== undefined ? dto.name : existing.name;
+      const nextCustomerType =
+        dto.customerType ??
+        (existingMeta.customerType as 'institution' | 'person' | undefined) ??
+        this.detectCustomerType(nextName);
+
+      const nextMeta: Record<string, unknown> = {
+        ...existingMeta,
+        customerType: nextCustomerType,
+      };
+      if (phoneChanged) {
+        delete nextMeta.waCheck;
+      }
+
       const [updated] = await tx
         .update(contacts)
         .set({
-          name: dto.name !== undefined ? dto.name : existing.name,
+          phone: nextPhone,
+          name: nextName,
           email: dto.email !== undefined ? dto.email : existing.email,
           tags: dto.tags !== undefined ? dto.tags : existing.tags,
           optInBroadcast:
             dto.optInBroadcast !== undefined ? dto.optInBroadcast : existing.optInBroadcast,
+          metadata: nextMeta,
           updatedAt: new Date(),
         })
         .where(eq(contacts.id, id))
