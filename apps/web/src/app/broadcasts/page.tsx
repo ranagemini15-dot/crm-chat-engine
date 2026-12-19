@@ -113,6 +113,18 @@ export default function BroadcastsPage() {
   const [excelTargets, setExcelTargets] = useState<Array<{ phone: string; name?: string }>>([]);
   const [excelFileName, setExcelFileName] = useState('');
   const [targetPreviewCount, setTargetPreviewCount] = useState<number | null>(null);
+  const [aiAnalyzing, setAiAnalyzing] = useState(false);
+  const [aiTargetAdvice, setAiTargetAdvice] = useState<{
+    fitScore: number;
+    recommendedMode: TargetMode;
+    recommendedTemperature?: 'hot' | 'warm' | 'cold';
+    recommendedTag?: string;
+    recommendedDealStage?: 'all_deals' | 'new' | 'qualified' | 'negotiation' | 'won' | 'lost';
+    recommendedLabel: string;
+    analysis: string;
+    suggestedAngle: string;
+    bestSendTime: string;
+  } | null>(null);
 
   // Report modal state
   const [reportData, setReportData] = useState<CampaignReportData | null>(null);
@@ -647,10 +659,110 @@ export default function BroadcastsPage() {
                     <Users className="h-4 w-4 text-emerald-600" />
                     Estimasi Target Penerima:
                   </span>
-                  <span className="font-heading text-sm font-bold text-emerald-700 tabular-nums">
-                    {targetPreviewCount ?? 0} Kontak Cocok
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-heading text-sm font-bold text-emerald-700 tabular-nums">
+                      {targetPreviewCount ?? 0} Kontak Cocok
+                    </span>
+                    <button
+                      type="button"
+                      disabled={aiAnalyzing}
+                      onClick={async () => {
+                        setAiAnalyzing(true);
+                        try {
+                          const res = await apiFetch<NonNullable<typeof aiTargetAdvice>>(
+                            '/broadcasts/analyze-target',
+                            {
+                              method: 'POST',
+                              body: JSON.stringify({
+                                campaignName: name,
+                                targetFilter: buildTargetFilter(),
+                              }),
+                            },
+                          );
+                          setAiTargetAdvice(res);
+                        } finally {
+                          setAiAnalyzing(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2.5 py-1.5 text-[11px] font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      {aiAnalyzing ? 'Menganalisa...' : 'Analisa & Saran AI'}
+                    </button>
+                  </div>
                 </div>
+
+                {aiTargetAdvice && (
+                  <div className="space-y-2.5 rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-heading font-bold text-indigo-950">
+                        <Sparkles className="h-4 w-4 text-indigo-600" />
+                        Saran Analisa AI Target Campaign
+                      </span>
+                      <StatusBadge
+                        tone={
+                          aiTargetAdvice.fitScore >= 75
+                            ? 'emerald'
+                            : aiTargetAdvice.fitScore >= 50
+                              ? 'amber'
+                              : 'rose'
+                        }
+                        className="tabular-nums"
+                      >
+                        Skor Kecocokan: {aiTargetAdvice.fitScore}%
+                      </StatusBadge>
+                    </div>
+                    <p className="leading-relaxed text-slate-700">{aiTargetAdvice.analysis}</p>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <div className="rounded-lg border border-indigo-100 bg-white p-2.5">
+                        <div className="text-[10px] font-semibold uppercase text-indigo-600">
+                          Saran Sudut Pesan &amp; CTA
+                        </div>
+                        <div className="mt-0.5 text-slate-700">{aiTargetAdvice.suggestedAngle}</div>
+                      </div>
+                      <div className="rounded-lg border border-indigo-100 bg-white p-2.5">
+                        <div className="text-[10px] font-semibold uppercase text-indigo-600">
+                          Rekomendasi Jam Kirim
+                        </div>
+                        <div className="mt-0.5 font-medium text-slate-800">
+                          {aiTargetAdvice.bestSendTime}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] font-medium text-indigo-900">
+                        Rekomendasi Segmen: <strong>{aiTargetAdvice.recommendedLabel}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTargetMode(aiTargetAdvice.recommendedMode);
+                          if (
+                            aiTargetAdvice.recommendedMode === 'lead_temperature' &&
+                            aiTargetAdvice.recommendedTemperature
+                          ) {
+                            setTemperature(aiTargetAdvice.recommendedTemperature);
+                          }
+                          if (
+                            aiTargetAdvice.recommendedMode === 'tags' &&
+                            aiTargetAdvice.recommendedTag
+                          ) {
+                            setSelectedTags([aiTargetAdvice.recommendedTag]);
+                          }
+                          if (
+                            aiTargetAdvice.recommendedMode === 'deal_stage' &&
+                            aiTargetAdvice.recommendedDealStage
+                          ) {
+                            setDealStage(aiTargetAdvice.recommendedDealStage);
+                          }
+                        }}
+                        className="rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Terapkan Rekomendasi Ini
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

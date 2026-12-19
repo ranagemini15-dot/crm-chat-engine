@@ -14,7 +14,12 @@ import type { RequestWithTenant } from '../../common/tenant-context.middleware';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { BroadcastsService } from './broadcasts.service';
-import { CreateCampaignDto, TargetAudienceFilterDto, UpdateCampaignDto } from './dto/broadcast.dto';
+import {
+  AnalyzeTargetDto,
+  CreateCampaignDto,
+  TargetAudienceFilterDto,
+  UpdateCampaignDto,
+} from './dto/broadcast.dto';
 
 @Controller('broadcasts')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -42,6 +47,11 @@ export class BroadcastsController {
   @Post('preview-targets')
   previewTargets(@Req() req: RequestWithTenant, @Body() dto: TargetAudienceFilterDto) {
     return this.broadcastsService.previewTargets(this.requireTenantId(req), dto);
+  }
+
+  @Post('analyze-target')
+  analyzeTarget(@Req() req: RequestWithTenant, @Body() dto: AnalyzeTargetDto) {
+    return this.broadcastsService.analyzeTargetWithAi(this.requireTenantId(req), dto);
   }
 
   @Get(':id/report')

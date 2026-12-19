@@ -73,6 +73,17 @@ export class TargetAudienceFilterDto {
   customTargets?: CustomTargetItemDto[];
 }
 
+export class AnalyzeTargetDto {
+  @IsOptional()
+  @IsString()
+  campaignName?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => TargetAudienceFilterDto)
+  targetFilter?: TargetAudienceFilterDto;
+}
+
 export class CreateCampaignDto {
   @IsString()
   name!: string;

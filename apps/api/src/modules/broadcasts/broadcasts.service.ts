@@ -14,7 +14,9 @@ import {
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { broadcastCampaigns, broadcastLogs, contacts, salesDeals } from '../../database/schema';
+import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
 import {
+  type AnalyzeTargetDto,
   CreateCampaignDto,
   type TargetAudienceFilterDto,
   UpdateCampaignDto,
@@ -38,6 +40,7 @@ export class BroadcastsService implements OnModuleDestroy {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly configService: ConfigService,
+    private readonly llmAdapter: LlmProviderAdapter,
   ) {
     this.broadcastQueue = new Queue<BroadcastJobData>(QUEUE_OUTBOUND_BROADCAST, {
       connection: {
@@ -239,6 +242,100 @@ export class BroadcastsService implements OnModuleDestroy {
         })),
       };
     });
+  }
+
+  async analyzeTargetWithAi(tenantId: string, dto: AnalyzeTargetDto) {
+    const [audience, preview, recentCampaigns] = await Promise.all([
+      this.getAudienceOptions(tenantId),
+      this.previewTargets(tenantId, dto.targetFilter),
+      this.databaseService.runInTenantTransaction(tenantId, (tx) =>
+        tx
+          .select({
+            name: broadcastCampaigns.name,
+            totalTargets: broadcastCampaigns.totalTargets,
+            sentCount: broadcastCampaigns.sentCount,
+            failedCount: broadcastCampaigns.failedCount,
+            status: broadcastCampaigns.status,
+          })
+          .from(broadcastCampaigns)
+          .orderBy(desc(broadcastCampaigns.createdAt))
+          .limit(5),
+      ),
+    ]);
+
+    const currentMode = dto.targetFilter?.mode ?? 'all';
+    const fallbackAdvice = (() => {
+      const hasHot = audience.temperatures.hot > 0;
+      const hasWarm = audience.temperatures.warm > 0;
+      const recMode =
+        currentMode === 'all' && hasHot
+          ? 'lead_temperature'
+          : currentMode;
+      const recTemp = recMode === 'lead_temperature' ? (hasHot ? 'hot' : hasWarm ? 'warm' : 'cold') : undefined;
+      return {
+        fitScore: preview.count === 0 ? 25 : currentMode === 'all' && audience.totalOptIn > 50 ? 68 : 84,
+        recommendedMode: recMode,
+        recommendedTemperature: recTemp,
+        recommendedTag: undefined as string | undefined,
+        recommendedDealStage: undefined as string | undefined,
+        recommendedLabel:
+          recMode === 'lead_temperature'
+            ? `Suhu Customer: ${recTemp === 'hot' ? 'Hot Customer' : recTemp === 'warm' ? 'Warm' : 'Cold'}`
+            : currentMode === 'tags'
+              ? 'Grup / Tag Terpilih'
+              : 'Seluruh Kontak Aktif',
+        analysis:
+          preview.count === 0
+            ? 'Segmen yang dipilih saat ini memiliki 0 kontak cocok. Sebaiknya pilih segmen yang memiliki kontak aktif atau gunakan "Seluruh Kontak Aktif".'
+            : currentMode === 'all' && hasHot
+              ? `Saat ini Anda menargetkan seluruh ${preview.count} kontak. Untuk kampanye konversi tinggi & hemat kuota, Anda memiliki ${audience.temperatures.hot} Hot Customer yang lebih siap beli.`
+              : `Target berjumlah ${preview.count} kontak sudah cukup terfokus dan aman dari risiko spam massal.`,
+        suggestedAngle:
+          'Gunakan sapaan personal {{name}}, tawarkan 1 benefit utama secara singkat, dan sertakan 1 tombol CTA URL atau Balasan Cepat.',
+        bestSendTime: 'Pagi 09:00–11:00 WIB atau Sore 16:00–18:00 WIB',
+        source: 'rule_fallback' as const,
+      };
+    })();
+
+    try {
+      const llm = await this.llmAdapter.generate({
+        tenantId,
+        modelName: 'gemini-3.5-flash-lite',
+        systemPrompt:
+          'Anda adalah Konsultan Strategi CRM & WhatsApp Broadcast. Analisa data audiens dan rencana kampanye, lalu jawab HANYA dalam format JSON valid (tanpa markdown) dengan key: fitScore (number 0-100), recommendedMode ("all"|"tags"|"lead_temperature"|"deal_stage"), recommendedTemperature ("hot"|"warm"|"cold"|null), recommendedTag (string|null), recommendedDealStage ("all_deals"|"new"|"qualified"|"negotiation"|"won"|null), recommendedLabel (string singkat), analysis (string Bahasa Indonesia 2-3 kalimat), suggestedAngle (string saran penawaran & CTA 1-2 kalimat), bestSendTime (string rekomendasi jam kirim).',
+        userMessage: JSON.stringify({
+          campaignName: dto.campaignName || '(Belum diisi)',
+          selectedTargetFilter: dto.targetFilter ?? { mode: 'all' },
+          selectedTargetCount: preview.count,
+          audienceSummary: audience,
+          recentCampaigns,
+        }),
+      });
+
+      if (llm.text) {
+        const cleaned = llm.text.replace(/```json|```/gi, '').trim();
+        const parsed = JSON.parse(cleaned) as Partial<typeof fallbackAdvice>;
+        return {
+          fitScore:
+            typeof parsed.fitScore === 'number'
+              ? Math.max(0, Math.min(100, Math.round(parsed.fitScore)))
+              : fallbackAdvice.fitScore,
+          recommendedMode: parsed.recommendedMode || fallbackAdvice.recommendedMode,
+          recommendedTemperature: parsed.recommendedTemperature ?? undefined,
+          recommendedTag: parsed.recommendedTag ?? undefined,
+          recommendedDealStage: parsed.recommendedDealStage ?? undefined,
+          recommendedLabel: parsed.recommendedLabel || fallbackAdvice.recommendedLabel,
+          analysis: parsed.analysis || fallbackAdvice.analysis,
+          suggestedAngle: parsed.suggestedAngle || fallbackAdvice.suggestedAngle,
+          bestSendTime: parsed.bestSendTime || fallbackAdvice.bestSendTime,
+          source: 'ai' as const,
+        };
+      }
+    } catch {
+      // Return rule-based fallback if tenant has no AI key or LLM output isn't JSON
+    }
+
+    return fallbackAdvice;
   }
 
   async create(tenantId: string, dto: CreateCampaignDto) {
