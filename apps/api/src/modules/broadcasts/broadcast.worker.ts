@@ -71,6 +71,9 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
     const ctas = (campaign.ctaPayload?.ctas as CtaAction[] | undefined) ?? undefined;
     const ctaFallbackMode =
       (campaign.ctaPayload?.mode as CtaFallbackMode | undefined) ?? 'NUMBERED_TEXT';
+    const media = campaign.ctaPayload?.media as
+      | { base64: string; mimeType: string; fileName: string }
+      | undefined;
 
     try {
       const { channel } = await this.channelRouter.sendMessage({
@@ -82,6 +85,14 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
         ctas,
         ctaFallbackMode,
         broadcastLogId: data.logId,
+        media: media
+          ? {
+              base64: media.base64,
+              mimeType: media.mimeType,
+              fileName: media.fileName,
+              caption: renderedText,
+            }
+          : undefined,
       });
 
       // Apply smart anti-ban throttling for Baileys

@@ -184,6 +184,17 @@ export class ChannelRouterService {
       });
     }
 
+    if (payload.media && payload.ctas && payload.ctas.length > 0) {
+      const mediatype = this.resolveMediaType(payload.media.mimeType);
+      await this.evolutionClient.sendMedia(channel.instanceName, phone, {
+        mediatype,
+        media: payload.media.url ?? payload.media.base64 ?? '',
+        mimetype: payload.media.mimeType,
+        caption: '',
+        fileName: payload.media.fileName,
+      });
+    }
+
     if (payload.ctas && payload.ctas.length > 0) {
       const buttons = payload.ctas.map((cta) => {
         if (cta.type === 'cta_url') {

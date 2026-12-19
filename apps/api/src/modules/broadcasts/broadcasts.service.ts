@@ -60,9 +60,14 @@ export class BroadcastsService implements OnModuleDestroy {
           name: dto.name,
           status: CampaignStatus.DRAFT,
           templateContent: dto.templateContent,
-          ctaPayload: dto.ctas
-            ? { ctas: dto.ctas, mode: dto.ctaFallbackMode ?? 'NUMBERED_TEXT' }
-            : null,
+          ctaPayload:
+            dto.ctas || dto.media
+              ? {
+                  ctas: dto.ctas ?? [],
+                  mode: dto.ctaFallbackMode ?? 'NUMBERED_TEXT',
+                  ...(dto.media ? { media: dto.media } : {}),
+                }
+              : null,
           throttleConfig: dto.throttleConfig ?? null,
         })
         .returning();
@@ -87,7 +92,14 @@ export class BroadcastsService implements OnModuleDestroy {
         .set({
           name: dto.name ?? existing.name,
           templateContent: dto.templateContent ?? existing.templateContent,
-          ctaPayload: dto.ctas ? { ctas: dto.ctas } : existing.ctaPayload,
+          ctaPayload:
+            dto.ctas || dto.media
+              ? {
+                  ...(existing.ctaPayload ?? {}),
+                  ...(dto.ctas ? { ctas: dto.ctas } : {}),
+                  ...(dto.media ? { media: dto.media } : {}),
+                }
+              : existing.ctaPayload,
           throttleConfig: dto.throttleConfig ?? existing.throttleConfig,
           updatedAt: new Date(),
         })

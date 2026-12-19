@@ -1,10 +1,22 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Calendar, Plus, RefreshCw, Send, Sparkles } from 'lucide-react';
+import {
+  AlertTriangle,
+  Calendar,
+  Image as ImageIcon,
+  Plus,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type { CtaAction, CtaFallbackMode, CtaType } from '@crm/shared';
 import { AppShell } from '@/components/AppShell';
 import { CampaignStatusBadge } from '@/components/StatusPill';
+import { WhatsAppText } from '@/components/WhatsAppText';
 import { apiFetch } from '@/lib/api';
 
 interface CampaignItem {
@@ -14,6 +26,7 @@ interface CampaignItem {
   totalTargets: number;
   sentCount: number;
   failedCount: number;
+  ctaPayload?: { ctas?: CtaAction[]; media?: { fileName?: string } } | null;
   createdAt?: string;
 }
 
@@ -37,6 +50,12 @@ export default function BroadcastsPage() {
     '{Halo|Hai|Selamat pagi} {{name}}, ada promo spesial minggu ini untuk Anda!',
   );
   const [ctas, setCtas] = useState<CtaAction[]>([]);
+  const [media, setMedia] = useState<{
+    base64: string;
+    mimeType: string;
+    fileName: string;
+    previewUrl: string;
+  } | null>(null);
   const [fallbackMode, setFallbackMode] = useState<CtaFallbackMode>('NUMBERED_TEXT');
   const [minDelaySec, setMinDelaySec] = useState(15);
   const [maxDelaySec, setMaxDelaySec] = useState(45);
@@ -109,6 +128,45 @@ export default function BroadcastsPage() {
     ]);
   };
 
+  const handleImageFile = (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setNotice('Hanya file gambar (PNG, JPG, WEBP) yang didukung untuk Image Ads.');
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setNotice('Ukuran gambar maksimal 5MB agar pengiriman WhatsApp tetap cepat.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      if (!base64) return;
+      setMedia({
+        base64,
+        mimeType: file.type,
+        fileName: file.name || `ads-${Date.now()}.png`,
+        previewUrl: dataUrl,
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePasteImage = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          handleImageFile(file);
+          return;
+        }
+      }
+    }
+  };
+
   const handleLaunchCampaign = async () => {
     const created = await apiFetch<{ id: string }>('/broadcasts', {
       method: 'POST',
@@ -118,6 +176,9 @@ export default function BroadcastsPage() {
         templateContent: message,
         ctas,
         ctaFallbackMode: fallbackMode,
+        media: media
+          ? { base64: media.base64, mimeType: media.mimeType, fileName: media.fileName }
+          : undefined,
         throttleConfig: {
           minDelayMs: minDelaySec * 1000,
           maxDelayMs: maxDelaySec * 1000,
@@ -131,6 +192,8 @@ export default function BroadcastsPage() {
     setShowWizard(false);
     setStep(1);
     setName('');
+    setMedia(null);
+    setCtas([]);
     setNotice('Kampanye broadcast berhasil dijadwalkan ke antrean pengiriman!');
     await loadData();
   };
@@ -258,11 +321,69 @@ export default function BroadcastsPage() {
                   </button>
                 </div>
 
+                {/* Image Ads Upload / Paste */}
+                <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/60 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                      <ImageIcon className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />
+                      <span>Gambar Ads / Poster Promo (Opsional)</span>
+                    </div>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50">
+                      <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      {media ? 'Ganti Gambar' : 'Upload Gambar'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleImageFile(f);
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                  {media ? (
+                    <div className="mt-3 flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-2">
+                      <img
+                        src={media.previewUrl}
+                        alt={media.fileName}
+                        className="h-14 w-14 rounded-md object-cover"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-xs font-semibold text-slate-800">
+                          {media.fileName}
+                        </div>
+                        <div className="text-[11px] text-emerald-700">
+                          Siap dikirim bersama teks &amp; tombol CTA
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setMedia(null)}
+                        title="Hapus Gambar"
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      Pilih gambar (.png/.jpg/.webp, maks 5MB) atau tekan{' '}
+                      <kbd className="rounded bg-white px-1 py-0.5 font-mono text-[10px] ring-1 ring-slate-200">
+                        Ctrl+V
+                      </kbd>{' '}
+                      langsung di kolom teks di bawah untuk menempel screenshot.
+                    </p>
+                  )}
+                </div>
+
                 <textarea
                   rows={4}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 p-3 text-sm"
+                  onPaste={handlePasteImage}
+                  className="w-full rounded-xl border border-slate-200 p-3 text-sm outline-none focus:border-emerald-500"
                 />
 
                 <div className="flex flex-wrap gap-2">
@@ -299,16 +420,19 @@ export default function BroadcastsPage() {
                 {ctas.length > 0 && (
                   <div className="space-y-2">
                     {ctas.map((c, idx) => (
-                      <div key={c.id} className="flex items-center gap-2 rounded-xl bg-slate-50 p-2.5 text-xs">
-                        <span className="font-semibold">{c.type}</span>
+                      <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-2.5 text-xs">
+                        <span className="rounded bg-white px-2 py-0.5 font-semibold text-slate-700 ring-1 ring-slate-200">
+                          {c.type}
+                        </span>
                         <input
                           value={c.label}
+                          placeholder="Teks Tombol"
                           onChange={(e) => {
                             const next = [...ctas];
                             next[idx] = { ...c, label: e.target.value };
                             setCtas(next);
                           }}
-                          className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
+                          className="min-w-[120px] flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
                         />
                         {c.type === 'cta_url' && (
                           <input
@@ -319,9 +443,41 @@ export default function BroadcastsPage() {
                               setCtas(next);
                             }}
                             placeholder="https://..."
-                            className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
+                            className="min-w-[160px] flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
                           />
                         )}
+                        {c.type === 'cta_copy' && (
+                          <input
+                            value={c.copyCode ?? ''}
+                            onChange={(e) => {
+                              const next = [...ctas];
+                              next[idx] = { ...c, copyCode: e.target.value };
+                              setCtas(next);
+                            }}
+                            placeholder="Kode Promo (misal: PROMO20)"
+                            className="min-w-[140px] flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
+                          />
+                        )}
+                        {c.type === 'cta_call' && (
+                          <input
+                            value={c.phoneNumber ?? ''}
+                            onChange={(e) => {
+                              const next = [...ctas];
+                              next[idx] = { ...c, phoneNumber: e.target.value };
+                              setCtas(next);
+                            }}
+                            placeholder="No WA/Telp (misal: 628123...)"
+                            className="min-w-[140px] flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setCtas((prev) => prev.filter((_, i) => i !== idx))}
+                          title="Hapus Tombol CTA"
+                          className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     ))}
 
@@ -408,8 +564,17 @@ export default function BroadcastsPage() {
               Pratinjau Langsung di WhatsApp ({isBaileysSelected ? 'Format Fallback Baileys' : 'Native Cloud API'})
             </h3>
             <div className="mt-4 rounded-2xl bg-[#ECE5DD] p-4">
-              <div className="max-w-xs rounded-2xl bg-white p-3.5 text-sm text-slate-800 shadow-sm">
-                <p className="whitespace-pre-wrap">{previewText}</p>
+              <div className="max-w-xs overflow-hidden rounded-2xl bg-white p-2.5 text-sm text-slate-800 shadow-sm">
+                {media && (
+                  <img
+                    src={media.previewUrl}
+                    alt={media.fileName}
+                    className="mb-2.5 max-h-48 w-full rounded-xl object-cover"
+                  />
+                )}
+                <div className="px-1">
+                  <WhatsAppText text={previewText} />
+                </div>
                 {ctas.length > 0 && (
                   <div className="mt-3 space-y-1.5 border-t border-slate-100 pt-2">
                     {ctas.map((c, idx) =>
@@ -536,7 +701,19 @@ export default function BroadcastsPage() {
                     return (
                       <tr key={c.id} className="hover:bg-slate-50/60">
                         <td className="px-5 py-3.5">
-                          <div className="font-semibold text-slate-900">{c.name}</div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-900">{c.name}</span>
+                            {c.ctaPayload?.media && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                🖼️ Image
+                              </span>
+                            )}
+                            {c.ctaPayload?.ctas && c.ctaPayload.ctas.length > 0 && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                                🔗 {c.ctaPayload.ctas.length} CTA
+                              </span>
+                            )}
+                          </div>
                           {c.createdAt && (
                             <div className="mt-0.5 text-[11px] text-slate-400">
                               {new Date(c.createdAt).toLocaleString('id-ID')}

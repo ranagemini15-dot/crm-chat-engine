@@ -28,6 +28,17 @@ export class ThrottleConfigDto {
   batchPauseMs!: number;
 }
 
+export class BroadcastMediaDto {
+  @IsString()
+  base64!: string;
+
+  @IsString()
+  mimeType!: string;
+
+  @IsString()
+  fileName!: string;
+}
+
 export class CreateCampaignDto {
   @IsString()
   name!: string;
@@ -49,6 +60,11 @@ export class CreateCampaignDto {
 
   @IsOptional()
   @ValidateNested()
+  @Type(() => BroadcastMediaDto)
+  media?: BroadcastMediaDto;
+
+  @IsOptional()
+  @ValidateNested()
   @Type(() => ThrottleConfigDto)
   throttleConfig?: ThrottleConfigDto;
 }
@@ -65,6 +81,11 @@ export class UpdateCampaignDto {
   @IsOptional()
   @IsArray()
   ctas?: CtaAction[];
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => BroadcastMediaDto)
+  media?: BroadcastMediaDto;
 
   @IsOptional()
   @ValidateNested()
