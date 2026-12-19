@@ -50,7 +50,7 @@ Antarmuka mengadopsi **Standar Desain SaaS Modern & Profesional** setara Linear,
     * `AI Bot Aktif / Info`: `sky` (`CS AI`) atau `indigo` (`Sales AI`)
 
 ### B. Prinsip Ramah Pengguna Non-Teknis (*Low-Level UX Rules*)
-1. **Satu Layar, Satu Fokus Aksi:** Tombol aksi utama di kanan atas selalu berwarna Emerald solid (`bg-emerald-600`) dengan ikon `+` (misal: `+ Tambah Nomor`, `+ Buat Broadcast`, `+ Tambah Kontak`).
+1. **Satu Layar, Satu Fokus Aksi:** Tombol aksi utama di kanan atas selalu bertoken tema aktif (`bg-primary text-primary-foreground hover:bg-primary-hover`) dengan ikon `+` (misal: `+ Tambah Nomor`, `+ Buat Broadcast`, `+ Tambah Kontak`).
 2. **Panduan Langkah-demi-Langkah (*Step Wizard*):** Pembuatan Broadcast dan penyambungan Nomor WA menggunakan langkah bernomor (`1. Pilih Penerima` $\rightarrow$ `2. Tulis Pesan & Tombol` $\rightarrow$ `3. Atur Jadwal & Kirim`), bukan satu form panjang yang menakutkan.
 3. **Copy-Paste 1 Klik + Tooltip Penjelasan:** Semua `API Key`, `Number Key`, dan contoh integrasi POS/ERP memiliki tombol salin 1 klik dengan notifikasi *"Berhasil disalin!"*.
 4. **Live Preview Real-Time:** Saat mengetik pesan broadcast atau tombol CTA, pengguna langsung melihat tampilan gelembung chat WhatsApp asli di sisi kanan layar.
@@ -96,6 +96,56 @@ Seluruh halaman dan komponen frontend **wajib** menggunakan sistem dialog standa
    * **Struktur Visual Modal:** Backdrop `bg-slate-900/50 backdrop-blur-[2px]`, kontainer `max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl`, ikon badge `h-10 w-10 rounded-xl`, judul tegas, pesan Bahasa Indonesia yang manusiawi & solutif, tombol tutup/mengerti di kanan bawah, serta mendukung tombol `Escape`.
 2. **`confirmDialog({ title, message, confirmLabel?, cancelLabel?, danger? })` — Modal Konfirmasi Tindakan:**
    * Wajib dipakai sebelum tindakan destruktif (hapus data, putus koneksi `Disconnect`, suspend tenant) atau perubahan krusial.
-   * `danger: true` (default) memakai aksen merah (`bg-rose-600`), sedangkan konfirmasi non-destruktif (`danger: false`) memakai Royal Blue (`bg-blue-600`).
+   * `danger: true` (default) memakai aksen merah (`bg-rose-600`), sedangkan konfirmasi non-destruktif (`danger: false`) memakai token tema aktif (`bg-primary hover:bg-primary-hover`).
 3. **`toast(message, type)` — Notifikasi Ringan Non-Blocking:**
    * Hanya digunakan untuk umpan balik singkat yang tidak menghambat alur kerja (misal *"Berhasil disalin!"*).
+
+<!-- MULTI-THEME-AND-SHARED-UI:START -->
+## Aturan Aktif: Multi-Tema, Token `bg-primary` & Komponen Reusable (`apps/web`)
+
+> **Prioritas Aturan:** Bagian ini menggantikan aturan tema tunggal sebelumnya (baik Emerald-only, Mekari Qontak-only, maupun Neutral/Slate-900-only). Semua halaman dan komponen baru/ubah di `apps/web` **wajib** mengikuti sistem multi-tema dan memakai ulang komponen di bawah.
+
+### 1. Sistem Multi-Tema (`emerald`, `qontak`, `neutral`)
+- **Tema tersedia (`AppThemeId` di `apps/web/src/lib/theme.ts`):**
+  - `emerald` (**default**): Primary `#059669` (`--primary: 161 94% 30%`, hover `#047857`), Sidebar gelap `#020617` (`--sidebar: 228.6 84% 4.9%`).
+  - `qontak`: Primary `#2563EB` (`--primary: 221.2 83.2% 53.3%`, hover `#1D4ED8`), Sidebar terang `#FFFFFF`.
+  - `neutral`: Primary `#0F172A` (`--primary: 222.2 47.4% 11.2%`, hover `#1E293B`), Sidebar netral `#F8FAFC`.
+- **Mekanisme & file inti:**
+  - `apps/web/src/lib/theme.ts` — definisi `APP_THEMES`, `DEFAULT_THEME = 'emerald'`, `THEME_STORAGE_KEY = 'crm_ui_theme'`, `isValidTheme()`, dan `THEME_INIT_SCRIPT` (mencegah kedipan tema saat reload).
+  - `apps/web/src/app/themes.css` — override variabel HSL per tema dengan selektor `:root:not(.dark)[data-theme="..."]` agar tidak bentrok dengan mode gelap (`.dark`). Diimpor **setelah** `./globals.css` di `layout.tsx`.
+  - `apps/web/src/components/ThemeProvider.tsx` — menyediakan `ThemeProvider` dan hook `useAppTheme()`.
+  - `apps/web/src/components/ThemeSwitcher.tsx` — pemilih tema (`variant?: 'compact' | 'cards'`), sudah terpasang di Topbar `AppShell.tsx` (`variant="compact"`).
+  - `apps/web/src/app/layout.tsx` — membungkus aplikasi dengan `<ThemeProvider>`, memakai `suppressHydrationWarning`, menyuntikkan `THEME_INIT_SCRIPT` di `<head>`, dan mengatur `bg-background text-foreground` pada `<body>`.
+
+### 2. Token Warna Wajib (`bg-primary` & Sidebar Adaptif)
+- **Tombol aksi utama, tab aktif, progres utama, & border fokus:**
+  - **Wajib** gunakan `bg-primary text-primary-foreground hover:bg-primary-hover`, `border-primary`, `bg-accent text-accent-foreground`, atau `ring-ring` / `focus:ring-primary/20` (token `primary.hover` dan `sidebar.muted` sudah terdaftar di `apps/web/tailwind.config.ts`).
+  - **Dilarang** meng-hardcode `bg-emerald-600`, `hover:bg-emerald-700`, `bg-blue-600`, `hover:bg-blue-700`, atau `bg-slate-900` untuk tombol aksi utama baru/refaktor — seluruh aksi utama harus otomatis ikut berubah saat tema diganti.
+- **Sidebar & Topbar adaptif (`AppShell.tsx`):**
+  - Gunakan token `bg-sidebar`, `text-sidebar-foreground`, `text-sidebar-muted`, `border-sidebar-border`, `bg-sidebar-primary`, `text-sidebar-primary-foreground`, serta variabel `--sidebar-title`, `--sidebar-subtitle`, `--sidebar-active-bg`, `--sidebar-active-fg`, `--sidebar-hover-bg`, `--sidebar-hover-fg`, `--sidebar-warn-bg`, `--sidebar-warn-fg`, `--sidebar-profile-bg`, `--sidebar-profile-fg`, `--sidebar-profile-ring` agar teks dan badge tetap terbaca jelas di sidebar gelap (`emerald`) maupun terang (`qontak`, `neutral`).
+- **Pengecualian warna semantik (JANGAN diubah ke `bg-primary`):**
+  - Status koneksi WhatsApp / Aging / Delivery (`StatusBadge`, `StatusPill`, badge `Terhubung` Emerald, `Menghubungkan`/`Sebagian Gagal`/Aging 31-60 Amber, `Offline`/`Gagal`/Aging >90 Rose, `Cloud API` Sky, `Baileys` Slate).
+  - `ALERT_STYLES` di `UiFeedback.tsx` (`info` biru, `success` emerald, `warning` amber, `error` rose) dan `confirmDialog` destruktif (`danger !== false` -> `bg-rose-600`). Untuk `confirmDialog` non-destruktif (`danger: false`), gunakan `bg-primary hover:bg-primary-hover`.
+  - Warna dataset/grafik (`dotClass` di `reports/page.tsx`, `page.tsx`), varian semantik `StatCard`, serta state warna kustom widget (`omnichannel/page.tsx`).
+
+### 3. Komponen Reusable yang Wajib Dipakai Ulang
+Cek komponen di bawah **sebelum** menulis markup baru:
+- **Barrel export (`@/components/shared` -> `apps/web/src/components/shared/index.ts`):**
+  - Re-export komponen eksisting: `PageHeader`, `StatusBadge`, `EmptyState`, `StatCard`, `TableSkeleton`.
+  - Komponen baru di `apps/web/src/components/shared/`:
+    - `CopyableKeyChip` — chip salin 1 klik untuk `API Key` / `Number Key` (`value`, `label?`, `masked?`, `onCopied?`, `className?`).
+    - `DataTable` — tabel client-side ringan tanpa dependensi eksternal (`data`, `columns`, `rowKey`, `isLoading?`, `searchable?`, `searchPlaceholder?`, `searchFilter?`, `pageSize?`, `emptyTitle?`, `emptyDescription?`, `emptyAction?`, `toolbarRight?`, `className?`).
+    - `DetailDrawer` — panel geser kiri/kanan berbasis portal dengan penutupan klik backdrop & tombol `Escape` (`open`, `onOpenChange`, `title`, `description?`, `children`, `footer?`, `side?`, `className?`).
+    - `SectionSkeleton` — skeleton loading (`rows?`, `variant?: 'cards' | 'list' | 'table'`, `className?`).
+- **Komponen aplikasi eksisting (`apps/web/src/components/`):**
+  - `AppShell.tsx`, `UiFeedback.tsx` (`UiFeedbackProvider`, `useUiFeedback`), `ThemeProvider.tsx`, `ThemeSwitcher.tsx`, `StatusPill.tsx` (`ChannelStatusPill`), `PasswordInput.tsx`, `WhatsAppText.tsx`, `AnalyticsCharts.tsx`, `AiActionCenterDrawer.tsx`, `AiAdvisorModal.tsx`.
+- **Primitif UI (`apps/web/src/components/ui/`, 25 komponen):**
+  - `accordion`, `avatar`, `badge`, `breadcrumb`, `button`, `calendar`, `card`, `checkbox`, `command`, `dialog`, `dropdown-menu`, `input-group`, `input`, `popover`, `progress`, `scroll-area`, `select`, `separator`, `sheet`, `skeleton`, `switch`, `table`, `tabs`, `textarea`, `tooltip`.
+
+### 4. Penjaga Konsistensi Tailwind v3 & Dialog Standar
+- `apps/web` memakai **Tailwind CSS v3** (`^3.4.17`) + `tailwindcss-animate` dengan token HSL. Karena `shadcn` `^4.24.1` tercatat di `package.json`, jika menambah komponen via CLI gunakan `npx shadcn@2.3.0 add <komponen> -c apps/web` dan pastikan tidak ada sintaks Tailwind v4 (`@import "tw-animate-css"`, `@import "shadcn/tailwind.css"`, `oklch(...)`, `shadow-xs`, `backdrop-blur-xs`, `outline-hidden`, `bg-(--var)`).
+- Dilarang memakai `window.alert()`, `window.confirm()`, atau `window.prompt()` — seluruh dialog, konfirmasi, dan toast wajib melalui `useUiFeedback()`.
+- Gunakan `strokeWidth={1.75}` pada ikon Lucide dan `tabular-nums` pada angka KPI, nominal, qty, rasio progres, dan tabel.
+- Standar verifikasi frontend: `pnpm --filter @crm/web typecheck` dan `pnpm --filter @crm/web build` harus selesai 0 error.
+- Selalu simpan file kode dan Markdown sebagai **UTF-8 tanpa BOM** (pada PowerShell 5.1, jangan pakai `Get-Content` tanpa `-Encoding UTF8` saat memodifikasi file yang memuat tanda `—`/`–`).
+<!-- MULTI-THEME-AND-SHARED-UI:END -->
