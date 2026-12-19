@@ -440,7 +440,7 @@ export default function ChannelsPage() {
 
       {/* Modal Tambah Nomor */}
       {showAdd && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleCreateChannel}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
@@ -523,7 +523,7 @@ export default function ChannelsPage() {
 
       {/* Modal Atur Jeda */}
       {delayTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl">
             <h3 className="text-lg font-semibold text-slate-900">
               Atur Jeda Pengiriman Aman — {delayTarget.name}
@@ -557,7 +557,7 @@ export default function ChannelsPage() {
 
       {/* Modal Webhook Forward */}
       {forwardTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleSaveForward}
             className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl"
@@ -596,7 +596,7 @@ export default function ChannelsPage() {
 
       {/* Modal Scan QR */}
       {qrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-sm rounded-2xl bg-white p-6 text-center shadow-xl">
             <h3 className="text-lg font-semibold text-slate-900">Scan QR — {qrModal.name}</h3>
             <p className="mt-1 text-xs text-slate-500">

@@ -1784,7 +1784,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 1: Buat Bot Baru (4-Step Wizard) */}
       {showWizard && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -2085,7 +2085,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 2: Edit Bot */}
       {editingBot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4">
           <form
             onSubmit={handleSaveEditBot}
             className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900"
@@ -2522,7 +2522,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 3: Isi Otak Bot (Lihat & Tambah PDF + Koneksi DB + Tes Chat) */}
       {brainBot && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3093,7 +3093,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 5: Galeri Universal (Semua Bot) */}
       {showGlobalGallery && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4">
           <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3119,7 +3119,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL 4: Pembaca Isi Dokumen */}
       {viewingDoc && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4">
+        <div className="fixed inset-0 z-[102] flex items-center justify-center bg-slate-900/60 p-4">
           <div className="flex max-h-[85vh] w-full max-w-3xl flex-col rounded-2xl bg-white shadow-xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3167,7 +3167,7 @@ export default function BotsStudioPage() {
       )}
       {/* MODAL 5: Aturan Intent & Sikap Bot (Cekat AI Style) */}
       {showIntentsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-neutral-800">
               <div>
@@ -3315,7 +3315,7 @@ export default function BotsStudioPage() {
 
       {/* MODAL: Detail Hasil Pembelajaran / Ekstrak AI untuk File Galeri */}
       {detailMediaItem && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
+        <div className="fixed inset-0 z-[102] flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[2px]">
           <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-neutral-800 dark:bg-neutral-900">
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-6 py-4 dark:border-neutral-800">
               <div>

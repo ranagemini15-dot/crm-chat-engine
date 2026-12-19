@@ -7,6 +7,7 @@ import { useUiFeedback } from '@/components/UiFeedback';
 import {
   Briefcase,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Folder,
@@ -17,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -24,6 +26,7 @@ import {
   Users,
   Webhook,
   X,
+  XCircle,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
@@ -39,6 +42,13 @@ interface ContactItem {
   tags: string[];
   leadScore: number;
   optInBroadcast: boolean;
+  metadata?: {
+    waCheck?: {
+      validFormat?: boolean;
+      exists?: boolean | null;
+      checkedAt?: string;
+    };
+  };
 }
 
 interface DealItem {
@@ -99,6 +109,7 @@ export default function ContactsAndSalesPage() {
   const [search, setSearch] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
   const [syncingWa, setSyncingWa] = useState(false);
+  const [verifyingWa, setVerifyingWa] = useState(false);
   const [notice, setNotice] = useState('');
   const [selectedContact, setSelectedContact] = useState<ContactItem | null>(null);
   const [detailTab, setDetailTab] = useState<'overview' | 'deals'>('overview');
@@ -460,6 +471,41 @@ export default function ContactsAndSalesPage() {
     }
   };
 
+  const handleVerifyWhatsApp = async (contactIds?: string[]) => {
+    setVerifyingWa(true);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        checkedCount: number;
+        activeCount: number;
+        invalidCount: number;
+        message?: string;
+      }>('/contacts/verify-whatsapp', {
+        method: 'POST',
+        body: JSON.stringify(contactIds && contactIds.length > 0 ? { contactIds } : {}),
+      });
+      if (!res.ok) {
+        await alertDialog({
+          variant: 'warning',
+          title: 'Verifikasi Nomor WA Gagal',
+          message:
+            res.message || 'Pastikan minimal 1 perangkat WhatsApp sedang Terhubung (Online).',
+        });
+        return;
+      }
+      await loadAll();
+      await alertDialog({
+        variant: 'success',
+        title: 'Verifikasi Nomor WhatsApp Selesai',
+        message: `${res.checkedCount} kontak diperiksa: ${res.activeCount} terdaftar aktif di WhatsApp, ${res.invalidCount} tidak terdaftar / format salah.`,
+      });
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memverifikasi nomor WA.', 'error');
+    } finally {
+      setVerifyingWa(false);
+    }
+  };
+
   const handleRenameGroup = async (oldName: string) => {
     const next = window.prompt('Ubah nama grup:', oldName);
     if (!next || !next.trim() || next.trim() === oldName) return;
@@ -521,6 +567,19 @@ export default function ContactsAndSalesPage() {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${syncingWa ? 'animate-spin' : ''}`} />
             {syncingWa ? 'Menarik Kontak...' : 'Tarik Kontak dari WA'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleVerifyWhatsApp(selectedIds.length > 0 ? selectedIds : undefined)}
+            disabled={verifyingWa}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50"
+          >
+            <ShieldCheck className={`h-3.5 w-3.5 ${verifyingWa ? 'animate-pulse' : ''}`} />
+            {verifyingWa
+              ? 'Memeriksa WA...'
+              : selectedIds.length > 0
+                ? `Cek WA (${selectedIds.length})`
+                : 'Cek Nomor WA'}
           </button>
           <button
             type="button"
@@ -825,8 +884,38 @@ export default function ContactsAndSalesPage() {
                         <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900 dark:text-neutral-100">
                           {c.name || 'Tanpa Nama'}
                         </td>
-                        <td className="whitespace-nowrap px-6 py-4 font-mono text-xs text-emerald-700 dark:text-emerald-400">
-                          +{c.phone}
+                        <td className="whitespace-nowrap px-6 py-4">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-xs text-emerald-700 tabular-nums dark:text-emerald-400">
+                              +{c.phone}
+                            </span>
+                            {(() => {
+                              const cleanDigits = c.phone.replace(/[^0-9]/g, '');
+                              const formatOk = /^[1-9]\d{8,14}$/.test(cleanDigits);
+                              const waExists = c.metadata?.waCheck?.exists;
+                              if (waExists === true) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-600/15">
+                                    <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
+                                    WA Aktif
+                                  </span>
+                                );
+                              }
+                              if (!formatOk || waExists === false) {
+                                return (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-600/15">
+                                    <XCircle className="h-3 w-3" strokeWidth={1.75} />
+                                    {!formatOk ? 'Format Salah' : 'Tidak Ada WA'}
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="inline-flex items-center rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                                  Format Valid
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </td>
                         <td className="whitespace-nowrap px-6 py-4">
                           {c.tags.length === 0 ? (
@@ -1123,7 +1212,7 @@ export default function ContactsAndSalesPage() {
       {selectedOffer && (
         <div
           onClick={() => setSelectedOffer(null)}
-          className="fixed inset-0 z-[70] flex justify-end bg-slate-900/50 backdrop-blur-[2px]"
+          className="fixed inset-0 z-[100] flex justify-end bg-slate-900/50 backdrop-blur-[2px]"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -1243,8 +1332,14 @@ export default function ContactsAndSalesPage() {
 
       {/* Preline Customer Details Slide-Over Drawer */}
       {selectedContact && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-gray-900/50">
-          <div className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl dark:bg-neutral-900">
+        <div
+          onClick={() => setSelectedContact(null)}
+          className="fixed inset-0 z-[100] flex justify-end bg-slate-900/50 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-md flex-col bg-white shadow-2xl dark:bg-neutral-900"
+          >
             <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4 dark:border-neutral-800">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 dark:bg-emerald-500/10">
@@ -1361,7 +1456,7 @@ export default function ContactsAndSalesPage() {
       )}
 
       {showAdd && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleAddContact}
             className="w-full max-w-sm rounded-2xl bg-white p-6 dark:bg-neutral-900"
@@ -1408,7 +1503,7 @@ export default function ContactsAndSalesPage() {
       )}
 
       {showCsv && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleImportCsv}
             className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900"
@@ -1516,7 +1611,7 @@ export default function ContactsAndSalesPage() {
       )}
 
       {showCreateGroup && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <form
             onSubmit={handleCreateGroupSubmit}
             className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900"
@@ -1552,7 +1647,7 @@ export default function ContactsAndSalesPage() {
       )}
 
       {showSyncModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="w-full max-w-xl rounded-2xl bg-white p-6 shadow-xl dark:bg-neutral-900">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-neutral-800">
               <div>

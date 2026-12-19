@@ -303,7 +303,7 @@ export default function FlowsPage() {
 
       {/* Flow Builder Modal */}
       {showBuilder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <h3 className="text-lg font-bold text-slate-900">Buat WhatsApp Flow Baru</h3>
@@ -525,7 +525,7 @@ export default function FlowsPage() {
 
       {/* Submissions Modal */}
       {selectedFlowForLogs && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
           <div className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-6 shadow-xl">
             <div className="flex items-center justify-between border-b border-slate-200 pb-4">
               <h3 className="text-lg font-bold text-slate-900">

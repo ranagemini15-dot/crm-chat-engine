@@ -253,6 +253,28 @@ export class EvolutionApiClient {
     }
   }
 
+  async checkWhatsAppNumbers(
+    instanceName: string,
+    numbers: string[],
+  ): Promise<Array<{ exists: boolean; jid?: string; number: string }>> {
+    if (numbers.length === 0) return [];
+    try {
+      const res = await this.request<
+        Array<{ exists?: boolean; jid?: string; number?: string }>
+      >(`/chat/whatsappNumbers/${encodeURIComponent(instanceName)}`, 'POST', {
+        numbers,
+      });
+      if (!Array.isArray(res)) return [];
+      return res.map((r) => ({
+        exists: Boolean(r.exists),
+        jid: r.jid,
+        number: String(r.number || ''),
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   async logoutInstance(instanceName: string): Promise<void> {
     try {
       await this.request<Record<string, unknown>>(

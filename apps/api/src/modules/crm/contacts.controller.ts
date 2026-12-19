@@ -642,6 +642,97 @@ export class ContactsController {
     }
   }
 
+  @Post('verify-whatsapp')
+  async verifyWhatsAppNumbers(
+    @Req() req: AuthenticatedRequest,
+    @Body() body: { contactIds?: string[] },
+  ) {
+    const tenantId = req.tenantId!;
+    const channels = await this.databaseService.runInTenantTransaction(tenantId, (tx) =>
+      tx.select().from(waChannels).where(eq(waChannels.status, 'open')),
+    );
+
+    if (channels.length === 0) {
+      return {
+        ok: false,
+        checkedCount: 0,
+        activeCount: 0,
+        invalidCount: 0,
+        message: 'Tidak ada nomor WhatsApp yang terhubung (Online) untuk verifikasi.',
+      };
+    }
+
+    const activeChannel = channels[0];
+    const targetContacts = await this.databaseService.runInTenantTransaction(tenantId, (tx) =>
+      body.contactIds && body.contactIds.length > 0
+        ? tx.select().from(contacts).where(inArray(contacts.id, body.contactIds))
+        : tx.select().from(contacts).orderBy(desc(contacts.updatedAt)).limit(100),
+    );
+
+    const isFormatValid = (phone: string) => /^[1-9]\d{8,14}$/.test(phone.replace(/[^0-9]/g, ''));
+    const validNumbers = Array.from(
+      new Set(
+        targetContacts
+          .map((c) => c.phone.replace(/[^0-9]/g, ''))
+          .filter((p) => isFormatValid(p)),
+      ),
+    );
+
+    const waResultByNumber = new Map<string, { exists: boolean; jid?: string }>();
+    for (let i = 0; i < validNumbers.length; i += 50) {
+      const batch = validNumbers.slice(i, i + 50);
+      const checked = await this.evolutionClient.checkWhatsAppNumbers(
+        activeChannel.instanceName,
+        batch,
+      );
+      for (const item of checked) {
+        const clean = item.number.replace(/[^0-9]/g, '');
+        if (clean) {
+          waResultByNumber.set(clean, { exists: item.exists, jid: item.jid });
+        }
+      }
+    }
+
+    let activeCount = 0;
+    let invalidCount = 0;
+    const nowIso = new Date().toISOString();
+
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      for (const c of targetContacts) {
+        const clean = c.phone.replace(/[^0-9]/g, '');
+        const validFormat = isFormatValid(clean);
+        const waInfo = waResultByNumber.get(clean);
+        const exists = validFormat ? (waInfo ? waInfo.exists : null) : false;
+
+        if (exists === true) activeCount += 1;
+        else if (exists === false) invalidCount += 1;
+
+        await tx
+          .update(contacts)
+          .set({
+            metadata: {
+              ...(c.metadata ?? {}),
+              waCheck: {
+                validFormat,
+                exists,
+                jid: waInfo?.jid ?? null,
+                checkedAt: nowIso,
+              },
+            },
+            updatedAt: new Date(),
+          })
+          .where(eq(contacts.id, c.id));
+      }
+    });
+
+    return {
+      ok: true,
+      checkedCount: targetContacts.length,
+      activeCount,
+      invalidCount,
+    };
+  }
+
   @Post('sync-syspro')
   async syncFromSyspro(@Req() req: AuthenticatedRequest) {
     const tenantId = req.tenantId!;
