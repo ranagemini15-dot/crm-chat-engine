@@ -778,16 +778,58 @@ export default function ContactsAndSalesPage() {
     }
   }
 
+  const groupById = new Map(mergedGroups.map((g) => [g.id, g]));
+  const groupByName = new Map(mergedGroups.map((g) => [g.name, g]));
+
+  const getSubtreeGroupNames = (groupId: string): Set<string> => {
+    const names = new Set<string>();
+    const stack = [groupId];
+    const visited = new Set<string>();
+    while (stack.length > 0) {
+      const currId = stack.pop()!;
+      if (visited.has(currId)) continue;
+      visited.add(currId);
+      const grp = groupById.get(currId);
+      if (grp) names.add(grp.name);
+      for (const child of childrenByParent.get(currId) ?? []) {
+        stack.push(child.id);
+      }
+    }
+    return names;
+  };
+
+  const getGroupTotalCount = (groupId: string): number => {
+    const subtreeNames = getSubtreeGroupNames(groupId);
+    if (subtreeNames.size === 0) return 0;
+    let count = 0;
+    for (const c of contacts) {
+      if (c.tags.some((t) => subtreeNames.has(t))) count++;
+    }
+    return count;
+  };
+
   const searchTerms = search
     .split(';')
     .map((t) => t.trim().toLowerCase())
     .filter(Boolean);
 
+  const selectedGroupObj =
+    selectedGroup !== 'ALL' && selectedGroup !== '__NONE__'
+      ? groupByName.get(selectedGroup)
+      : undefined;
+  const selectedSubtreeNames = selectedGroupObj
+    ? getSubtreeGroupNames(selectedGroupObj.id)
+    : null;
+
   const visibleContacts = contacts.filter((c) => {
     if (selectedGroup === '__NONE__') {
       if (c.tags.filter((t) => !t.startsWith('offer:')).length > 0) return false;
     } else if (selectedGroup !== 'ALL') {
-      if (!c.tags.includes(selectedGroup)) return false;
+      if (selectedSubtreeNames) {
+        if (!c.tags.some((t) => selectedSubtreeNames.has(t))) return false;
+      } else if (!c.tags.includes(selectedGroup)) {
+        return false;
+      }
     }
 
     if (activeFilter === 'active' && c.isActive === false) return false;
@@ -1380,7 +1422,7 @@ export default function ContactsAndSalesPage() {
                         </div>
                         <div className="flex items-center gap-1">
                           <span className="text-[11px] tabular-nums text-gray-400">
-                            {g.memberCount}
+                            {getGroupTotalCount(g.id)}
                           </span>
                           <button
                             type="button"
