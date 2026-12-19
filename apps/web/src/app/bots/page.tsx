@@ -26,6 +26,7 @@ import {
 import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
 import { PasswordInput } from '@/components/PasswordInput';
+import { WhatsAppText } from '@/components/WhatsAppText';
 import { apiFetch } from '@/lib/api';
 
 interface BotToolsConfig {
@@ -3024,7 +3025,7 @@ export default function BotsStudioPage() {
                                 : 'border border-gray-200 bg-white text-gray-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200'
                             }`}
                           >
-                            <div className="whitespace-pre-wrap">{msg.text}</div>
+                            <WhatsAppText text={msg.text} />
                             {msg.attachments && msg.attachments.length > 0 && (
                               <div className="mt-2 space-y-1.5 border-t border-gray-100 pt-2">
                                 {msg.attachments.map((att) => (

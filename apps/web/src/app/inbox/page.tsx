@@ -5,6 +5,7 @@ import { Bot, CheckCheck, FileText, Paperclip, Plus, Send, Sparkles, UserCheck, 
 import { io } from 'socket.io-client';
 import { AppShell } from '@/components/AppShell';
 import { HandlerBadge } from '@/components/StatusPill';
+import { WhatsAppText } from '@/components/WhatsAppText';
 import { API_BASE_URL, apiFetch, getAuthToken } from '@/lib/api';
 
 interface ConversationItem {
@@ -486,7 +487,7 @@ export default function InboxPage() {
                             </a>
                           </div>
                         )}
-                        <p className="whitespace-pre-wrap">{msg.content}</p>
+                        <WhatsAppText text={msg.content || ''} />
                         <div
                           className={`mt-1 flex items-center justify-end gap-1 text-[10px] ${
                             isOutbound ? 'text-emerald-100' : 'text-slate-400'

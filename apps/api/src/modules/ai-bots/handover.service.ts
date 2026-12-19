@@ -106,6 +106,43 @@ export class HandoverService {
     });
 
     if (escalationWaPhone && escalationWaPhone !== params.phone.replace(/\D/g, '')) {
+      const ticketCode = params.conversationId.slice(0, 6).toUpperCase();
+      try {
+        await Promise.all([
+          this.redisService.client.set(
+            `pic_latest_escalation:${params.tenantId}:${escalationWaPhone}`,
+            params.conversationId,
+            'EX',
+            86400,
+          ),
+          this.redisService.client.set(
+            `pic_ticket:${params.tenantId}:${ticketCode}`,
+            params.conversationId,
+            'EX',
+            86400,
+          ),
+          this.redisService.client.set(
+            `handover_sla_meta:${params.tenantId}:${params.conversationId}`,
+            JSON.stringify({
+              phone: params.phone,
+              channelId: params.channelId,
+              picPhone: escalationWaPhone,
+              reason: params.reason,
+              ticketCode,
+            }),
+            'EX',
+            7200,
+          ),
+          this.redisService.client.zadd(
+            `handover_sla_zset:${params.tenantId}`,
+            Date.now() + 15 * 60 * 1000,
+            params.conversationId,
+          ),
+        ]);
+      } catch {
+        // Non-fatal
+      }
+
       try {
         await this.channelRouter.sendMessage({
           tenantId: params.tenantId,
@@ -114,9 +151,11 @@ export class HandoverService {
           preferredChannelId: params.channelId,
           text:
             `🔔 *Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
+            `Kode Tiket: *#${ticketCode}*\n` +
             `Pelanggan: ${params.phone}\n` +
             `Alasan: ${params.reason}\n\n` +
-            `Silakan buka *Live Chat / Inbox* lalu pilih tab *"Jawab via Bot"* untuk menuliskan keputusan Anda — Bot akan otomatis merangkai & mengirim jawabannya ke pelanggan.`,
+            `💡 *Cara Balas Cepat:* Balas langsung pesan WA ini dengan keputusan Anda (atau awali *#${ticketCode}* jika ada beberapa antrean) — Bot akan merangkai & mengirimkannya ke pelanggan.\n` +
+            `Atau buka *Live Chat / Inbox* -> tab *"Jawab via Bot"*.`,
         });
       } catch {
         // Non-fatal: WA notification to PIC is best-effort

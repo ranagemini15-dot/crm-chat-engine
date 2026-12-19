@@ -7,6 +7,7 @@ import { DatabaseService } from '../../database/database.service';
 import { contacts, conversations, messages, tenants } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import { RedisService } from '../redis/redis.service';
 import { adjustToBusinessHours } from './business-hours.util';
 import { LlmProviderAdapter } from './llm-provider.adapter';
 
@@ -17,6 +18,7 @@ export class FollowUpSchedulerService {
     private readonly channelRouter: ChannelRouterService,
     private readonly llmAdapter: LlmProviderAdapter,
     private readonly inboxGateway: InboxGateway,
+    private readonly redisService: RedisService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(FollowUpSchedulerService.name);
@@ -29,6 +31,7 @@ export class FollowUpSchedulerService {
         id: tenants.id,
         timezone: tenants.timezone,
         businessHours: tenants.businessHours,
+        quotas: tenants.quotas,
       })
       .from(tenants)
       .where(eq(tenants.isActive, true));
@@ -136,6 +139,93 @@ export class FollowUpSchedulerService {
           );
         }
       });
+
+      if (!isOutsideBusinessHours) {
+        await this.processEscalationSlaReminders(
+          tenant.id,
+          (tenant.quotas as unknown as Record<string, unknown> | undefined)?.escalationWaPhone,
+          now.getTime(),
+        );
+      }
+    }
+  }
+
+  private async processEscalationSlaReminders(
+    tenantId: string,
+    backupEscalationPhoneRaw: unknown,
+    nowMs: number,
+  ): Promise<void> {
+    const zsetKey = `handover_sla_zset:${tenantId}`;
+    const dueConvIds = await this.redisService.client.zrangebyscore(zsetKey, 0, nowMs, 'LIMIT', 0, 20);
+    if (!dueConvIds.length) return;
+
+    const backupPhone =
+      typeof backupEscalationPhoneRaw === 'string'
+        ? backupEscalationPhoneRaw.replace(/\D/g, '').replace(/^0/, '62')
+        : '';
+
+    for (const convId of dueConvIds) {
+      await this.redisService.client.zrem(zsetKey, convId);
+      const metaKey = `handover_sla_meta:${tenantId}:${convId}`;
+      const rawMeta = await this.redisService.client.get(metaKey);
+      await this.redisService.client.del(metaKey);
+      if (!rawMeta) continue;
+
+      let meta: {
+        phone: string;
+        channelId: string;
+        picPhone: string;
+        reason: string;
+        ticketCode: string;
+      };
+      try {
+        meta = JSON.parse(rawMeta);
+      } catch {
+        continue;
+      }
+
+      const convRow = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const [row] = await tx
+          .select({
+            activeHandler: conversations.activeHandler,
+            ticketStatus: conversations.ticketStatus,
+          })
+          .from(conversations)
+          .where(eq(conversations.id, convId))
+          .limit(1);
+        return row;
+      });
+
+      if (
+        !convRow ||
+        convRow.activeHandler !== ActiveHandler.HUMAN ||
+        convRow.ticketStatus === 'resolved'
+      ) {
+        continue;
+      }
+
+      const targets = Array.from(
+        new Set([meta.picPhone, backupPhone].filter((p) => Boolean(p && p.length >= 8))),
+      );
+
+      for (const targetPhone of targets) {
+        try {
+          await this.channelRouter.sendMessage({
+            tenantId,
+            purpose: RoutingPurpose.CS_SUPPORT,
+            recipientPhone: targetPhone,
+            preferredChannelId: meta.channelId,
+            text:
+              `⏰ *Pengingat SLA Eskalasi (15 Menit Belum Direspons)*\n\n` +
+              `Kode Tiket: *#${meta.ticketCode}*\n` +
+              `Pelanggan: ${meta.phone}\n` +
+              `Alasan: ${meta.reason}\n\n` +
+              `Silakan balas pesan ini (awali *#${meta.ticketCode}*) atau buka *Live Chat / Inbox* -> tab *"Jawab via Bot"*.`,
+          });
+        } catch {
+          // Non-fatal
+        }
+      }
     }
   }
 }

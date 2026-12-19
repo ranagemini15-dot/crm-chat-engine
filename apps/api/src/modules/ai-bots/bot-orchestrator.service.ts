@@ -279,6 +279,73 @@ export class BotOrchestratorService {
       return { handledBy: 'opt_out', skippedLlm: true, replyText: confirmText };
     }
 
+    // STEP 2.2: Two-Way PIC WhatsApp Relay (PIC balas langsung via WA untuk diteruskan Bot ke pelanggan)
+    const cleanSenderDigits = cleanPhone.replace(/\D/g, '').replace(/^0/, '62');
+    const [isPicSender, picTicketTarget] = await (async () => {
+      if (params.channelId && cleanSenderDigits.length >= 8 && params.text.trim()) {
+        const [tenantRow, botList] = await Promise.all([
+          this.databaseService.db
+            .select({ quotas: tenants.quotas })
+            .from(tenants)
+            .where(eq(tenants.id, params.tenantId))
+            .limit(1)
+            .then((r) => r[0]),
+          this.databaseService.runInTenantTransaction(params.tenantId, (tx) =>
+            tx.select({ toolsConfig: botConfigs.toolsConfig }).from(botConfigs),
+          ),
+        ]);
+        const picPhones = new Set<string>();
+        const tPic = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined)
+          ?.escalationWaPhone;
+        if (typeof tPic === 'string' && tPic.trim()) {
+          picPhones.add(tPic.replace(/\D/g, '').replace(/^0/, '62'));
+        }
+        for (const b of botList) {
+          const bPic = (b.toolsConfig as Record<string, unknown> | undefined)?.picWaPhone;
+          if (typeof bPic === 'string' && bPic.trim()) {
+            picPhones.add(bPic.replace(/\D/g, '').replace(/^0/, '62'));
+          }
+        }
+        if (picPhones.has(cleanSenderDigits)) {
+          const trimmedMsg = params.text.trim();
+          const codeMatch = trimmedMsg.match(/^#([A-Za-z0-9]{6})\s+([\s\S]+)$/);
+          if (codeMatch) {
+            const convId = await this.redisService.client.get(
+              `pic_ticket:${params.tenantId}:${codeMatch[1].toUpperCase()}`,
+            );
+            if (convId) return [true, { convId, note: codeMatch[2].trim() }] as const;
+          } else {
+            const convId = await this.redisService.client.get(
+              `pic_latest_escalation:${params.tenantId}:${cleanSenderDigits}`,
+            );
+            if (convId) return [true, { convId, note: trimmedMsg }] as const;
+          }
+        }
+      }
+      return [false, null] as const;
+    })();
+
+    if (isPicSender && picTicketTarget && picTicketTarget.convId !== conversation.id) {
+      try {
+        const relayRes = await this.relayManagerAnswerViaBot({
+          tenantId: params.tenantId,
+          conversationId: picTicketTarget.convId,
+          managerNote: picTicketTarget.note,
+          managerName: contact.name || `PIC (${cleanSenderDigits})`,
+        });
+        await this.channelRouter.sendMessage({
+          tenantId: params.tenantId,
+          purpose: RoutingPurpose.CS_SUPPORT,
+          recipientPhone: cleanPhone,
+          preferredChannelId: params.channelId,
+          text: `✅ Keputusan Anda (#${picTicketTarget.convId.slice(0, 6).toUpperCase()}) sudah dirangkai & dikirim oleh Bot ke pelanggan:\n\n"${relayRes.replyText}"`,
+        });
+        return { handledBy: 'pic_relay', skippedLlm: true, replyText: relayRes.replyText };
+      } catch {
+        // Fallback to normal flow if relay fails
+      }
+    }
+
     // STEP 2.5: Click-to-WhatsApp Ads (CTWA) Attribution & WhatsApp Flows
     const ctwaResult = await this.detectAndRecordCtwaAttribution({
       tenantId: params.tenantId,
@@ -842,6 +909,15 @@ export class BotOrchestratorService {
           ]
         : []),
       {
+        name: 'check_order_status',
+        description:
+          'Cek daftar pesanan terbaru milik pelanggan ini (kode order, produk, jumlah, status pesanan & pembayaran). Gunakan saat pelanggan menanyakan status pesanannya.',
+        parameters: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      {
         name: 'request_human_handover',
         description:
           'Serahkan atau eskalasikan percakapan ke Admin/Tim Pengelola jika butuh keputusan khusus (misal diskon grosir, nego harga, komplain berat, atau permintaan di luar wewenang bot)',
@@ -951,6 +1027,33 @@ export class BotOrchestratorService {
       .from(tenants)
       .where(eq(tenants.id, params.tenantId))
       .limit(1);
+
+    // Fast-path: sapaan pembuka singkat tanpa konteks sebelumnya (hemat token & respons instan)
+    if (
+      chatHistory.length === 0 &&
+      !params.actionId &&
+      /^(halo|hai|hi|ass?alam[a-z\s]*|selamat\s+(pagi|siang|sore|malam)|pagi|siang|sore|malam|permisi|p)\W*$/i.test(
+        params.userText.trim(),
+      )
+    ) {
+      const botLabel = config?.displayName || 'Asisten';
+      const companyLabel = tenantProfileRow?.name || 'kami';
+      const isSalam = /^ass?alam/i.test(params.userText.trim());
+      const greetingText = isSalam
+        ? `Wa'alaikumussalam warahmatullahi wabarakatuh Kak 😊 Saya *${botLabel}* dari *${companyLabel}*. Ada yang bisa saya bantu hari ini?`
+        : `Halo Kak! 😊 Saya *${botLabel}* dari *${companyLabel}*. Ada yang bisa saya bantu hari ini?`;
+      await this.sendAndSaveBotReply(
+        params.tenantId,
+        params.conversationId,
+        params.channelId,
+        params.phone,
+        params.botRole,
+        purpose,
+        greetingText,
+      );
+      return { handledBy: params.botRole, skippedLlm: true, replyText: greetingText };
+    }
+
     const tQuotas = (tenantProfileRow?.quotas as unknown as Record<string, unknown>) ?? {};
     const botToolsCfg = (config?.toolsConfig as Record<string, unknown> | undefined) ?? {};
     const botPicName =
@@ -1054,7 +1157,8 @@ export class BotOrchestratorService {
         const totalAmount = Math.round(qty * unitPrice);
         const notes = String(call.args.notes ?? '').trim();
         const needsManagerApproval = Boolean(call.args.needsManagerApproval);
-        const orderCode = `ORD-${Date.now().toString().slice(-6)}`;
+        let orderCode = `ORD-${Date.now().toString().slice(-6)}`;
+        let isUpdatedOrder = false;
 
         await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
           const [contactRow] = await tx
@@ -1069,18 +1173,47 @@ export class BotOrchestratorService {
             .where(eq(conversations.id, params.conversationId))
             .limit(1);
 
-          await tx.insert(commerceOrders).values({
-            tenantId: params.tenantId,
-            orderCode,
-            contactId: params.contactId,
-            customerName: contactRow?.name || null,
-            customerPhone: contactRow?.phone || params.phone,
-            items: [{ name: productName, qty, price: unitPrice }],
-            totalAmount,
-            paymentStatus: 'unpaid',
-            orderStatus: 'pending',
-            notes: notes || (needsManagerApproval ? 'Menunggu persetujuan harga khusus pengelola' : null),
-          });
+          const [existingPendingOrder] = await tx
+            .select({ id: commerceOrders.id, orderCode: commerceOrders.orderCode })
+            .from(commerceOrders)
+            .where(
+              and(
+                eq(commerceOrders.contactId, params.contactId),
+                eq(commerceOrders.orderStatus, 'pending'),
+              ),
+            )
+            .orderBy(desc(commerceOrders.createdAt))
+            .limit(1);
+
+          if (existingPendingOrder) {
+            orderCode = existingPendingOrder.orderCode;
+            isUpdatedOrder = true;
+            await tx
+              .update(commerceOrders)
+              .set({
+                items: [{ name: productName, qty, price: unitPrice }],
+                totalAmount,
+                notes:
+                  notes ||
+                  (needsManagerApproval ? 'Menunggu persetujuan harga khusus pengelola' : null),
+                updatedAt: new Date(),
+              })
+              .where(eq(commerceOrders.id, existingPendingOrder.id));
+          } else {
+            await tx.insert(commerceOrders).values({
+              tenantId: params.tenantId,
+              orderCode,
+              contactId: params.contactId,
+              customerName: contactRow?.name || null,
+              customerPhone: contactRow?.phone || params.phone,
+              items: [{ name: productName, qty, price: unitPrice }],
+              totalAmount,
+              paymentStatus: 'unpaid',
+              orderStatus: 'pending',
+              notes:
+                notes || (needsManagerApproval ? 'Menunggu persetujuan harga khusus pengelola' : null),
+            });
+          }
 
           await tx.insert(salesDeals).values({
             tenantId: params.tenantId,
@@ -1096,7 +1229,7 @@ export class BotOrchestratorService {
             {
               id: randomUUID(),
               authorName: `AI Agent (${params.botRole})`,
-              text: `📦 Order ${orderCode} dicatat: ${productName} x${qty}${unitPrice ? ` (@ Rp ${unitPrice.toLocaleString('id-ID')})` : ''}${notes ? ` — ${notes}` : ''}`,
+              text: `${isUpdatedOrder ? '🔄' : '📦'} Order ${orderCode} ${isUpdatedOrder ? 'diperbarui' : 'dicatat'}: ${productName} x${qty}${unitPrice ? ` (@ Rp ${unitPrice.toLocaleString('id-ID')})` : ''}${notes ? ` — ${notes}` : ''}`,
               createdAt: new Date().toISOString(),
             },
           ];
@@ -1295,6 +1428,47 @@ export class BotOrchestratorService {
             })
             .where(eq(conversations.id, params.conversationId));
         });
+      } else if (call.name === 'check_order_status') {
+        const recentOrders = await this.databaseService.runInTenantTransaction(
+          params.tenantId,
+          async (tx) =>
+            tx
+              .select({
+                orderCode: commerceOrders.orderCode,
+                items: commerceOrders.items,
+                totalAmount: commerceOrders.totalAmount,
+                orderStatus: commerceOrders.orderStatus,
+                paymentStatus: commerceOrders.paymentStatus,
+                notes: commerceOrders.notes,
+              })
+              .from(commerceOrders)
+              .where(eq(commerceOrders.contactId, params.contactId))
+              .orderBy(desc(commerceOrders.createdAt))
+              .limit(3),
+        );
+
+        const statusReply =
+          recentOrders.length === 0
+            ? 'Saat ini belum ada pesanan yang tercatat atas nomor Kakak. Jika ingin memesan, silakan beri tahu produk dan jumlahnya ya 😊'
+            : `Berikut status pesanan terbaru Kakak:\n\n${recentOrders
+                .map((o) => {
+                  const itemsSummary = (o.items ?? [])
+                    .map((it) => `${it.name} (${it.qty} pcs)`)
+                    .join(', ');
+                  return `• *${o.orderCode}* — ${itemsSummary || 'Pesanan'}\n  Status: *${o.orderStatus}* | Pembayaran: *${o.paymentStatus}*${o.totalAmount ? ` | Total: Rp ${o.totalAmount.toLocaleString('id-ID')}` : ''}`;
+                })
+                .join('\n\n')}`;
+
+        await this.sendAndSaveBotReply(
+          params.tenantId,
+          params.conversationId,
+          params.channelId,
+          params.phone,
+          params.botRole,
+          purpose,
+          statusReply,
+        );
+        sentMediaViaTool = true;
       } else if (call.name === 'request_human_handover') {
         await this.handoverService.requestHandover({
           tenantId: params.tenantId,
