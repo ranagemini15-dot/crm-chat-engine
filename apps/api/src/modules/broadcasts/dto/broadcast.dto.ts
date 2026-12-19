@@ -64,6 +64,10 @@ export class CreateCampaignDto {
   media?: BroadcastMediaDto;
 
   @IsOptional()
+  @IsString()
+  scheduledAt?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => ThrottleConfigDto)
   throttleConfig?: ThrottleConfigDto;
@@ -86,6 +90,10 @@ export class UpdateCampaignDto {
   @ValidateNested()
   @Type(() => BroadcastMediaDto)
   media?: BroadcastMediaDto;
+
+  @IsOptional()
+  @IsString()
+  scheduledAt?: string;
 
   @IsOptional()
   @ValidateNested()

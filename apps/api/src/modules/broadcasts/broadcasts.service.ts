@@ -51,6 +51,10 @@ export class BroadcastsService implements OnModuleDestroy {
   }
 
   async create(tenantId: string, dto: CreateCampaignDto) {
+    const parsedSchedule = dto.scheduledAt ? new Date(dto.scheduledAt) : null;
+    const validSchedule =
+      parsedSchedule && !Number.isNaN(parsedSchedule.getTime()) ? parsedSchedule : null;
+
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
         .insert(broadcastCampaigns)
@@ -68,6 +72,7 @@ export class BroadcastsService implements OnModuleDestroy {
                   ...(dto.media ? { media: dto.media } : {}),
                 }
               : null,
+          scheduledAt: validSchedule,
           throttleConfig: dto.throttleConfig ?? null,
         })
         .returning();
@@ -76,6 +81,15 @@ export class BroadcastsService implements OnModuleDestroy {
   }
 
   async update(tenantId: string, campaignId: string, dto: UpdateCampaignDto) {
+    const parsedSchedule =
+      dto.scheduledAt !== undefined ? (dto.scheduledAt ? new Date(dto.scheduledAt) : null) : undefined;
+    const validSchedule =
+      parsedSchedule === undefined
+        ? undefined
+        : parsedSchedule && !Number.isNaN(parsedSchedule.getTime())
+          ? parsedSchedule
+          : null;
+
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select()
@@ -100,6 +114,7 @@ export class BroadcastsService implements OnModuleDestroy {
                   ...(dto.media ? { media: dto.media } : {}),
                 }
               : existing.ctaPayload,
+          ...(validSchedule !== undefined ? { scheduledAt: validSchedule } : {}),
           throttleConfig: dto.throttleConfig ?? existing.throttleConfig,
           updatedAt: new Date(),
         })
@@ -111,9 +126,8 @@ export class BroadcastsService implements OnModuleDestroy {
   }
 
   async launch(tenantId: string, campaignId: string) {
-    const { campaign, logsToEnqueue } = await this.databaseService.runInTenantTransaction(
-      tenantId,
-      async (tx) => {
+    const { campaign, logsToEnqueue, delayMs, nextStatus } =
+      await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
         const [camp] = await tx
           .select()
           .from(broadcastCampaigns)
@@ -150,10 +164,16 @@ export class BroadcastsService implements OnModuleDestroy {
           )
           .returning();
 
+        const computedDelay = camp.scheduledAt
+          ? Math.max(0, new Date(camp.scheduledAt).getTime() - Date.now())
+          : 0;
+        const targetStatus =
+          computedDelay > 5000 ? CampaignStatus.SCHEDULED : CampaignStatus.RUNNING;
+
         await tx
           .update(broadcastCampaigns)
           .set({
-            status: CampaignStatus.RUNNING,
+            status: targetStatus,
             totalTargets: insertedLogs.length,
             sentCount: 0,
             failedCount: 0,
@@ -164,6 +184,8 @@ export class BroadcastsService implements OnModuleDestroy {
         const contactMap = new Map(optedInContacts.map((c) => [c.id, c]));
         return {
           campaign: camp,
+          delayMs: computedDelay,
+          nextStatus: targetStatus,
           logsToEnqueue: insertedLogs.map((log, idx) => {
             const c = log.contactId ? contactMap.get(log.contactId) : undefined;
             return {
@@ -178,20 +200,24 @@ export class BroadcastsService implements OnModuleDestroy {
             };
           }),
         };
-      },
-    );
+      });
 
     await this.broadcastQueue.addBulk(
       logsToEnqueue.map((data) => ({
         name: `broadcast-${campaign.id}`,
         data,
-        opts: { removeOnComplete: 500, removeOnFail: 1000 },
+        opts: {
+          ...(delayMs > 5000 ? { delay: delayMs } : {}),
+          removeOnComplete: 500,
+          removeOnFail: 1000,
+        },
       })),
     );
 
     return {
       campaignId,
-      status: CampaignStatus.RUNNING,
+      status: nextStatus,
+      scheduledAt: campaign.scheduledAt,
       queuedTargets: logsToEnqueue.length,
     };
   }

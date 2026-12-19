@@ -27,6 +27,7 @@ interface CampaignItem {
   sentCount: number;
   failedCount: number;
   ctaPayload?: { ctas?: CtaAction[]; media?: { fileName?: string } } | null;
+  scheduledAt?: string | null;
   createdAt?: string;
 }
 
@@ -59,6 +60,12 @@ export default function BroadcastsPage() {
   const [fallbackMode, setFallbackMode] = useState<CtaFallbackMode>('NUMBERED_TEXT');
   const [minDelaySec, setMinDelaySec] = useState(15);
   const [maxDelaySec, setMaxDelaySec] = useState(45);
+  const [scheduleMode, setScheduleMode] = useState<'now' | 'scheduled'>('now');
+  const [scheduledAtInput, setScheduledAtInput] = useState(() => {
+    const d = new Date(Date.now() + 60 * 60 * 1000);
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  });
   const [notice, setNotice] = useState('');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
@@ -179,6 +186,10 @@ export default function BroadcastsPage() {
         media: media
           ? { base64: media.base64, mimeType: media.mimeType, fileName: media.fileName }
           : undefined,
+        scheduledAt:
+          scheduleMode === 'scheduled' && scheduledAtInput
+            ? new Date(scheduledAtInput).toISOString()
+            : undefined,
         throttleConfig: {
           minDelayMs: minDelaySec * 1000,
           maxDelayMs: maxDelaySec * 1000,
@@ -194,7 +205,12 @@ export default function BroadcastsPage() {
     setName('');
     setMedia(null);
     setCtas([]);
-    setNotice('Kampanye broadcast berhasil dijadwalkan ke antrean pengiriman!');
+    setScheduleMode('now');
+    setNotice(
+      scheduleMode === 'scheduled' && scheduledAtInput
+        ? `Kampanye broadcast dijadwalkan untuk ${new Date(scheduledAtInput).toLocaleString('id-ID')}!`
+        : 'Kampanye broadcast berhasil dijadwalkan ke antrean pengiriman!',
+    );
     await loadData();
   };
 
@@ -502,8 +518,82 @@ export default function BroadcastsPage() {
             {step === 4 && (
               <div className="space-y-4">
                 <h3 className="text-base font-semibold text-slate-900">
-                  Langkah 4: Atur Jeda Aman & Kirim
+                  Langkah 4: Waktu Mulai, Jeda Aman &amp; Kirim
                 </h3>
+
+                <div>
+                  <label className="mb-2 block text-xs font-semibold text-slate-700">
+                    Waktu Mulai Pengiriman
+                  </label>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setScheduleMode('now')}
+                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition ${
+                        scheduleMode === 'now'
+                          ? 'border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                          scheduleMode === 'now'
+                            ? 'border-emerald-600 bg-emerald-600'
+                            : 'border-slate-300'
+                        }`}
+                      >
+                        {scheduleMode === 'now' && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                        )}
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">Sekarang</div>
+                        <div className="text-[11px] text-slate-500">Langsung jalan</div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setScheduleMode('scheduled')}
+                      className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition ${
+                        scheduleMode === 'scheduled'
+                          ? 'border-emerald-500 bg-emerald-50/60 ring-1 ring-emerald-500'
+                          : 'border-slate-200 bg-white hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                          scheduleMode === 'scheduled'
+                            ? 'border-emerald-600 bg-emerald-600'
+                            : 'border-slate-300'
+                        }`}
+                      >
+                        {scheduleMode === 'scheduled' && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-white" />
+                        )}
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">Jadwalkan</div>
+                        <div className="text-[11px] text-slate-500">Atur tanggal &amp; jam</div>
+                      </div>
+                    </button>
+                  </div>
+
+                  {scheduleMode === 'scheduled' && (
+                    <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3.5">
+                      <label className="mb-1.5 block text-xs font-semibold text-emerald-900">
+                        Tanggal &amp; Jam Publish Broadcast
+                      </label>
+                      <input
+                        type="datetime-local"
+                        value={scheduledAtInput}
+                        onChange={(e) => setScheduledAtInput(e.target.value)}
+                        className="w-full rounded-lg border border-emerald-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-emerald-500"
+                      />
+                    </div>
+                  )}
+                </div>
+
                 <div className="grid grid-cols-2 gap-4">
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-700">
@@ -530,11 +620,17 @@ export default function BroadcastsPage() {
                 </div>
                 <button
                   onClick={handleLaunchCampaign}
-                  disabled={!name.trim()}
+                  disabled={!name.trim() || (scheduleMode === 'scheduled' && !scheduledAtInput)}
                   className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  <Send className="h-4 w-4" />
-                  Kirim Broadcast Sekarang
+                  {scheduleMode === 'scheduled' ? (
+                    <Calendar className="h-4 w-4" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                  {scheduleMode === 'scheduled'
+                    ? 'Jadwalkan Publish Broadcast'
+                    : 'Mulai Broadcast Sekarang'}
                 </button>
               </div>
             )}
@@ -714,6 +810,11 @@ export default function BroadcastsPage() {
                               </span>
                             )}
                           </div>
+                          {c.scheduledAt && c.status === 'scheduled' && (
+                            <div className="mt-0.5 text-[11px] font-medium text-indigo-700">
+                              🗓️ Dijadwalkan: {new Date(c.scheduledAt).toLocaleString('id-ID')}
+                            </div>
+                          )}
                           {c.createdAt && (
                             <div className="mt-0.5 text-[11px] text-slate-400">
                               {new Date(c.createdAt).toLocaleString('id-ID')}
