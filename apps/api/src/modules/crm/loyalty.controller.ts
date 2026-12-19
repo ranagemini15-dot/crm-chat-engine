@@ -10,8 +10,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, loyaltyRewards, loyaltyTransactions } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -33,7 +34,10 @@ function computeTier(points: number): string {
 @Controller('loyalty')
 @UseGuards(JwtAuthGuard)
 export class LoyaltyController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get('summary')
   async getSummary(@Req() req: AuthenticatedRequest) {
@@ -53,6 +57,7 @@ export class LoyaltyController {
       const rewards = await tx
         .select()
         .from(loyaltyRewards)
+        .where(isNull(loyaltyRewards.deletedAt))
         .orderBy(loyaltyRewards.pointsRequired);
 
       const transactions = await tx
@@ -112,10 +117,27 @@ export class LoyaltyController {
   async deleteReward(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(loyaltyRewards)
-        .where(eq(loyaltyRewards.id, id))
-        .returning({ id: loyaltyRewards.id });
+        .update(loyaltyRewards)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(loyaltyRewards.id, id), isNull(loyaltyRewards.deletedAt)))
+        .returning({ id: loyaltyRewards.id, title: loyaltyRewards.title });
       if (!deleted.length) throw new NotFoundException('Reward tidak ditemukan.');
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'loyalty_reward.deleted',
+        targetType: 'loyalty_reward',
+        targetId: id,
+        metadata: { title: deleted[0].title },
+      });
+
       return { deleted: true };
     });
   }

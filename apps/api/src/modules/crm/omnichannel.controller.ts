@@ -12,9 +12,10 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { ChannelStatus } from '@crm/shared';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { omnichannelConnectors, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -40,7 +41,10 @@ const connectorSchema = z.object({
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('owner', 'admin', 'supervisor')
 export class OmnichannelController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
@@ -48,6 +52,7 @@ export class OmnichannelController {
       const rows = await tx
         .select()
         .from(omnichannelConnectors)
+        .where(isNull(omnichannelConnectors.deletedAt))
         .orderBy(desc(omnichannelConnectors.createdAt));
 
       return rows.map((row) => ({
@@ -216,8 +221,14 @@ export class OmnichannelController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [deleted] = await tx
-        .delete(omnichannelConnectors)
-        .where(eq(omnichannelConnectors.id, id))
+        .update(omnichannelConnectors)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(omnichannelConnectors.id, id), isNull(omnichannelConnectors.deletedAt)))
         .returning();
 
       if (!deleted) {
@@ -230,6 +241,16 @@ export class OmnichannelController {
           .set({ status: ChannelStatus.DISCONNECTED, updatedAt: new Date() })
           .where(eq(waChannels.id, deleted.channelId));
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'omnichannel_connector.deleted',
+        targetType: 'omnichannel_connector',
+        targetId: id,
+        metadata: { name: deleted.name, channelType: deleted.channelType },
+      });
 
       return { deleted: true };
     });

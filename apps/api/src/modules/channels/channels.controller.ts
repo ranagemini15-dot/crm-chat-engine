@@ -53,7 +53,11 @@ export class ChannelsController {
 
   @Delete(':id')
   remove(@Req() req: RequestWithTenant, @Param('id') id: string) {
-    return this.channelsService.remove(this.requireTenantId(req), id);
+    const authReq = req as RequestWithTenant & { user?: { sub?: string; email?: string } };
+    return this.channelsService.remove(this.requireTenantId(req), id, {
+      userId: authReq.user?.sub ?? null,
+      email: authReq.user?.email ?? null,
+    });
   }
 
   @Get(':id/qr')

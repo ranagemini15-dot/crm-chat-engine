@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -12,9 +13,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsArray, IsBoolean, IsEmail, IsIn, IsOptional, IsString } from 'class-validator';
-import { desc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, tenants, waChannels } from '../../database/schema';
+import { contactGroups, contacts, tenants, waChannels } from '../../database/schema';
 import { SysproErpClientService } from '../ai-advisor/syspro-erp-client.service';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
@@ -68,6 +70,49 @@ class UpdateContactDto {
   @IsOptional()
   @IsIn(['institution', 'person'])
   customerType?: 'institution' | 'person';
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+
+  @IsOptional()
+  @IsString()
+  inactiveReason?: string | null;
+}
+
+class CreateContactGroupDto {
+  @IsString()
+  name!: string;
+
+  @IsOptional()
+  @IsString()
+  parentId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+}
+
+class UpdateContactGroupDto {
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  parentId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  description?: string | null;
+}
+
+class GroupMembersDto {
+  @IsIn(['move', 'copy', 'remove'])
+  action!: 'move' | 'copy' | 'remove';
+
+  @IsArray()
+  contactIds!: string[];
 }
 
 class ImportCsvDto {
@@ -120,6 +165,7 @@ class UpdateContactWebhookDto {
 export class ContactsController {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly evolutionClient: EvolutionApiClient,
     private readonly sysproClient: SysproErpClientService,
   ) {}
@@ -142,20 +188,42 @@ export class ContactsController {
     @Req() req: AuthenticatedRequest,
     @Query('search') search?: string,
     @Query('tag') tag?: string,
+    @Query('active') active?: string,
   ) {
     const tenantId = req.tenantId!;
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      let rows = await tx.select().from(contacts).orderBy(desc(contacts.updatedAt));
+      let rows = await tx
+        .select()
+        .from(contacts)
+        .where(isNull(contacts.deletedAt))
+        .orderBy(desc(contacts.updatedAt));
+
+      if (active === 'true') {
+        rows = rows.filter((r) => r.isActive);
+      } else if (active === 'false') {
+        rows = rows.filter((r) => !r.isActive);
+      }
 
       if (search && search.trim().length > 0) {
-        const q = search.trim().toLowerCase();
-        rows = rows.filter(
-          (r) =>
-            r.phone.toLowerCase().includes(q) ||
-            (r.name ?? '').toLowerCase().includes(q) ||
-            (r.email ?? '').toLowerCase().includes(q),
-        );
+        const terms = search
+          .split(';')
+          .map((t) => t.trim().toLowerCase())
+          .filter(Boolean);
+        if (terms.length > 0) {
+          rows = rows.filter((r) => {
+            const haystack = [
+              r.phone,
+              r.name ?? '',
+              r.email ?? '',
+              r.erpPartnerCode ?? '',
+              ...r.tags,
+            ]
+              .join(' ')
+              .toLowerCase();
+            return terms.some((term) => haystack.includes(term));
+          });
+        }
       }
 
       if (tag && tag.trim().length > 0) {
@@ -171,6 +239,7 @@ export class ContactsController {
     const tenantId = req.tenantId!;
     const cleanPhone = this.normalizeIndoPhone(dto.phone);
     const resolvedType = dto.customerType ?? this.detectCustomerType(dto.name);
+    const cleanTags = Array.from(new Set((dto.tags ?? []).map((t) => t.trim()).filter(Boolean)));
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
@@ -180,8 +249,9 @@ export class ContactsController {
           phone: cleanPhone,
           name: dto.name ?? null,
           email: dto.email ?? null,
-          tags: dto.tags ?? [],
+          tags: cleanTags,
           optInBroadcast: dto.optInBroadcast ?? true,
+          isActive: true,
           metadata: { customerType: resolvedType },
         })
         .onConflictDoUpdate({
@@ -189,11 +259,35 @@ export class ContactsController {
           set: {
             name: dto.name ?? undefined,
             email: dto.email ?? undefined,
-            tags: dto.tags ?? undefined,
+            tags: cleanTags.length > 0 ? cleanTags : undefined,
+            isActive: true,
+            inactiveReason: null,
+            deletedAt: null,
+            deletedBy: null,
             updatedAt: new Date(),
           },
         })
         .returning();
+
+      for (const t of cleanTags) {
+        if (!t.startsWith('offer:')) {
+          await tx
+            .insert(contactGroups)
+            .values({ tenantId, name: t })
+            .onConflictDoNothing();
+        }
+      }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'contact.created',
+        targetType: 'contact',
+        targetId: row.id,
+        metadata: { phone: row.phone, name: row.name },
+      });
+
       return row;
     });
   }
@@ -244,6 +338,242 @@ export class ContactsController {
     return { ok: true };
   }
 
+  @Get('groups')
+  async listGroups(@Req() req: AuthenticatedRequest) {
+    const tenantId = req.tenantId!;
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const activeContacts = await tx
+        .select({ id: contacts.id, tags: contacts.tags })
+        .from(contacts)
+        .where(isNull(contacts.deletedAt));
+
+      let groups = await tx
+        .select()
+        .from(contactGroups)
+        .where(isNull(contactGroups.deletedAt))
+        .orderBy(asc(contactGroups.name));
+
+      const existingNames = new Set(groups.map((g) => g.name.toLowerCase()));
+      const tagCounts = new Map<string, number>();
+
+      for (const c of activeContacts) {
+        for (const t of c.tags) {
+          const clean = t.trim();
+          if (!clean || clean.startsWith('offer:')) continue;
+          tagCounts.set(clean, (tagCounts.get(clean) ?? 0) + 1);
+          if (!existingNames.has(clean.toLowerCase())) {
+            existingNames.add(clean.toLowerCase());
+            await tx
+              .insert(contactGroups)
+              .values({ tenantId, name: clean })
+              .onConflictDoNothing();
+          }
+        }
+      }
+
+      groups = await tx
+        .select()
+        .from(contactGroups)
+        .where(isNull(contactGroups.deletedAt))
+        .orderBy(asc(contactGroups.name));
+
+      return groups.map((g) => ({
+        ...g,
+        memberCount: tagCounts.get(g.name) ?? 0,
+      }));
+    });
+  }
+
+  @Post('groups')
+  async createGroup(@Req() req: AuthenticatedRequest, @Body() dto: CreateContactGroupDto) {
+    const tenantId = req.tenantId!;
+    const name = dto.name.trim();
+    if (!name) {
+      throw new BadRequestException('Nama grup wajib diisi.');
+    }
+
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const existing = await tx
+        .select()
+        .from(contactGroups)
+        .where(and(isNull(contactGroups.deletedAt), sql`lower(${contactGroups.name}) = ${name.toLowerCase()}`))
+        .limit(1);
+      if (existing.length > 0) {
+        throw new BadRequestException(`Grup "${name}" sudah ada.`);
+      }
+
+      const [created] = await tx
+        .insert(contactGroups)
+        .values({
+          tenantId,
+          name,
+          parentId: dto.parentId || null,
+          description: dto.description?.trim() || null,
+        })
+        .returning();
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'contact_group.created',
+        targetType: 'contact_group',
+        targetId: created.id,
+        metadata: { name: created.name, parentId: created.parentId },
+      });
+
+      return created;
+    });
+  }
+
+  @Patch('groups/:id')
+  async updateGroup(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: UpdateContactGroupDto,
+  ) {
+    const tenantId = req.tenantId!;
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(contactGroups)
+        .where(and(eq(contactGroups.id, id), isNull(contactGroups.deletedAt)))
+        .limit(1);
+      if (!existing) {
+        throw new NotFoundException('Grup kontak tidak ditemukan.');
+      }
+
+      if (dto.parentId === id) {
+        throw new BadRequestException('Grup tidak dapat menjadi induk bagi dirinya sendiri.');
+      }
+
+      const nextName = dto.name !== undefined ? dto.name.trim() : existing.name;
+      if (!nextName) {
+        throw new BadRequestException('Nama grup tidak boleh kosong.');
+      }
+
+      if (dto.parentId) {
+        const allGroups = await tx
+          .select({ id: contactGroups.id, parentId: contactGroups.parentId })
+          .from(contactGroups)
+          .where(isNull(contactGroups.deletedAt));
+        let cursor: string | null | undefined = dto.parentId;
+        const visited = new Set<string>([id]);
+        while (cursor) {
+          if (visited.has(cursor)) {
+            throw new BadRequestException('Struktur parent-child grup tidak boleh melingkar.');
+          }
+          visited.add(cursor);
+          cursor = allGroups.find((g) => g.id === cursor)?.parentId ?? null;
+        }
+      }
+
+      const [updated] = await tx
+        .update(contactGroups)
+        .set({
+          name: nextName,
+          parentId: dto.parentId !== undefined ? dto.parentId || null : existing.parentId,
+          description:
+            dto.description !== undefined ? dto.description?.trim() || null : existing.description,
+          updatedAt: new Date(),
+        })
+        .where(eq(contactGroups.id, id))
+        .returning();
+
+      let contactsUpdated = 0;
+      if (nextName !== existing.name) {
+        const rows = await tx.select().from(contacts).where(isNull(contacts.deletedAt));
+        for (const c of rows) {
+          if (c.tags.includes(existing.name)) {
+            const nextTags = Array.from(
+              new Set(c.tags.map((t) => (t === existing.name ? nextName : t))),
+            );
+            await tx
+              .update(contacts)
+              .set({ tags: nextTags, updatedAt: new Date() })
+              .where(eq(contacts.id, c.id));
+            contactsUpdated++;
+          }
+        }
+      }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'contact_group.updated',
+        targetType: 'contact_group',
+        targetId: id,
+        metadata: {
+          oldName: existing.name,
+          newName: nextName,
+          parentId: updated.parentId,
+          contactsUpdated,
+        },
+      });
+
+      return { ...updated, contactsUpdated };
+    });
+  }
+
+  @Post('groups/:id/members')
+  async updateGroupMembers(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: GroupMembersDto,
+  ) {
+    const tenantId = req.tenantId!;
+    if (!dto.contactIds?.length) return { updated: 0 };
+
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [group] = await tx
+        .select()
+        .from(contactGroups)
+        .where(and(eq(contactGroups.id, id), isNull(contactGroups.deletedAt)))
+        .limit(1);
+      if (!group) {
+        throw new NotFoundException('Grup kontak tidak ditemukan.');
+      }
+
+      const rows = await tx
+        .select({ id: contacts.id, tags: contacts.tags })
+        .from(contacts)
+        .where(and(inArray(contacts.id, dto.contactIds), isNull(contacts.deletedAt)));
+
+      let updated = 0;
+      for (const row of rows) {
+        let nextTags: string[];
+        if (dto.action === 'remove') {
+          nextTags = row.tags.filter((t) => t !== group.name);
+        } else if (dto.action === 'copy') {
+          nextTags = Array.from(new Set([...row.tags, group.name]));
+        } else {
+          // move: keep system offer:* tags, replace group tags with target group
+          const systemTags = row.tags.filter((t) => t.startsWith('offer:'));
+          nextTags = Array.from(new Set([...systemTags, group.name]));
+        }
+
+        await tx
+          .update(contacts)
+          .set({ tags: nextTags, updatedAt: new Date() })
+          .where(eq(contacts.id, row.id));
+        updated++;
+      }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: `contact_group.members_${dto.action}`,
+        targetType: 'contact_group',
+        targetId: id,
+        metadata: { groupName: group.name, count: updated },
+      });
+
+      return { updated, groupName: group.name };
+    });
+  }
+
   @Patch(':id')
   async update(
     @Req() req: AuthenticatedRequest,
@@ -253,7 +583,11 @@ export class ContactsController {
     const tenantId = req.tenantId!;
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [existing] = await tx.select().from(contacts).where(eq(contacts.id, id)).limit(1);
+      const [existing] = await tx
+        .select()
+        .from(contacts)
+        .where(and(eq(contacts.id, id), isNull(contacts.deletedAt)))
+        .limit(1);
       if (!existing) {
         throw new NotFoundException('Kontak tidak ditemukan.');
       }
@@ -278,20 +612,62 @@ export class ContactsController {
         delete nextMeta.waCheck;
       }
 
+      const nextActive = dto.isActive !== undefined ? dto.isActive : existing.isActive;
+      const nextInactiveReason =
+        nextActive === true
+          ? null
+          : dto.inactiveReason !== undefined
+            ? dto.inactiveReason
+            : existing.inactiveReason ?? 'Dinonaktifkan manual oleh admin';
+
+      const nextTags =
+        dto.tags !== undefined
+          ? Array.from(new Set(dto.tags.map((t) => t.trim()).filter(Boolean)))
+          : existing.tags;
+
       const [updated] = await tx
         .update(contacts)
         .set({
           phone: nextPhone,
           name: nextName,
           email: dto.email !== undefined ? dto.email : existing.email,
-          tags: dto.tags !== undefined ? dto.tags : existing.tags,
+          tags: nextTags,
           optInBroadcast:
             dto.optInBroadcast !== undefined ? dto.optInBroadcast : existing.optInBroadcast,
+          isActive: nextActive,
+          inactiveReason: nextInactiveReason,
+          consecutiveFailCount: nextActive && !existing.isActive ? 0 : existing.consecutiveFailCount,
           metadata: nextMeta,
           updatedAt: new Date(),
         })
         .where(eq(contacts.id, id))
         .returning();
+
+      for (const t of nextTags) {
+        if (!t.startsWith('offer:')) {
+          await tx.insert(contactGroups).values({ tenantId, name: t }).onConflictDoNothing();
+        }
+      }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action:
+          dto.isActive !== undefined && dto.isActive !== existing.isActive
+            ? nextActive
+              ? 'contact.activated'
+              : 'contact.deactivated'
+            : 'contact.updated',
+        targetType: 'contact',
+        targetId: id,
+        metadata: {
+          phoneChanged,
+          isActive: nextActive,
+          inactiveReason: nextInactiveReason,
+        },
+      });
+
       return updated;
     });
   }
@@ -504,15 +880,53 @@ export class ContactsController {
     });
   }
 
-  @Delete('groups/:name')
-  async deleteGroup(@Req() req: AuthenticatedRequest, @Param('name') name: string) {
-    const target = decodeURIComponent(name).trim();
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const rows = await tx.select().from(contacts);
+  @Delete('groups/:identifier')
+  async deleteGroup(
+    @Req() req: AuthenticatedRequest,
+    @Param('identifier') identifier: string,
+  ) {
+    const tenantId = req.tenantId!;
+    const decoded = decodeURIComponent(identifier).trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(decoded);
+
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [group] = await tx
+        .select()
+        .from(contactGroups)
+        .where(
+          and(
+            isNull(contactGroups.deletedAt),
+            isUuid ? eq(contactGroups.id, decoded) : sql`lower(${contactGroups.name}) = ${decoded.toLowerCase()}`,
+          ),
+        )
+        .limit(1);
+
+      const targetName = group ? group.name : decoded;
+
+      if (group) {
+        // Re-parent child groups to the deleted group's parent so hierarchy stays intact
+        await tx
+          .update(contactGroups)
+          .set({ parentId: group.parentId, updatedAt: new Date() })
+          .where(and(eq(contactGroups.parentId, group.id), isNull(contactGroups.deletedAt)));
+
+        // Soft delete the group
+        await tx
+          .update(contactGroups)
+          .set({
+            deletedAt: new Date(),
+            deletedBy: req.user?.sub ?? null,
+            updatedAt: new Date(),
+          })
+          .where(eq(contactGroups.id, group.id));
+      }
+
+      // Release contacts from this group (do NOT delete the contacts!)
+      const rows = await tx.select().from(contacts).where(isNull(contacts.deletedAt));
       let updated = 0;
       for (const c of rows) {
-        if (c.tags.includes(target)) {
-          const nextTags = c.tags.filter((t) => t !== target);
+        if (c.tags.includes(targetName)) {
+          const nextTags = c.tags.filter((t) => t !== targetName);
           await tx
             .update(contacts)
             .set({ tags: nextTags, updatedAt: new Date() })
@@ -520,7 +934,18 @@ export class ContactsController {
           updated++;
         }
       }
-      return { updated };
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'contact_group.deleted',
+        targetType: 'contact_group',
+        targetId: group?.id ?? targetName,
+        metadata: { name: targetName, releasedContactsCount: updated },
+      });
+
+      return { deleted: true, releasedContacts: updated, updated };
     });
   }
 
@@ -885,14 +1310,37 @@ export class ContactsController {
 
   @Delete(':id')
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const deleted = await tx
-        .delete(contacts)
-        .where(eq(contacts.id, id))
-        .returning({ id: contacts.id });
-      if (deleted.length === 0) {
+    const tenantId = req.tenantId!;
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: contacts.id, phone: contacts.phone, name: contacts.name })
+        .from(contacts)
+        .where(and(eq(contacts.id, id), isNull(contacts.deletedAt)))
+        .limit(1);
+      if (!existing) {
         throw new NotFoundException('Kontak tidak ditemukan.');
       }
+
+      await tx
+        .update(contacts)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(contacts.id, id));
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'contact.deleted',
+        targetType: 'contact',
+        targetId: id,
+        metadata: { phone: existing.phone, name: existing.name },
+      });
+
       return { deleted: true, id };
     });
   }

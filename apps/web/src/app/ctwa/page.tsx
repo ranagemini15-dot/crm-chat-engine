@@ -5,8 +5,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
   Megaphone,
   MousePointerClick,
+  Pencil,
   Plus,
   Trash2,
   TrendingUp,
@@ -57,7 +59,7 @@ const PLATFORM_LABELS: Record<string, { label: string; badge: string }> = {
 };
 
 export default function CtwaPage() {
-  const { confirmDialog, toast } = useUiFeedback();
+  const { alertDialog, confirmDialog, toast } = useUiFeedback();
   const [campaigns, setCampaigns] = useState<CtwaCampaign[]>([]);
   const [totals, setTotals] = useState({ totalClicks: 0, totalLeads: 0, totalDeals: 0 });
   const [channels, setChannels] = useState<ChannelOption[]>([]);
@@ -336,13 +338,41 @@ export default function CtwaPage() {
                           {item.leadsCount}
                         </td>
                         <td className="px-6 py-4 text-right">
-                          <button
-                            onClick={() => handleDelete(item.id)}
-                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            title="Hapus"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void alertDialog({
+                                  variant: 'info',
+                                  title: item.name,
+                                  message: `Platform: ${item.platform} • Kode Iklan: ${item.adCode} • Tag: ${item.autoTag} • Klik: ${item.clicksCount} • Lead: ${item.leadsCount}`,
+                                  detail: item.triggerKeyword
+                                    ? `Pesan pembuka: "${item.triggerKeyword}"`
+                                    : undefined,
+                                })
+                              }
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                              title="Lihat Detail"
+                            >
+                              <Eye className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleCopy(item.id, trackedUrl)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                              title="Salin Tautan Iklan"
+                            >
+                              <Pencil className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(item.id)}
+                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Hapus"
+                            >
+                              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );

@@ -14,7 +14,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsBoolean, IsEmail, IsIn, IsOptional, IsString, MinLength } from 'class-validator';
-import { desc, eq } from 'drizzle-orm';
+import { desc, eq, isNull } from 'drizzle-orm';
 import { DatabaseService } from '../../database/database.service';
 import { auditLogs, users } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -87,6 +87,7 @@ export class UsersController {
           createdAt: users.createdAt,
         })
         .from(users)
+        .where(isNull(users.deletedAt))
         .orderBy(desc(users.createdAt));
     });
   }
@@ -213,7 +214,15 @@ export class UsersController {
         throw new ForbiddenException('Akun Owner utama tidak dapat dihapus.');
       }
 
-      await tx.delete(users).where(eq(users.id, id));
+      await tx
+        .update(users)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(users.id, id));
 
       await tx.insert(auditLogs).values({
         tenantId: req.tenantId!,

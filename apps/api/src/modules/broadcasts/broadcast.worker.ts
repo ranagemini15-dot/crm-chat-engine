@@ -12,7 +12,7 @@ import {
   type CtaFallbackMode,
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { broadcastCampaigns, broadcastLogs } from '../../database/schema';
+import { broadcastCampaigns, broadcastLogs, contacts } from '../../database/schema';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import type { BroadcastJobData } from './broadcasts.service';
 import { computeCampaignFinalStatus } from './campaign-status.util';
@@ -138,14 +138,46 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
     errorReason?: string,
   ): Promise<void> {
     await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      await tx
+      const [updatedLog] = await tx
         .update(broadcastLogs)
         .set({
           status,
           errorReason: errorReason ?? null,
           sentAt: status === BroadcastLogStatus.SENT ? new Date() : null,
         })
-        .where(eq(broadcastLogs.id, logId));
+        .where(eq(broadcastLogs.id, logId))
+        .returning({ contactId: broadcastLogs.contactId });
+
+      if (updatedLog?.contactId) {
+        if (status === BroadcastLogStatus.SENT) {
+          await tx
+            .update(contacts)
+            .set({ consecutiveFailCount: 0, updatedAt: new Date() })
+            .where(eq(contacts.id, updatedLog.contactId));
+        } else if (status === BroadcastLogStatus.FAILED) {
+          const [c] = await tx
+            .select({ consecutiveFailCount: contacts.consecutiveFailCount })
+            .from(contacts)
+            .where(eq(contacts.id, updatedLog.contactId))
+            .limit(1);
+          if (c) {
+            const nextFail = (c.consecutiveFailCount ?? 0) + 1;
+            await tx
+              .update(contacts)
+              .set({
+                consecutiveFailCount: nextFail,
+                ...(nextFail >= 3
+                  ? {
+                      isActive: false,
+                      inactiveReason: `Gagal kirim beruntun (${nextFail}x)${errorReason ? `: ${errorReason.slice(0, 80)}` : ''}`,
+                    }
+                  : {}),
+                updatedAt: new Date(),
+              })
+              .where(eq(contacts.id, updatedLog.contactId));
+          }
+        }
+      }
 
       const stats = await tx
         .select({

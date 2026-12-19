@@ -20,8 +20,9 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsBoolean, IsOptional, IsString } from 'class-validator';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { Response } from 'express';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { botMediaLibrary } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -81,6 +82,7 @@ class UpdateBotMediaDto {
 export class BotMediaController {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly llmAdapter: LlmProviderAdapter,
   ) {}
 
@@ -88,8 +90,8 @@ export class BotMediaController {
   async list(@Req() req: AuthenticatedRequest, @Query('botRole') botRole?: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const whereClause = botRole
-        ? inArray(botMediaLibrary.botRole, [botRole, 'all'])
-        : undefined;
+        ? and(inArray(botMediaLibrary.botRole, [botRole, 'all']), isNull(botMediaLibrary.deletedAt))
+        : isNull(botMediaLibrary.deletedAt);
       return tx
         .select({
           id: botMediaLibrary.id,
@@ -271,16 +273,30 @@ export class BotMediaController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const deleted = await this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [row] = await tx
-        .delete(botMediaLibrary)
-        .where(eq(botMediaLibrary.id, id))
-        .returning();
+        .update(botMediaLibrary)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(botMediaLibrary.id, id), isNull(botMediaLibrary.deletedAt)))
+        .returning({ id: botMediaLibrary.id, title: botMediaLibrary.title, fileName: botMediaLibrary.fileName });
+      if (row) {
+        await this.auditLogService.log(tx, {
+          tenantId: req.tenantId!,
+          actorUserId: req.user?.sub,
+          actorEmail: req.user?.email,
+          action: 'bot_media.deleted',
+          targetType: 'bot_media',
+          targetId: id,
+          metadata: { title: row.title, fileName: row.fileName },
+        });
+      }
       return row;
     });
     if (!deleted) {
       throw new NotFoundException('File library tidak ditemukan.');
-    }
-    if (deleted.filePath && fs.existsSync(deleted.filePath)) {
-      fs.unlinkSync(deleted.filePath);
     }
     return { deleted: true, id };
   }

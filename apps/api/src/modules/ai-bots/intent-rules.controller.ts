@@ -18,7 +18,8 @@ import {
   IsString,
   IsUUID,
 } from 'class-validator';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { botIntentRules } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -84,7 +85,10 @@ class UpdateIntentRuleDto {
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('owner', 'admin', 'supervisor')
 export class IntentRulesController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
@@ -92,6 +96,7 @@ export class IntentRulesController {
       return tx
         .select()
         .from(botIntentRules)
+        .where(isNull(botIntentRules.deletedAt))
         .orderBy(desc(botIntentRules.priority), desc(botIntentRules.createdAt));
     });
   }
@@ -162,13 +167,30 @@ export class IntentRulesController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(botIntentRules)
-        .where(eq(botIntentRules.id, id))
-        .returning({ id: botIntentRules.id });
+        .update(botIntentRules)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(botIntentRules.id, id), isNull(botIntentRules.deletedAt)))
+        .returning({ id: botIntentRules.id, intentName: botIntentRules.intentName });
 
       if (deleted.length === 0) {
         throw new NotFoundException('Aturan intent tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'bot_intent_rule.deleted',
+        targetType: 'bot_intent_rule',
+        targetId: id,
+        metadata: { intentName: deleted[0].intentName },
+      });
+
       return { deleted: true, id };
     });
   }

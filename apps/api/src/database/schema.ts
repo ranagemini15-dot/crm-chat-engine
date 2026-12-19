@@ -78,6 +78,8 @@ export const users = pgTable('users', {
   erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
   spvUserId: uuid('spv_user_id'),
   briefingOptIn: boolean('briefing_opt_in').notNull().default(false),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -100,6 +102,8 @@ export const waChannels = pgTable('wa_channels', {
   warmupDailyLimit: integer('warmup_daily_limit').notNull().default(100),
   status: varchar('status', { length: 32 }).notNull().default('close'),
   encryptedCredentials: text('encrypted_credentials'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -124,6 +128,25 @@ export const contacts = pgTable('contacts', {
   erpPartnerCode: varchar('erp_partner_code', { length: 64 }),
   erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  isActive: boolean('is_active').notNull().default(true),
+  inactiveReason: varchar('inactive_reason', { length: 160 }),
+  consecutiveFailCount: integer('consecutive_fail_count').notNull().default(0),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const contactGroups = pgTable('contact_groups', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 120 }).notNull(),
+  parentId: uuid('parent_id'),
+  description: text('description'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -263,6 +286,8 @@ export const botConfigs = pgTable('bot_configs', {
   modelName: varchar('model_name', { length: 64 }).notNull().default('gemini-2.5-flash'),
   toolsConfig: jsonb('tools_config').$type<Record<string, unknown>>().notNull().default({}),
   encryptedApiKeys: text('encrypted_api_keys'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -279,6 +304,8 @@ export const knowledgeChunks = pgTable('knowledge_chunks', {
   content: text('content').notNull(),
   embedding: vector768('embedding'),
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -316,6 +343,8 @@ export const botDbSources = pgTable('bot_db_sources', {
   >(),
   botRole: varchar('bot_role', { length: 32 }).notNull().default('bot_sales'),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -338,6 +367,8 @@ export const botMediaLibrary = pgTable('bot_media_library', {
   fallbackUrl: text('fallback_url'),
   aiSummary: text('ai_summary'),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -357,6 +388,8 @@ export const botIntentRules = pgTable('bot_intent_rules', {
     onDelete: 'set null',
   }),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -392,6 +425,8 @@ export const waFlows = pgTable('wa_flows', {
   autoTag: varchar('auto_tag', { length: 80 }),
   submissionsCount: integer('submissions_count').notNull().default(0),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -432,6 +467,8 @@ export const ctwaCampaigns = pgTable('ctwa_campaigns', {
   dealsCount: integer('deals_count').notNull().default(0),
   revenueAmount: integer('revenue_amount').notNull().default(0),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -463,6 +500,8 @@ export const omnichannelConnectors = pgTable('omnichannel_connectors', {
   publicKey: varchar('public_key', { length: 100 }),
   config: jsonb('config').$type<Record<string, unknown>>().notNull().default({}),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -492,6 +531,8 @@ export const automationWorkflows = pgTable('automation_workflows', {
   runsCount: integer('runs_count').notNull().default(0),
   lastRunAt: timestamp('last_run_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -524,6 +565,8 @@ export const commerceProducts = pgTable('commerce_products', {
   stockQty: integer('stock_qty').notNull().default(0),
   imageUrl: text('image_url'),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
@@ -561,6 +604,8 @@ export const loyaltyRewards = pgTable('loyalty_rewards', {
   voucherCode: varchar('voucher_code', { length: 60 }),
   stockQty: integer('stock_qty').notNull().default(100),
   isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

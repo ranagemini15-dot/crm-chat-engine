@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Award, Crown, Gift, Plus, Star, Trash2, X } from 'lucide-react';
+import { Award, Crown, Eye, Gift, Plus, Star, Trash2, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { apiFetch } from '@/lib/api';
 
@@ -171,12 +171,26 @@ export default function LoyaltyPage() {
                           {r.voucherCode ? ` • Kode: ${r.voucherCode}` : ''}
                         </div>
                       </div>
-                      <button
-                        onClick={() => handleDeleteReward(r.id)}
-                        className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          title="Lihat Detail Hadiah"
+                          onClick={() => {
+                            setShowRewardModal(true);
+                          }}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                        >
+                          <Eye className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          title="Hapus Hadiah"
+                          onClick={() => handleDeleteReward(r.id)}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>

@@ -18,7 +18,8 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsNumber, IsOptional, IsString } from 'class-validator';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { knowledgeChunks } from '../../database/schema';
 import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
@@ -57,6 +58,7 @@ class TestSearchDto {
 export class KnowledgeController {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly embeddingService: EmbeddingService,
     private readonly ragSearchService: RagSearchService,
     @Optional()
@@ -77,6 +79,7 @@ export class KnowledgeController {
           createdAt: knowledgeChunks.createdAt,
         })
         .from(knowledgeChunks)
+        .where(isNull(knowledgeChunks.deletedAt))
         .orderBy(desc(knowledgeChunks.createdAt));
 
       return botRole ? rows.filter((r) => r.botRole === botRole) : rows;
@@ -182,13 +185,28 @@ export class KnowledgeController {
     const tenantId = req.tenantId!;
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const deleted = await tx
-        .delete(knowledgeChunks)
-        .where(eq(knowledgeChunks.id, id))
-        .returning({ id: knowledgeChunks.id });
+        .update(knowledgeChunks)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+        })
+        .where(and(eq(knowledgeChunks.id, id), isNull(knowledgeChunks.deletedAt)))
+        .returning({ id: knowledgeChunks.id, sourceName: knowledgeChunks.sourceName });
 
       if (deleted.length === 0) {
         throw new NotFoundException('Dokumen pengetahuan tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'knowledge_chunk.deleted',
+        targetType: 'knowledge_chunk',
+        targetId: id,
+        metadata: { sourceName: deleted[0].sourceName },
+      });
+
       return { deleted: true, id };
     });
   }

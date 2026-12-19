@@ -5,10 +5,11 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { ChannelStatus, EngineType } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { tenants, waChannels, contacts } from '../../database/schema';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
@@ -18,6 +19,7 @@ import { CreateChannelDto, UpdateChannelDto } from './dto/channel.dto';
 export class ChannelsService {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly evolutionClient: EvolutionApiClient,
     private readonly cryptoService: CryptoService,
     private readonly configService: ConfigService,
@@ -28,7 +30,7 @@ export class ChannelsService {
 
   async list(tenantId: string) {
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx.select().from(waChannels);
+      return tx.select().from(waChannels).where(isNull(waChannels.deletedAt));
     });
   }
 
@@ -117,16 +119,37 @@ export class ChannelsService {
     });
   }
 
-  async remove(tenantId: string, channelId: string) {
+  async remove(
+    tenantId: string,
+    channelId: string,
+    actor?: { userId?: string | null; email?: string | null },
+  ) {
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const deleted = await tx
-        .delete(waChannels)
-        .where(eq(waChannels.id, channelId))
-        .returning({ id: waChannels.id });
+        .update(waChannels)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: actor?.userId ?? null,
+          status: ChannelStatus.DISCONNECTED,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(waChannels.id, channelId), isNull(waChannels.deletedAt)))
+        .returning({ id: waChannels.id, name: waChannels.name, phoneNumber: waChannels.phoneNumber });
 
       if (deleted.length === 0) {
         throw new NotFoundException('Nomor WhatsApp tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: actor?.userId,
+        actorEmail: actor?.email,
+        action: 'wa_channel.deleted',
+        targetType: 'wa_channel',
+        targetId: channelId,
+        metadata: { name: deleted[0].name, phoneNumber: deleted[0].phoneNumber },
+      });
+
       return { deleted: true, id: channelId };
     });
   }

@@ -11,8 +11,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import {
   commerceOrders,
@@ -62,12 +63,19 @@ function computeTier(points: number): string {
 @Controller('commerce')
 @UseGuards(JwtAuthGuard)
 export class CommerceController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get('products')
   async listProducts(@Req() req: AuthenticatedRequest) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      return tx.select().from(commerceProducts).orderBy(desc(commerceProducts.createdAt));
+      return tx
+        .select()
+        .from(commerceProducts)
+        .where(isNull(commerceProducts.deletedAt))
+        .orderBy(desc(commerceProducts.createdAt));
     });
   }
 
@@ -118,10 +126,27 @@ export class CommerceController {
   async deleteProduct(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(commerceProducts)
-        .where(eq(commerceProducts.id, id))
-        .returning({ id: commerceProducts.id });
+        .update(commerceProducts)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(commerceProducts.id, id), isNull(commerceProducts.deletedAt)))
+        .returning({ id: commerceProducts.id, name: commerceProducts.name });
       if (!deleted.length) throw new NotFoundException('Produk tidak ditemukan.');
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'commerce_product.deleted',
+        targetType: 'commerce_product',
+        targetId: id,
+        metadata: { name: deleted[0].name },
+      });
+
       return { deleted: true };
     });
   }

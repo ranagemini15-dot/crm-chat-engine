@@ -11,8 +11,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, ctwaCampaigns, ctwaEvents, waChannels, waFlows } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -41,7 +42,10 @@ const ctwaCampaignSchema = z.object({
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('owner', 'admin', 'supervisor')
 export class CtwaController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
@@ -162,13 +166,30 @@ export class CtwaController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(ctwaCampaigns)
-        .where(eq(ctwaCampaigns.id, id))
-        .returning({ id: ctwaCampaigns.id });
+        .update(ctwaCampaigns)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(ctwaCampaigns.id, id), isNull(ctwaCampaigns.deletedAt)))
+        .returning({ id: ctwaCampaigns.id, name: ctwaCampaigns.name });
 
       if (!deleted.length) {
         throw new NotFoundException('Kampanye iklan CTWA tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'ctwa_campaign.deleted',
+        targetType: 'ctwa_campaign',
+        targetId: id,
+        metadata: { name: deleted[0].name },
+      });
+
       return { deleted: true };
     });
   }

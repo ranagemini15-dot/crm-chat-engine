@@ -3,7 +3,9 @@
 import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
+  Eye,
   Package,
+  Pencil,
   Plus,
   ShoppingBag,
   ShoppingCart,
@@ -39,13 +41,14 @@ interface Order {
 }
 
 export default function CommercePage() {
-  const { confirmDialog, toast } = useUiFeedback();
+  const { alertDialog, confirmDialog, toast } = useUiFeedback();
   const [tab, setTab] = useState<'products' | 'orders'>('products');
   const [products, setProducts] = useState<Product[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [showProductModal, setShowProductModal] = useState(false);
+  const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [sku, setSku] = useState('');
   const [pName, setPName] = useState('');
   const [category, setCategory] = useState('');
@@ -82,16 +85,27 @@ export default function CommercePage() {
 
   async function handleCreateProduct(e: React.FormEvent) {
     e.preventDefault();
-    await apiFetch('/commerce/products', {
-      method: 'POST',
-      body: JSON.stringify({
-        sku: sku || null,
-        name: pName,
-        category: category || null,
-        priceAmount: Number(price),
-        stockQty: Number(stock),
-      }),
-    });
+    const payload = {
+      sku: sku || null,
+      name: pName,
+      category: category || null,
+      priceAmount: Number(price),
+      stockQty: Number(stock),
+    };
+    if (editingProductId) {
+      await apiFetch(`/commerce/products/${editingProductId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      toast('Produk berhasil diperbarui.', 'success');
+    } else {
+      await apiFetch('/commerce/products', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      toast('Produk berhasil ditambahkan.', 'success');
+    }
+    setEditingProductId(null);
     setShowProductModal(false);
     setSku('');
     setPName('');
@@ -224,12 +238,47 @@ export default function CommercePage() {
                       </td>
                       <td className="px-6 py-3.5 text-center font-semibold">{p.stockQty}</td>
                       <td className="px-6 py-3.5 text-right">
-                        <button
-                          onClick={() => handleDeleteProduct(p.id)}
-                          className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            title="Lihat Detail Produk"
+                            onClick={() =>
+                              void alertDialog({
+                                variant: 'info',
+                                title: p.name,
+                                message: `SKU: ${p.sku || '-'} • Kategori: ${p.category || '-'} • Harga: Rp ${p.priceAmount.toLocaleString('id-ID')} • Stok: ${p.stockQty}`,
+                                detail: p.description || undefined,
+                              })
+                            }
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-blue-50 hover:text-blue-600"
+                          >
+                            <Eye className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit Produk"
+                            onClick={() => {
+                              setEditingProductId(p.id);
+                              setSku(p.sku || '');
+                              setPName(p.name);
+                              setCategory(p.category || '');
+                              setPrice(p.priceAmount);
+                              setStock(p.stockQty);
+                              setShowProductModal(true);
+                            }}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-amber-50 hover:text-amber-600"
+                          >
+                            <Pencil className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus Produk"
+                            onClick={() => handleDeleteProduct(p.id)}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}

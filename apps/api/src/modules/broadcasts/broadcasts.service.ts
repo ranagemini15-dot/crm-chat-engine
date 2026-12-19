@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import {
   BroadcastLogStatus,
   CampaignStatus,
@@ -73,7 +73,13 @@ export class BroadcastsService implements OnModuleDestroy {
     const allOptIn = await tx
       .select()
       .from(contacts)
-      .where(eq(contacts.optInBroadcast, true));
+      .where(
+        and(
+          eq(contacts.optInBroadcast, true),
+          eq(contacts.isActive, true),
+          isNull(contacts.deletedAt),
+        ),
+      );
 
     if (!targetFilter || targetFilter.mode === 'all') {
       return allOptIn.map((c) => ({
@@ -189,7 +195,13 @@ export class BroadcastsService implements OnModuleDestroy {
             tags: contacts.tags,
           })
           .from(contacts)
-          .where(eq(contacts.optInBroadcast, true)),
+          .where(
+            and(
+              eq(contacts.optInBroadcast, true),
+              eq(contacts.isActive, true),
+              isNull(contacts.deletedAt),
+            ),
+          ),
         tx.select({ contactId: salesDeals.contactId, stage: salesDeals.stage }).from(salesDeals),
       ]);
 

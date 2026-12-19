@@ -5,24 +5,31 @@ import { useEffect, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { useUiFeedback } from '@/components/UiFeedback';
 import {
+  ArrowLeft,
   Briefcase,
   Building2,
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Download,
+  Eye,
   Folder,
   FolderPlus,
   Megaphone,
   MessageSquare,
   Pencil,
   Plus,
+  Power,
   RefreshCw,
+  Save,
   Search,
   ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
   User,
+  UserMinus,
   Users,
   Webhook,
   X,
@@ -42,6 +49,9 @@ interface ContactItem {
   tags: string[];
   leadScore: number;
   optInBroadcast: boolean;
+  isActive?: boolean;
+  inactiveReason?: string | null;
+  consecutiveFailCount?: number;
   metadata?: {
     customerType?: 'institution' | 'person';
     waCheck?: {
@@ -50,6 +60,14 @@ interface ContactItem {
       checkedAt?: string;
     };
   };
+}
+
+interface ContactGroupItem {
+  id: string;
+  name: string;
+  parentId: string | null;
+  description: string | null;
+  memberCount: number;
 }
 
 function normalizePhoneDigits(raw: string): string {
@@ -119,6 +137,9 @@ export default function ContactsAndSalesPage() {
   const [offerRecalculating, setOfferRecalculating] = useState(false);
   const [selectedOffer, setSelectedOffer] = useState<(typeof offersList)[number] | null>(null);
   const [contacts, setContacts] = useState<ContactItem[]>([]);
+  const [groupsList, setGroupsList] = useState<ContactGroupItem[]>([]);
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [search, setSearch] = useState('');
   const [selectedGroup, setSelectedGroup] = useState<string>('ALL');
@@ -128,12 +149,25 @@ export default function ContactsAndSalesPage() {
   const [selectedContact, setSelectedContact] = useState<ContactItem | null>(null);
   const [detailTab, setDetailTab] = useState<'overview' | 'deals'>('overview');
 
+  // Edit Grup dual-pane state
+  const [editingGroup, setEditingGroup] = useState<ContactGroupItem | null>(null);
+  const [editGroupName, setEditGroupName] = useState('');
+  const [editGroupParentId, setEditGroupParentId] = useState('');
+  const [editGroupDesc, setEditGroupDesc] = useState('');
+  const [savingGroup, setSavingGroup] = useState(false);
+  const [leftSearch, setLeftSearch] = useState('');
+  const [rightSearch, setRightSearch] = useState('');
+  const [leftSelected, setLeftSelected] = useState<string[]>([]);
+  const [rightSelected, setRightSelected] = useState<string[]>([]);
+  const [groupMembersBusy, setGroupMembersBusy] = useState(false);
+
   // Bulk selection & group management
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkGroupTarget, setBulkGroupTarget] = useState('');
   const [bulkGroupMode, setBulkGroupMode] = useState<'select' | 'new'>('select');
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [newGroupModalName, setNewGroupModalName] = useState('');
+  const [newGroupParentId, setNewGroupParentId] = useState('');
 
   // Excel / CSV Import
   const [showCsv, setShowCsv] = useState(false);
@@ -191,12 +225,14 @@ export default function ContactsAndSalesPage() {
   }, []);
 
   const loadAll = async () => {
-    const [cRes, dRes] = await Promise.all([
+    const [cRes, dRes, gRes] = await Promise.all([
       apiFetch<ContactItem[]>(`/contacts${search ? `?search=${encodeURIComponent(search)}` : ''}`),
       apiFetch<DealItem[]>('/deals'),
+      apiFetch<ContactGroupItem[]>('/contacts/groups').catch(() => [] as ContactGroupItem[]),
     ]);
     setContacts(cRes);
     setDeals(dRes);
+    setGroupsList(gRes);
   };
 
   useEffect(() => {
@@ -380,29 +416,6 @@ export default function ContactsAndSalesPage() {
     toast(`${rows.length} kontak diekspor ke Excel.`, 'success');
   };
 
-  const handleCreateGroupSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const gName = newGroupModalName.trim();
-    if (!gName) return;
-    if (selectedIds.length > 0) {
-      await apiFetch('/contacts/bulk-group', {
-        method: 'POST',
-        body: JSON.stringify({ contactIds: selectedIds, groupName: gName, mode: 'add' }),
-      });
-      setSelectedIds([]);
-      await loadAll();
-    }
-    setSelectedGroup(gName);
-    setShowCreateGroup(false);
-    setNewGroupModalName('');
-    toast(
-      selectedIds.length > 0
-        ? `Grup "${gName}" dibuat & ${selectedIds.length} kontak ditambahkan.`
-        : `Grup "${gName}" siap digunakan. Centang kontak atau impor Excel ke grup ini.`,
-      'success',
-    );
-  };
-
   const handleBulkAssignGroup = async () => {
     if (!bulkGroupTarget.trim() || selectedIds.length === 0) return;
     const res = await apiFetch<{ updated: number }>('/contacts/bulk-group', {
@@ -580,41 +593,210 @@ export default function ContactsAndSalesPage() {
     }
   };
 
-  const handleRenameGroup = async (oldName: string) => {
-    const next = window.prompt('Ubah nama grup:', oldName);
-    if (!next || !next.trim() || next.trim() === oldName) return;
-    await apiFetch('/contacts/groups/rename', {
-      method: 'POST',
-      body: JSON.stringify({ oldName, newName: next.trim() }),
-    });
-    if (selectedGroup === oldName) setSelectedGroup(next.trim());
-    await loadAll();
+  const openEditGroup = (group: ContactGroupItem) => {
+    setEditingGroup(group);
+    setEditGroupName(group.name);
+    setEditGroupParentId(group.parentId ?? '');
+    setEditGroupDesc(group.description ?? '');
+    setLeftSearch('');
+    setRightSearch('');
+    setLeftSelected([]);
+    setRightSelected([]);
   };
 
-  const handleDeleteGroup = async (name: string) => {
+  const handleSaveGroupInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingGroup || !editGroupName.trim()) return;
+    setSavingGroup(true);
+    try {
+      const updated = await apiFetch<ContactGroupItem & { contactsUpdated?: number }>(
+        `/contacts/groups/${editingGroup.id}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: editGroupName.trim(),
+            parentId: editGroupParentId || null,
+            description: editGroupDesc.trim() || null,
+          }),
+        },
+      );
+      if (selectedGroup === editingGroup.name) setSelectedGroup(updated.name);
+      setEditingGroup({
+        ...editingGroup,
+        name: updated.name,
+        parentId: updated.parentId,
+        description: updated.description,
+      });
+      toast('Informasi grup berhasil disimpan.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menyimpan grup.', 'error');
+    } finally {
+      setSavingGroup(false);
+    }
+  };
+
+  const handleGroupMembersAction = async (
+    action: 'move' | 'copy' | 'remove',
+    targetIds: string[],
+  ) => {
+    if (!editingGroup || targetIds.length === 0) return;
+    setGroupMembersBusy(true);
+    try {
+      const res = await apiFetch<{ updated: number }>(
+        `/contacts/groups/${editingGroup.id}/members`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action, contactIds: targetIds }),
+        },
+      );
+      if (action === 'remove') setLeftSelected([]);
+      else setRightSelected([]);
+      toast(
+        action === 'remove'
+          ? `${res.updated} anggota dikeluarkan dari grup (kontak tetap ada di buku kontak).`
+          : action === 'move'
+            ? `${res.updated} kontak dipindahkan ke grup ${editingGroup.name}.`
+            : `${res.updated} kontak disalin ke grup ${editingGroup.name}.`,
+        'success',
+      );
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memperbarui anggota grup.', 'error');
+    } finally {
+      setGroupMembersBusy(false);
+    }
+  };
+
+  const handleCreateGroupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newGroupModalName.trim()) return;
+    try {
+      await apiFetch('/contacts/groups', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: newGroupModalName.trim(),
+          parentId: newGroupParentId || null,
+        }),
+      });
+      setShowCreateGroup(false);
+      setNewGroupModalName('');
+      setNewGroupParentId('');
+      toast('Grup baru berhasil dibuat.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal membuat grup.', 'error');
+    }
+  };
+
+  const handleDeleteGroup = async (group: ContactGroupItem) => {
     const ok = await confirmDialog({
       title: 'Hapus Grup Kontak',
-      message: `Hapus grup "${name}" dari semua kontak?`,
+      message: `Hapus grup "${group.name}"? Kontak di dalam grup ini TIDAK akan dihapus dan akan dirilis menjadi tanpa grup (-).`,
       confirmLabel: 'Hapus Grup',
     });
     if (!ok) return;
-    await apiFetch(`/contacts/groups/${encodeURIComponent(name)}`, { method: 'DELETE' });
-    if (selectedGroup === name) setSelectedGroup('ALL');
-    toast(`Grup "${name}" berhasil dihapus.`, 'success');
+    await apiFetch(`/contacts/groups/${encodeURIComponent(group.id)}`, { method: 'DELETE' });
+    if (selectedGroup === group.name) setSelectedGroup('ALL');
+    if (editingGroup?.id === group.id) setEditingGroup(null);
+    toast(`Grup "${group.name}" dihapus dan anggotanya dirilis tanpa grup (-).`, 'success');
     await loadAll();
+  };
+
+  const handleToggleContactActive = async (c: ContactItem, nextActive: boolean) => {
+    try {
+      const updated = await apiFetch<ContactItem>(`/contacts/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          isActive: nextActive,
+          inactiveReason: nextActive ? null : 'Dinonaktifkan manual (nomor salah / gagal kirim)',
+        }),
+      });
+      if (selectedContact?.id === c.id) setSelectedContact(updated);
+      toast(
+        nextActive ? `${c.name || c.phone} diaktifkan kembali.` : `${c.name || c.phone} dinonaktifkan.`,
+        'success',
+      );
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengubah status kontak.', 'error');
+    }
+  };
+
+  const handleDeleteContact = async (c: ContactItem) => {
+    const ok = await confirmDialog({
+      title: 'Hapus Kontak',
+      message: `Hapus kontak "${c.name || '+' + c.phone}"? Data dihapus secara soft delete dan tercatat di audit trail.`,
+      confirmLabel: 'Hapus Kontak',
+    });
+    if (!ok) return;
+    try {
+      await apiFetch(`/contacts/${c.id}`, { method: 'DELETE' });
+      if (selectedContact?.id === c.id) setSelectedContact(null);
+      toast('Kontak berhasil dihapus.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus kontak.', 'error');
+    }
   };
 
   const groupMap = new Map<string, number>();
   for (const c of contacts) {
     for (const tag of c.tags) {
-      if (tag) groupMap.set(tag, (groupMap.get(tag) ?? 0) + 1);
+      if (tag && !tag.startsWith('offer:')) {
+        groupMap.set(tag, (groupMap.get(tag) ?? 0) + 1);
+      }
     }
   }
-  const groupEntries = Array.from(groupMap.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  const visibleContacts =
-    selectedGroup === 'ALL'
-      ? contacts
-      : contacts.filter((c) => c.tags.includes(selectedGroup));
+  const mergedGroups: ContactGroupItem[] =
+    groupsList.length > 0
+      ? groupsList.map((g) => ({ ...g, memberCount: groupMap.get(g.name) ?? g.memberCount ?? 0 }))
+      : Array.from(groupMap.entries()).map(([name, count]) => ({
+          id: name,
+          name,
+          parentId: null,
+          description: null,
+          memberCount: count,
+        }));
+
+  const groupEntries: Array<[string, number]> = mergedGroups
+    .map((g): [string, number] => [g.name, g.memberCount])
+    .sort((a, b) => a[0].localeCompare(b[0]));
+
+  const childrenByParent = new Map<string, ContactGroupItem[]>();
+  const rootGroups: ContactGroupItem[] = [];
+  const validGroupIds = new Set(mergedGroups.map((g) => g.id));
+  for (const g of mergedGroups) {
+    if (g.parentId && validGroupIds.has(g.parentId)) {
+      const list = childrenByParent.get(g.parentId) ?? [];
+      list.push(g);
+      childrenByParent.set(g.parentId, list);
+    } else {
+      rootGroups.push(g);
+    }
+  }
+
+  const searchTerms = search
+    .split(';')
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+
+  const visibleContacts = contacts.filter((c) => {
+    if (selectedGroup === '__NONE__') {
+      if (c.tags.filter((t) => !t.startsWith('offer:')).length > 0) return false;
+    } else if (selectedGroup !== 'ALL') {
+      if (!c.tags.includes(selectedGroup)) return false;
+    }
+
+    if (activeFilter === 'active' && c.isActive === false) return false;
+    if (activeFilter === 'inactive' && c.isActive !== false) return false;
+
+    if (searchTerms.length > 0) {
+      const haystack = [c.name ?? '', c.phone, c.email ?? '', ...c.tags].join(' ').toLowerCase();
+      if (!searchTerms.some((term) => haystack.includes(term))) return false;
+    }
+    return true;
+  });
 
   const handleMoveStage = async (dealId: string, stage: string) => {
     await apiFetch(`/deals/${dealId}`, {
@@ -743,12 +925,345 @@ export default function ContactsAndSalesPage() {
       </div>
 
       {tab === 'contacts' ? (
+        editingGroup ? (
+          /* Dual-Pane Edit Grup View */
+          <div className="space-y-5">
+            <div>
+              <button
+                type="button"
+                onClick={() => setEditingGroup(null)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.75} />
+                Kembali ke Buku Kontak
+              </button>
+              <div className="mt-2 flex items-center gap-2.5">
+                <FolderPlus className="h-5 w-5 text-emerald-600" strokeWidth={1.75} />
+                <h2 className="font-heading text-lg font-bold text-slate-900">
+                  Edit Grup: {editingGroup.name}
+                </h2>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Ubah informasi grup, atur induk grup (parent), serta tambah, pindahkan, atau keluarkan anggota grup.
+              </p>
+            </div>
+
+            <form
+              onSubmit={handleSaveGroupInfo}
+              className="rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            >
+              <div className="mb-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Informasi Grup
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-12 md:items-end">
+                <div className="md:col-span-4">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Nama Grup
+                  </label>
+                  <input
+                    required
+                    value={editGroupName}
+                    onChange={(e) => setEditGroupName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Induk Grup (Parent)
+                  </label>
+                  <select
+                    value={editGroupParentId}
+                    onChange={(e) => setEditGroupParentId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                  >
+                    <option value="">-- Tidak Ada (Root) --</option>
+                    {mergedGroups
+                      .filter((g) => g.id !== editingGroup.id)
+                      .map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className="md:col-span-3">
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Deskripsi (Opsional)
+                  </label>
+                  <input
+                    value={editGroupDesc}
+                    onChange={(e) => setEditGroupDesc(e.target.value)}
+                    placeholder="Catatan atau keterangan grup..."
+                    className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={savingGroup}
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    {savingGroup ? 'Menyimpan...' : 'Simpan'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {(() => {
+              const currentMembers = contacts.filter((c) => c.tags.includes(editingGroup.name));
+              const availableContacts = contacts.filter((c) => !c.tags.includes(editingGroup.name));
+              const filteredLeft = currentMembers.filter((c) => {
+                if (!leftSearch.trim()) return true;
+                const q = leftSearch.toLowerCase();
+                return (c.name ?? '').toLowerCase().includes(q) || c.phone.includes(q);
+              });
+              const filteredRight = availableContacts.filter((c) => {
+                if (!rightSearch.trim()) return true;
+                const q = rightSearch.toLowerCase();
+                return (
+                  (c.name ?? '').toLowerCase().includes(q) ||
+                  c.phone.includes(q) ||
+                  c.tags.join(' ').toLowerCase().includes(q)
+                );
+              });
+
+              return (
+                <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+                  {/* Left Pane: Anggota Grup Saat Ini */}
+                  <div className="flex flex-col rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                          <Users className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />
+                          Anggota Grup Saat Ini
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          Mengeluarkan anggota tidak menghapus kontak dari buku kontak.
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-emerald-700">
+                        {currentMembers.length} Anggota
+                      </span>
+                    </div>
+
+                    <div className="relative mt-3">
+                      <Search className="pointer-events-none absolute start-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        value={leftSearch}
+                        onChange={(e) => setLeftSearch(e.target.value)}
+                        placeholder="Cari anggota di grup ini..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pe-3 ps-8 text-xs outline-none focus:border-emerald-500 focus:bg-white"
+                      />
+                    </div>
+
+                    <div className="mt-3 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                      <label className="flex items-center gap-2 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredLeft.length > 0 &&
+                            filteredLeft.every((c) => leftSelected.includes(c.id))
+                          }
+                          onChange={(e) =>
+                            setLeftSelected(
+                              e.target.checked ? filteredLeft.map((c) => c.id) : [],
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                        />
+                        Pilih Semua yang Tampil
+                      </label>
+                      <button
+                        type="button"
+                        disabled={groupMembersBusy || leftSelected.length === 0}
+                        onClick={() => void handleGroupMembersAction('remove', leftSelected)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-rose-500 px-3 py-1 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-40"
+                      >
+                        <UserMinus className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        Keluarkan ( {leftSelected.length} )
+                      </button>
+                    </div>
+
+                    <div className="mt-3 max-h-[420px] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200/80">
+                      {filteredLeft.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400">
+                          Belum ada anggota di grup ini.
+                        </div>
+                      ) : (
+                        filteredLeft.map((c) => (
+                          <div
+                            key={c.id}
+                            className="flex items-center justify-between px-3 py-2.5 hover:bg-slate-50/80"
+                          >
+                            <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                              <input
+                                type="checkbox"
+                                checked={leftSelected.includes(c.id)}
+                                onChange={(e) =>
+                                  setLeftSelected((prev) =>
+                                    e.target.checked
+                                      ? [...prev, c.id]
+                                      : prev.filter((id) => id !== c.id),
+                                  )
+                                }
+                                className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-xs font-semibold text-slate-900">
+                                  {c.name || 'Tanpa Nama'}
+                                </div>
+                                <div className="font-mono text-[11px] tabular-nums text-emerald-600">
+                                  {c.phone}
+                                </div>
+                              </div>
+                            </label>
+                            <button
+                              type="button"
+                              title="Keluarkan dari grup"
+                              disabled={groupMembersBusy}
+                              onClick={() => void handleGroupMembersAction('remove', [c.id])}
+                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Pane: Tambah Anggota dari Buku Kontak */}
+                  <div className="flex flex-col rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                          <FolderPlus className="h-4 w-4 text-emerald-600" strokeWidth={1.75} />
+                          Tambah Anggota dari Buku Kontak
+                        </div>
+                        <p className="mt-0.5 text-[11px] text-slate-500">
+                          Pilih kontak lain untuk dipindahkan atau disalin ke grup ini.
+                        </p>
+                      </div>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
+                        {availableContacts.length} Tersedia
+                      </span>
+                    </div>
+
+                    <div className="relative mt-3">
+                      <Search className="pointer-events-none absolute start-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        value={rightSearch}
+                        onChange={(e) => setRightSearch(e.target.value)}
+                        placeholder="Cari nama, nomor, atau grup asal..."
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pe-3 ps-8 text-xs outline-none focus:border-emerald-500 focus:bg-white"
+                      />
+                    </div>
+
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs">
+                      <label className="flex items-center gap-2 font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={
+                            filteredRight.length > 0 &&
+                            filteredRight.every((c) => rightSelected.includes(c.id))
+                          }
+                          onChange={(e) =>
+                            setRightSelected(
+                              e.target.checked ? filteredRight.map((c) => c.id) : [],
+                            )
+                          }
+                          className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                        />
+                        Pilih Semua ( {rightSelected.length} )
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={groupMembersBusy || rightSelected.length === 0}
+                          onClick={() => void handleGroupMembersAction('move', rightSelected)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                        >
+                          Pindahkan ke Grup
+                        </button>
+                        <button
+                          type="button"
+                          disabled={groupMembersBusy || rightSelected.length === 0}
+                          onClick={() => void handleGroupMembersAction('copy', rightSelected)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-40"
+                        >
+                          <Copy className="h-3 w-3" strokeWidth={1.75} />
+                          Salin ke Grup
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mt-3 max-h-[420px] divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200/80">
+                      {filteredRight.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400">
+                          Tidak ada kontak tersedia.
+                        </div>
+                      ) : (
+                        filteredRight.map((c) => {
+                          const originGroups = c.tags.filter((t) => !t.startsWith('offer:'));
+                          return (
+                            <label
+                              key={c.id}
+                              className="flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 hover:bg-slate-50/80"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                                <input
+                                  type="checkbox"
+                                  checked={rightSelected.includes(c.id)}
+                                  onChange={(e) =>
+                                    setRightSelected((prev) =>
+                                      e.target.checked
+                                        ? [...prev, c.id]
+                                        : prev.filter((id) => id !== c.id),
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 rounded border-slate-300 text-emerald-600"
+                                />
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-semibold text-slate-900">
+                                    {c.name || 'Tanpa Nama'}
+                                  </div>
+                                  <div className="font-mono text-[11px] tabular-nums text-emerald-600">
+                                    {c.phone}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="max-w-[140px] truncate rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-600">
+                                {originGroups[0] || 'Tanpa Grup (-)'}
+                              </span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        ) : (
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          {/* Left Panel: Grup / Segmen */}
+          {/* Left Panel: Grup Hierarki (Parent-Child & Collapsible) */}
           <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-3">
             <div className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-gray-500">
-              <span>Grup</span>
-              <span>{groupEntries.length}</span>
+              <span>Grup ({mergedGroups.length})</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewGroupModalName('');
+                  setNewGroupParentId('');
+                  setShowCreateGroup(true);
+                }}
+                title="Buat Grup Baru"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+              >
+                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+              </button>
             </div>
             <div className="space-y-1">
               <button
@@ -767,56 +1282,141 @@ export default function ContactsAndSalesPage() {
                 <span className="tabular-nums">{contacts.length}</span>
               </button>
 
-              {groupEntries.map(([gName, count]) => (
-                <div
-                  key={gName}
-                  className={`group flex items-center justify-between rounded-lg px-3 py-2 text-xs transition ${
-                    selectedGroup === gName
-                      ? 'bg-emerald-50 font-semibold text-emerald-700'
-                      : 'text-gray-700 hover:bg-gray-50 dark:text-neutral-300'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => setSelectedGroup(gName)}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  >
-                    <Folder className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                    <span className="truncate">{gName}</span>
-                  </button>
-                  <div className="flex items-center gap-1">
-                    <span className="text-[11px] tabular-nums text-gray-400">{count}</span>
-                    <button
-                      type="button"
-                      onClick={() => handleRenameGroup(gName)}
-                      className="hidden rounded p-0.5 text-gray-400 hover:text-gray-700 group-hover:inline-flex"
-                    >
-                      <Pencil className="h-3 w-3" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteGroup(gName)}
-                      className="hidden rounded p-0.5 text-gray-400 hover:text-rose-600 group-hover:inline-flex"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+              <button
+                type="button"
+                onClick={() => setSelectedGroup('__NONE__')}
+                className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs font-medium transition ${
+                  selectedGroup === '__NONE__'
+                    ? 'bg-emerald-50 font-semibold text-emerald-700'
+                    : 'text-gray-600 hover:bg-gray-50 dark:text-neutral-300'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <Folder className="h-3.5 w-3.5 text-slate-400" />
+                  Tanpa Grup (-)
+                </span>
+                <span className="tabular-nums">
+                  {contacts.filter((c) => c.tags.filter((t) => !t.startsWith('offer:')).length === 0).length}
+                </span>
+              </button>
+
+              {(() => {
+                const renderGroupNode = (g: ContactGroupItem, depth: number): React.ReactNode => {
+                  const children = childrenByParent.get(g.id) ?? [];
+                  const hasChildren = children.length > 0;
+                  const isExpanded = expandedGroups[g.id] ?? true;
+
+                  return (
+                    <div key={g.id}>
+                      <div
+                        style={{ paddingLeft: `${8 + depth * 16}px` }}
+                        className={`group flex items-center justify-between rounded-lg py-1.5 pe-2 text-xs transition ${
+                          selectedGroup === g.name
+                            ? 'bg-emerald-50 font-semibold text-emerald-700'
+                            : 'text-gray-700 hover:bg-gray-50 dark:text-neutral-300'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-1">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedGroups((prev) => ({
+                                  ...prev,
+                                  [g.id]: !(prev[g.id] ?? true),
+                                }))
+                              }
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-200/60 hover:text-slate-700"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronRight className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="w-4 shrink-0" />
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setSelectedGroup(g.name)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          >
+                            <Folder className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                            <span className="truncate">{g.name}</span>
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] tabular-nums text-gray-400">
+                            {g.memberCount}
+                          </span>
+                          <button
+                            type="button"
+                            title="Lihat Anggota Grup"
+                            onClick={() => setSelectedGroup(g.name)}
+                            className="hidden rounded p-0.5 text-gray-400 hover:text-blue-600 group-hover:inline-flex"
+                          >
+                            <Eye className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Edit Grup & Anggota"
+                            onClick={() => openEditGroup(g)}
+                            className="hidden rounded p-0.5 text-gray-400 hover:text-amber-600 group-hover:inline-flex"
+                          >
+                            <Pencil className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Hapus Grup (Kontak Dirilis Tanpa Grup)"
+                            onClick={() => void handleDeleteGroup(g)}
+                            className="hidden rounded p-0.5 text-gray-400 hover:text-rose-600 group-hover:inline-flex"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                      </div>
+                      {hasChildren && isExpanded && (
+                        <div className="space-y-0.5">
+                          {children.map((child) => renderGroupNode(child, depth + 1))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                };
+
+                return rootGroups.map((rg) => renderGroupNode(rg, 0));
+              })()}
             </div>
           </div>
 
           {/* Right Panel: Tabel Kontak */}
           <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-9">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 p-4 dark:border-neutral-700">
-              <div className="relative flex-1 min-w-[220px]">
+              <div className="relative flex-1 min-w-[240px]">
                 <Search className="pointer-events-none absolute start-3 top-2.5 h-4 w-4 text-gray-400" />
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Cari nama, email, atau nomor WhatsApp..."
+                  placeholder="Cari nama, nomor WA, atau multi-kata (misal: rana; agung; jajang)..."
                   className="w-full rounded-lg border border-gray-200 bg-gray-50 py-2 pe-3 ps-9 text-xs outline-none focus:border-emerald-500 focus:bg-white dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
                 />
+              </div>
+              <div className="flex items-center gap-1.5">
+                {(['all', 'active', 'inactive'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setActiveFilter(st)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      activeFilter === st
+                        ? 'bg-blue-600 text-white'
+                        : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {st === 'all' ? 'Semua' : st === 'active' ? 'Aktif' : 'Nonaktif'}
+                  </button>
+                ))}
               </div>
               <span className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-semibold tabular-nums text-emerald-700">
                 Total: {visibleContacts.length} Kontak
@@ -924,7 +1524,7 @@ export default function ContactsAndSalesPage() {
                         Izin Broadcast
                       </th>
                       <th className="px-6 py-3 text-end text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
-                        Detail
+                        Aksi
                       </th>
                     </tr>
                   </thead>
@@ -957,7 +1557,9 @@ export default function ContactsAndSalesPage() {
                         </td>
                         <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900 dark:text-neutral-100">
                           <div className="flex items-center gap-2">
-                            <span>{c.name || 'Tanpa Nama'}</span>
+                            <span className={c.isActive === false ? 'text-slate-400 line-through' : ''}>
+                              {c.name || 'Tanpa Nama'}
+                            </span>
                             {(() => {
                               const cType = c.metadata?.customerType ?? detectCustomerType(c.name);
                               return cType === 'institution' ? (
@@ -972,6 +1574,14 @@ export default function ContactsAndSalesPage() {
                                 </span>
                               );
                             })()}
+                            {c.isActive === false && (
+                              <span
+                                title={c.inactiveReason || 'Kontak dinonaktifkan'}
+                                className="inline-flex items-center rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 ring-1 ring-rose-600/15"
+                              >
+                                Nonaktif
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="whitespace-nowrap px-6 py-4">
@@ -1056,8 +1666,42 @@ export default function ContactsAndSalesPage() {
                             {c.optInBroadcast ? 'Aktif (Opt-In)' : 'Berhenti (Opt-Out)'}
                           </button>
                         </td>
-                        <td className="whitespace-nowrap px-6 py-4 text-end text-xs font-medium text-emerald-600">
-                          Lihat Detail
+                        <td
+                          className="whitespace-nowrap px-6 py-4 text-end"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="Lihat Detail Kontak"
+                              onClick={() => {
+                                setSelectedContact(c);
+                                setDetailTab('overview');
+                              }}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"
+                            >
+                              <Eye className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Edit Kontak"
+                              onClick={() => {
+                                setSelectedContact(c);
+                                setDetailTab('overview');
+                              }}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
+                            >
+                              <Pencil className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Hapus Kontak"
+                              onClick={() => void handleDeleteContact(c)}
+                              className="rounded-lg p-1.5 text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                            >
+                              <Trash2 className="h-4 w-4" strokeWidth={1.75} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -1067,6 +1711,7 @@ export default function ContactsAndSalesPage() {
             )}
           </div>
         </div>
+        )
       ) : tab === 'pipeline' ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-5">
           {KANBAN_STAGES.map((stage) => {
@@ -1494,6 +2139,35 @@ export default function ContactsAndSalesPage() {
             <div className="flex-1 overflow-y-auto p-6">
               {detailTab === 'overview' ? (
                 <form onSubmit={handleSaveContactEdit} className="space-y-4 text-sm">
+                  <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800">
+                        Status Kontak: {selectedContact.isActive === false ? 'Nonaktif' : 'Aktif'}
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {selectedContact.isActive === false
+                          ? selectedContact.inactiveReason || 'Kontak tidak akan menerima broadcast.'
+                          : 'Kontak dapat menerima pesan & broadcast.'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleToggleContactActive(
+                          selectedContact,
+                          selectedContact.isActive === false,
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                        selectedContact.isActive === false
+                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          : 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      <Power className="h-3.5 w-3.5" strokeWidth={1.75} />
+                      {selectedContact.isActive === false ? 'Aktifkan' : 'Nonaktifkan'}
+                    </button>
+                  </div>
                   <div className="rounded-xl border border-slate-200 p-4 space-y-3">
                     <div>
                       <label className="mb-1 block text-xs font-semibold text-slate-700">
@@ -1908,9 +2582,26 @@ export default function ContactsAndSalesPage() {
               required
               value={newGroupModalName}
               onChange={(e) => setNewGroupModalName(e.target.value)}
-              placeholder="Misal: Reseller VIP, Customer Syspro, Event 2026"
+              placeholder="Misal: Agen Besar, Reseller VIP, Event 2026"
               className="mt-4 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
             />
+            <div className="mt-3">
+              <label className="mb-1 block text-xs font-semibold text-slate-600">
+                Induk Grup / Parent (Opsional)
+              </label>
+              <select
+                value={newGroupParentId}
+                onChange={(e) => setNewGroupParentId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+              >
+                <option value="">-- Tidak Ada (Grup Utama) --</option>
+                {mergedGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </div>
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"

@@ -11,8 +11,9 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { IsArray, IsBoolean, IsIn, IsOptional, IsString } from 'class-validator';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { CryptoService } from '../../common/crypto.service';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { botDbSources } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -182,6 +183,7 @@ class PreviewDbSourceDto {
 export class ProductDbController {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly cryptoService: CryptoService,
     private readonly connector: ProductDbConnectorService,
   ) {}
@@ -274,6 +276,7 @@ export class ProductDbController {
       return tx
         .select()
         .from(botDbSources)
+        .where(isNull(botDbSources.deletedAt))
         .orderBy(desc(botDbSources.createdAt));
     });
 
@@ -503,12 +506,29 @@ export class ProductDbController {
     const tenantId = req.tenantId!;
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const deleted = await tx
-        .delete(botDbSources)
-        .where(eq(botDbSources.id, id))
-        .returning({ id: botDbSources.id });
+        .update(botDbSources)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(botDbSources.id, id), isNull(botDbSources.deletedAt)))
+        .returning({ id: botDbSources.id, name: botDbSources.name });
       if (deleted.length === 0) {
         throw new NotFoundException('Koneksi database tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'bot_db_source.deleted',
+        targetType: 'bot_db_source',
+        targetId: id,
+        metadata: { name: deleted[0].name },
+      });
+
       return { deleted: true, id };
     });
   }

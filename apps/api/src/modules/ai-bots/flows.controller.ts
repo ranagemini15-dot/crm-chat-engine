@@ -11,8 +11,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, waFlows, waFlowSubmissions } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -55,12 +56,19 @@ const waFlowSchema = z.object({
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('owner', 'admin', 'supervisor')
 export class FlowsController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      return tx.select().from(waFlows).orderBy(desc(waFlows.createdAt));
+      return tx
+        .select()
+        .from(waFlows)
+        .where(isNull(waFlows.deletedAt))
+        .orderBy(desc(waFlows.createdAt));
     });
   }
 
@@ -127,12 +135,29 @@ export class FlowsController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(waFlows)
-        .where(eq(waFlows.id, id))
-        .returning({ id: waFlows.id });
+        .update(waFlows)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(waFlows.id, id), isNull(waFlows.deletedAt)))
+        .returning({ id: waFlows.id, name: waFlows.name });
       if (!deleted.length) {
         throw new NotFoundException('WhatsApp Flow tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'wa_flow.deleted',
+        targetType: 'wa_flow',
+        targetId: id,
+        metadata: { name: deleted[0].name },
+      });
+
       return { deleted: true };
     });
   }

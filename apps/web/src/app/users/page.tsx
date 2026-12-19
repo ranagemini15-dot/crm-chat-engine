@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
+import { Eye, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
@@ -238,10 +238,18 @@ export default function UsersPage() {
                         <button
                           type="button"
                           onClick={() => openEditModal(u)}
-                          title="Edit Pengguna"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          title="Lihat Detail Pengguna"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"
                         >
-                          <Pencil className="h-3.5 w-3.5" />
+                          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(u)}
+                          title="Edit Pengguna"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
+                        >
+                          <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
                         </button>
                         {isSelf ? (
                           <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] italic text-slate-500">

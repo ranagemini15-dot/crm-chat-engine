@@ -11,8 +11,9 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import {
   automationWorkflowLogs,
@@ -53,7 +54,10 @@ const workflowSchema = z.object({
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('owner', 'admin', 'supervisor')
 export class WorkflowsController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
+  ) {}
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
@@ -61,6 +65,7 @@ export class WorkflowsController {
       return tx
         .select()
         .from(automationWorkflows)
+        .where(isNull(automationWorkflows.deletedAt))
         .orderBy(desc(automationWorkflows.createdAt));
     });
   }
@@ -122,12 +127,29 @@ export class WorkflowsController {
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const deleted = await tx
-        .delete(automationWorkflows)
-        .where(eq(automationWorkflows.id, id))
-        .returning({ id: automationWorkflows.id });
+        .update(automationWorkflows)
+        .set({
+          deletedAt: new Date(),
+          deletedBy: req.user?.sub ?? null,
+          isActive: false,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
+        .returning({ id: automationWorkflows.id, name: automationWorkflows.name });
       if (!deleted.length) {
         throw new NotFoundException('Workflow tidak ditemukan.');
       }
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'automation_workflow.deleted',
+        targetType: 'automation_workflow',
+        targetId: id,
+        metadata: { name: deleted[0].name },
+      });
+
       return { deleted: true };
     });
   }
