@@ -44,6 +44,14 @@ class CreateContactDto {
   @IsOptional()
   @IsIn(['institution', 'person'])
   customerType?: 'institution' | 'person';
+
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  region?: string;
 }
 
 class UpdateContactDto {
@@ -70,6 +78,14 @@ class UpdateContactDto {
   @IsOptional()
   @IsIn(['institution', 'person'])
   customerType?: 'institution' | 'person';
+
+  @IsOptional()
+  @IsString()
+  address?: string;
+
+  @IsOptional()
+  @IsString()
+  region?: string;
 
   @IsOptional()
   @IsBoolean()
@@ -252,7 +268,11 @@ export class ContactsController {
           tags: cleanTags,
           optInBroadcast: dto.optInBroadcast ?? true,
           isActive: true,
-          metadata: { customerType: resolvedType },
+          metadata: {
+            customerType: resolvedType,
+            ...(dto.address?.trim() ? { address: dto.address.trim() } : {}),
+            ...(dto.region?.trim() ? { region: dto.region.trim() } : {}),
+          },
         })
         .onConflictDoUpdate({
           target: [contacts.tenantId, contacts.phone],
@@ -607,6 +627,8 @@ export class ContactsController {
       const nextMeta: Record<string, unknown> = {
         ...existingMeta,
         customerType: nextCustomerType,
+        ...(dto.address !== undefined ? { address: dto.address.trim() || null } : {}),
+        ...(dto.region !== undefined ? { region: dto.region.trim() || null } : {}),
       };
       if (phoneChanged) {
         delete nextMeta.waCheck;

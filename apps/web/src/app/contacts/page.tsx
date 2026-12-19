@@ -55,6 +55,8 @@ interface ContactItem {
   consecutiveFailCount?: number;
   metadata?: {
     customerType?: 'institution' | 'person';
+    address?: string | null;
+    region?: string | null;
     waCheck?: {
       validFormat?: boolean;
       exists?: boolean | null;
@@ -196,6 +198,9 @@ export default function ContactsAndSalesPage() {
   const [showAdd, setShowAdd] = useState(false);
   const [newPhone, setNewPhone] = useState('');
   const [newName, setNewName] = useState('');
+  const [newAddress, setNewAddress] = useState('');
+  const [newRegion, setNewRegion] = useState('');
+  const [newGroups, setNewGroups] = useState<string[]>([]);
   const [newGroup, setNewGroup] = useState('');
   const [newGroupMode, setNewGroupMode] = useState<'select' | 'new'>('select');
   const [newCustomerType, setNewCustomerType] = useState<'institution' | 'person'>('person');
@@ -205,6 +210,10 @@ export default function ContactsAndSalesPage() {
   const [editPhone, setEditPhone] = useState('');
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [editRegion, setEditRegion] = useState('');
+  const [editGroups, setEditGroups] = useState<string[]>([]);
+  const [editGroupInput, setEditGroupInput] = useState('');
   const [editCustomerType, setEditCustomerType] = useState<'institution' | 'person'>('person');
   const [savingContact, setSavingContact] = useState(false);
 
@@ -213,6 +222,12 @@ export default function ContactsAndSalesPage() {
       setEditPhone(selectedContact.phone ? `+${selectedContact.phone}` : '');
       setEditName(selectedContact.name || '');
       setEditEmail(selectedContact.email || '');
+      setEditAddress(selectedContact.metadata?.address || '');
+      setEditRegion(selectedContact.metadata?.region || '');
+      setEditGroups(
+        (selectedContact.tags ?? []).filter((t) => t && !t.startsWith('offer:')),
+      );
+      setEditGroupInput('');
       setEditCustomerType(
         selectedContact.metadata?.customerType ?? detectCustomerType(selectedContact.name),
       );
@@ -494,18 +509,28 @@ export default function ContactsAndSalesPage() {
       toast('Nomor telepon minimal 9 digit (contoh: 0856... atau +62856...).', 'error');
       return;
     }
+    const extraGroups = newGroup
+      .split(';')
+      .map((g) => g.trim())
+      .filter(Boolean);
+    const combinedGroups = Array.from(new Set([...newGroups, ...extraGroups]));
     await apiFetch('/contacts', {
       method: 'POST',
       body: JSON.stringify({
         phone: cleanDigits,
         name: newName.trim(),
-        tags: newGroup.trim() ? [newGroup.trim()] : [],
+        tags: combinedGroups,
         customerType: newCustomerType,
+        address: newAddress.trim() || undefined,
+        region: newRegion.trim() || undefined,
       }),
     });
     setShowAdd(false);
     setNewPhone('');
     setNewName('');
+    setNewAddress('');
+    setNewRegion('');
+    setNewGroups([]);
     setNewGroup('');
     setNewGroupMode('select');
     setNewCustomerType('person');
@@ -524,12 +549,17 @@ export default function ContactsAndSalesPage() {
     }
     setSavingContact(true);
     try {
+      const systemTags = (selectedContact.tags ?? []).filter((t) => t.startsWith('offer:'));
+      const nextTags = Array.from(new Set([...systemTags, ...editGroups]));
       const updated = await apiFetch<ContactItem>(`/contacts/${selectedContact.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           phone: cleanDigits,
           name: editName.trim() || undefined,
           email: editEmail.trim() || undefined,
+          address: editAddress.trim(),
+          region: editRegion.trim(),
+          tags: nextTags,
           customerType: editCustomerType,
         }),
       });
@@ -2318,6 +2348,101 @@ export default function ContactsAndSalesPage() {
                         className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
                       />
                     </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          Region / Wilayah
+                        </label>
+                        <input
+                          value={editRegion}
+                          onChange={(e) => setEditRegion(e.target.value)}
+                          placeholder="Misal: Jawa Barat, Jabodetabek"
+                          className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-xs font-semibold text-slate-700">
+                          Grup Kontak (Bisa &gt; 1)
+                        </label>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '__NEW__') {
+                              setEditGroupInput(' ');
+                            } else if (val && !editGroups.includes(val)) {
+                              setEditGroups((prev) => [...prev, val]);
+                            }
+                          }}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700"
+                        >
+                          <option value="">+ Tambah dari Daftar Grup...</option>
+                          {groupEntries.map(([gName]) => (
+                            <option key={gName} value={gName}>
+                              {gName}
+                            </option>
+                          ))}
+                          <option value="__NEW__">+ Ketik Grup Baru (pisah ;)</option>
+                        </select>
+                      </div>
+                    </div>
+                    {editGroupInput !== '' && (
+                      <div className="flex gap-1.5">
+                        <input
+                          value={editGroupInput.trimStart()}
+                          onChange={(e) => setEditGroupInput(e.target.value)}
+                          placeholder="Misal: Agen Besar; VIP"
+                          className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const parsed = editGroupInput
+                              .split(';')
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            if (parsed.length > 0) {
+                              setEditGroups((prev) => Array.from(new Set([...prev, ...parsed])));
+                            }
+                            setEditGroupInput('');
+                          }}
+                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                        >
+                          Tambah
+                        </button>
+                      </div>
+                    )}
+                    {editGroups.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {editGroups.map((g) => (
+                          <span
+                            key={g}
+                            className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700"
+                          >
+                            {g}
+                            <button
+                              type="button"
+                              onClick={() => setEditGroups((prev) => prev.filter((x) => x !== g))}
+                              className="text-emerald-600 hover:text-rose-600"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div>
+                      <label className="mb-1 block text-xs font-semibold text-slate-700">
+                        Alamat Lengkap
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={editAddress}
+                        onChange={(e) => setEditAddress(e.target.value)}
+                        placeholder="Jl. Soekarno Hatta No. 123, Bandung..."
+                        className="w-full rounded-lg border border-slate-200 px-3 py-2 text-xs"
+                      />
+                    </div>
                     <button
                       type="submit"
                       disabled={savingContact}
@@ -2333,15 +2458,15 @@ export default function ContactsAndSalesPage() {
                     </div>
                   </div>
                   <div className="rounded-xl border border-gray-200 p-4 dark:border-neutral-800">
-                    <div className="mb-2 text-xs text-gray-500">Label / Tags</div>
+                    <div className="mb-2 text-xs text-gray-500">Grup</div>
                     <div className="flex flex-wrap gap-1.5">
                       {selectedContact.tags.length === 0 ? (
-                        <span className="text-xs text-gray-400">Belum ada label</span>
+                        <span className="text-xs text-gray-400">Tanpa Grup (-)</span>
                       ) : (
                         selectedContact.tags.map((t) => (
                           <span
                             key={t}
-                            className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-700 dark:bg-neutral-800 dark:text-neutral-300"
+                            className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
                           >
                             {t}
                           </span>
@@ -2481,39 +2606,105 @@ export default function ContactsAndSalesPage() {
                 </div>
               </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">
-                  Grup Kontak (Opsional)
-                </label>
-                <select
-                  value={newGroupMode === 'new' ? '__NEW__' : newGroup}
-                  onChange={(e) => {
-                    if (e.target.value === '__NEW__') {
-                      setNewGroupMode('new');
-                      setNewGroup('');
-                    } else {
-                      setNewGroupMode('select');
-                      setNewGroup(e.target.value);
-                    }
-                  }}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 dark:border-neutral-700 dark:bg-neutral-800"
-                >
-                  <option value="">-- Tanpa Grup / Pilih Grup --</option>
-                  {groupEntries.map(([gName, count]) => (
-                    <option key={gName} value={gName}>
-                      {gName} ({count})
-                    </option>
-                  ))}
-                  <option value="__NEW__">+ Buat Grup Baru...</option>
-                </select>
-                {newGroupMode === 'new' && (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Region / Wilayah (Opsional)
+                  </label>
                   <input
-                    placeholder="Ketik nama grup baru (misal: Agen VIP)"
+                    placeholder="Misal: Jawa Barat, Jabodetabek"
+                    value={newRegion}
+                    onChange={(e) => setNewRegion(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-slate-700">
+                    Grup Kontak (Bisa &gt; 1)
+                  </label>
+                  <select
+                    value={newGroupMode === 'new' ? '__NEW__' : ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === '__NEW__') {
+                        setNewGroupMode('new');
+                        setNewGroup('');
+                      } else if (val) {
+                        setNewGroupMode('select');
+                        if (!newGroups.includes(val)) {
+                          setNewGroups((prev) => [...prev, val]);
+                        }
+                      }
+                    }}
+                    className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 dark:border-neutral-700 dark:bg-neutral-800"
+                  >
+                    <option value="">+ Pilih Grup (Bisa &gt; 1)...</option>
+                    {groupEntries.map(([gName, count]) => (
+                      <option key={gName} value={gName}>
+                        {gName} ({count})
+                      </option>
+                    ))}
+                    <option value="__NEW__">+ Buat Grup Baru (pisah ;)...</option>
+                  </select>
+                </div>
+              </div>
+              {newGroupMode === 'new' && (
+                <div className="flex gap-2">
+                  <input
+                    placeholder="Ketik grup baru (pisah ; misal: Agen Besar; VIP)"
                     value={newGroup}
                     onChange={(e) => setNewGroup(e.target.value)}
-                    className="mt-2 w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
                   />
-                )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const parsed = newGroup
+                        .split(';')
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                      if (parsed.length > 0) {
+                        setNewGroups((prev) => Array.from(new Set([...prev, ...parsed])));
+                      }
+                      setNewGroup('');
+                      setNewGroupMode('select');
+                    }}
+                    className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
+                  >
+                    Tambah
+                  </button>
+                </div>
+              )}
+              {newGroups.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {newGroups.map((g) => (
+                    <span
+                      key={g}
+                      className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700"
+                    >
+                      {g}
+                      <button
+                        type="button"
+                        onClick={() => setNewGroups((prev) => prev.filter((x) => x !== g))}
+                        className="text-emerald-600 hover:text-rose-600"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-slate-700">
+                  Alamat Lengkap (Opsional)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="Jl. Soekarno Hatta No. 123, Bandung..."
+                  value={newAddress}
+                  onChange={(e) => setNewAddress(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-neutral-700 dark:bg-neutral-800"
+                />
               </div>
             </div>
             <div className="mt-5 flex justify-end gap-2">
