@@ -197,6 +197,38 @@ export default function BroadcastsPage() {
 
   useEffect(() => {
     void loadData();
+    if (typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      const rawDraft = sessionStorage.getItem('crm_advisor_broadcast_draft');
+      if (sp.get('fromAdvisor') === '1' && rawDraft) {
+        try {
+          const draft = JSON.parse(rawDraft) as {
+            name?: string;
+            segmentMode?: TargetMode;
+            segmentTags?: string[];
+            temperature?: 'hot' | 'warm' | 'cold';
+            draftMessage?: string;
+          };
+          setShowWizard(true);
+          setStep(1);
+          if (draft.name) setName(draft.name);
+          if (draft.segmentMode) setTargetMode(draft.segmentMode);
+          if (Array.isArray(draft.segmentTags) && draft.segmentTags.length > 0) {
+            setSelectedTags(draft.segmentTags);
+            if (!draft.segmentMode) setTargetMode('tags');
+          }
+          if (draft.temperature) {
+            setTemperature(draft.temperature);
+            if (!draft.segmentMode) setTargetMode('lead_temperature');
+          }
+          if (draft.draftMessage) setMessage(draft.draftMessage);
+        } catch {
+          // ignore malformed draft
+        } finally {
+          sessionStorage.removeItem('crm_advisor_broadcast_draft');
+        }
+      }
+    }
   }, []);
 
   const buildTargetFilter = (): TargetAudienceFilter => ({

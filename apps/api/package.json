@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:migrate": "tsx src/database/migrate.ts",
     "db:seed": "tsx src/database/seed.ts",
-    "test": "tsc -p tsconfig.json && node --test dist/test/rls-isolation.spec.js dist/test/unit/fase2.unit.spec.js dist/test/integration/fase2.integration.spec.js dist/test/integration/fase3a.integration.spec.js",
+    "test": "tsc -p tsconfig.json && node --test dist/test/rls-isolation.spec.js dist/test/unit/fase2.unit.spec.js dist/test/integration/fase2.integration.spec.js dist/test/integration/fase3a.integration.spec.js dist/test/integration/ai-advisor.integration.spec.js",
     "test:rls": "tsx --test test/rls-isolation.spec.ts"
   },
   "dependencies": {

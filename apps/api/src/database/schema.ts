@@ -585,3 +585,49 @@ export const auditLogs = pgTable('audit_logs', {
   metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
+
+export const tenantAiProfiles = pgTable('tenant_ai_profiles', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  advisorEnabled: boolean('advisor_enabled').notNull().default(false),
+  onboardingDismissed: boolean('onboarding_dismissed').notNull().default(false),
+  industry: text('industry'),
+  businessModel: varchar('business_model', { length: 16 }).notNull().default('B2C'),
+  flagshipProducts: text('flagship_products'),
+  reorderCycleDays: integer('reorder_cycle_days').notNull().default(30),
+  priorityGoals: jsonb('priority_goals').$type<string[]>().notNull().default(['repeat_order', 'cold_leads']),
+  brandTone: varchar('brand_tone', { length: 16 }).notNull().default('warm'),
+  businessGuardrails: text('business_guardrails'),
+  analysisSchedule: varchar('analysis_schedule', { length: 24 }).notNull().default('daily_morning'),
+  monthlyAdvisorTokenCap: integer('monthly_advisor_token_cap'),
+  lastAnalyzedAt: timestamp('last_analyzed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const aiRecommendations = pgTable('ai_recommendations', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  category: varchar('category', { length: 40 }).notNull(),
+  priority: varchar('priority', { length: 16 }).notNull().default('medium'),
+  title: varchar('title', { length: 200 }).notNull(),
+  reasoning: text('reasoning').notNull(),
+  targetSummary: text('target_summary').notNull(),
+  recommendedTiming: text('recommended_timing').notNull(),
+  suggestedActionType: varchar('suggested_action_type', { length: 40 }).notNull(),
+  suggestedActionPayload: jsonb('suggested_action_payload')
+    .$type<Record<string, unknown>>()
+    .notNull()
+    .default({}),
+  signalFingerprint: varchar('signal_fingerprint', { length: 120 }).notNull(),
+  status: varchar('status', { length: 24 }).notNull().default('unread'),
+  snoozedUntil: timestamp('snoozed_until', { withTimezone: true }),
+  toastShownAt: timestamp('toast_shown_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});

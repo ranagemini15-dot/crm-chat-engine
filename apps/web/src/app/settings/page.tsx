@@ -1,9 +1,28 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { Bot, Building2, Clock, KeyRound, Pencil, Plus, Save, Trash2, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bot,
+  Building2,
+  Clock,
+  KeyRound,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
+import { useUiFeedback } from '@/components/UiFeedback';
+import {
+  AiAdvisorProfileData,
+  AiStrategistOnboardingModal,
+  TokenQuotaInfo,
+} from '@/components/AiAdvisorModal';
 import { apiFetch } from '@/lib/api';
 
 interface MeResponse {
@@ -61,6 +80,7 @@ interface QuotaUsageItem {
 }
 
 export default function SettingsPage() {
+  const { confirmDialog, toast, alertDialog } = useUiFeedback();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [quotaItems, setQuotaItems] = useState<QuotaUsageItem[]>([]);
   const [timezone, setTimezone] = useState('Asia/Jakarta');
@@ -84,16 +104,28 @@ export default function SettingsPage() {
   const [profileSaving, setProfileSaving] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState('');
+  const [advisorProfile, setAdvisorProfile] = useState<AiAdvisorProfileData | null>(null);
+  const [tokenQuota, setTokenQuota] = useState<TokenQuotaInfo | null>(null);
+  const [showAdvisorModal, setShowAdvisorModal] = useState(false);
+  const [advisorAnalyzing, setAdvisorAnalyzing] = useState(false);
+  const [advisorToggling, setAdvisorToggling] = useState(false);
 
   const loadSettingsData = async () => {
-    const [meRes, settingsRes, botsRes, quotaRes] = await Promise.all([
+    const [meRes, settingsRes, botsRes, quotaRes, advisorRes] = await Promise.all([
       apiFetch<MeResponse>('/auth/me'),
       apiFetch<SettingsResponse>('/settings'),
       apiFetch<BotToggleItem[]>('/bots').catch(() => []),
       apiFetch<{ items: QuotaUsageItem[] }>('/dashboard/quota-usage').catch(() => ({ items: [] })),
+      apiFetch<{ profile: AiAdvisorProfileData; tokenQuota: TokenQuotaInfo }>('/ai-advisor/profile').catch(
+        () => null,
+      ),
     ]);
     setMe(meRes);
     setQuotaItems(quotaRes.items ?? []);
+    if (advisorRes) {
+      setAdvisorProfile(advisorRes.profile);
+      setTokenQuota(advisorRes.tokenQuota);
+    }
     if (settingsRes?.timezone) setTimezone(settingsRes.timezone);
     if (settingsRes?.businessHours) {
       setStartHour(settingsRes.businessHours.startHour ?? 8);
@@ -243,6 +275,36 @@ export default function SettingsPage() {
         });
         setAiKeys(res.aiKeys);
         setNotice('API Key AI baru berhasil ditambahkan dan diaktifkan.');
+        setShowKeyForm(false);
+        setEditingKeyId(null);
+        setKeyLabel('');
+        setKeySecret('');
+
+        if (!advisorProfile?.advisorEnabled && !advisorProfile?.onboardingDismissed) {
+          const accepted = await confirmDialog({
+            title: 'Aktifkan AI CRM Strategist?',
+            message:
+              'API Key AI berhasil tersimpan. Ingin dibantu Agen AI CRM Strategist untuk memberi saran kapan harus campaign dan kapan harus maintenance pelanggan perusahaan Anda?',
+            confirmLabel: 'Ya, Siapkan Agen AI',
+            cancelLabel: 'Nanti Saja',
+            danger: false,
+          });
+          if (accepted) {
+            setShowAdvisorModal(true);
+          } else {
+            const dismissed = await apiFetch<{
+              profile: AiAdvisorProfileData;
+              tokenQuota: TokenQuotaInfo;
+            }>('/ai-advisor/profile', {
+              method: 'PUT',
+              body: JSON.stringify({ onboardingDismissed: true }),
+            }).catch(() => null);
+            if (dismissed) {
+              setAdvisorProfile(dismissed.profile);
+            }
+          }
+          return;
+        }
       }
       setShowKeyForm(false);
       setEditingKeyId(null);
@@ -689,6 +751,181 @@ export default function SettingsPage() {
           </div>
         </div>
 
+        {/* AI CRM Strategist (Proactive Advisor) */}
+        <div className="rounded-xl border border-slate-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
+                <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+              </div>
+              <div>
+                <h3 className="font-semibold text-slate-900">AI CRM Strategist</h3>
+                <p className="text-xs text-slate-500">
+                  Penasihat proaktif jadwal campaign &amp; maintenance pelanggan.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={advisorToggling}
+              onClick={async () => {
+                if (!advisorProfile?.industry && !advisorProfile?.advisorEnabled) {
+                  setShowAdvisorModal(true);
+                  return;
+                }
+                setAdvisorToggling(true);
+                try {
+                  const res = await apiFetch<{
+                    profile: AiAdvisorProfileData;
+                    tokenQuota: TokenQuotaInfo;
+                  }>('/ai-advisor/profile', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                      advisorEnabled: !advisorProfile?.advisorEnabled,
+                    }),
+                  });
+                  setAdvisorProfile(res.profile);
+                  setTokenQuota(res.tokenQuota);
+                  toast(
+                    res.profile.advisorEnabled
+                      ? 'AI CRM Strategist diaktifkan.'
+                      : 'AI CRM Strategist dinonaktifkan.',
+                    'success',
+                  );
+                } catch (err) {
+                  toast(err instanceof Error ? err.message : 'Gagal mengubah status.', 'error');
+                } finally {
+                  setAdvisorToggling(false);
+                }
+              }}
+              className={`rounded-full px-3 py-1 text-xs font-semibold transition ${
+                advisorProfile?.advisorEnabled
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+              }`}
+            >
+              {advisorProfile?.advisorEnabled ? 'Aktif' : 'Nonaktif'}
+            </button>
+          </div>
+
+          <div className="mt-4 space-y-3 rounded-xl border border-slate-100 bg-slate-50/70 p-4 text-xs">
+            <div className="flex justify-between">
+              <span className="text-slate-500">Bidang Usaha</span>
+              <span className="font-semibold text-slate-800">
+                {advisorProfile?.industry || 'Belum diatur'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Siklus Repeat Order</span>
+              <span className="font-semibold text-slate-800 tabular-nums">
+                {advisorProfile?.reorderCycleDays ?? 30} hari
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">Analisa Terakhir</span>
+              <span className="font-medium text-slate-700">
+                {advisorProfile?.lastAnalyzedAt
+                  ? new Date(advisorProfile.lastAnalyzedAt).toLocaleString('id-ID')
+                  : 'Belum pernah dijalankan'}
+              </span>
+            </div>
+          </div>
+
+          {tokenQuota && (
+            <div className="mt-4 space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-slate-600">Ketersediaan Token AI Bulanan</span>
+                <span className="font-semibold text-slate-900 tabular-nums">
+                  {tokenQuota.remaining.toLocaleString('id-ID')} tersisa ({100 - tokenQuota.usedPct}%)
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  style={{ width: `${Math.min(100, tokenQuota.usedPct)}%` }}
+                  className={`h-full rounded-full transition-all ${
+                    tokenQuota.isExhausted
+                      ? 'bg-rose-500'
+                      : tokenQuota.isLowToken
+                        ? 'bg-amber-500'
+                        : 'bg-blue-600'
+                  }`}
+                />
+              </div>
+              {(tokenQuota.isExhausted || tokenQuota.isLowToken) && (
+                <div
+                  className={`mt-2 flex items-center gap-2 rounded-lg px-3 py-2 text-[11px] font-medium ${
+                    tokenQuota.isExhausted
+                      ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+                      : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                  }`}
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>
+                    {tokenQuota.isExhausted
+                      ? 'Kuota token AI habis. Hubungi admin atau naikkan batas kuota agar analisa berjalan kembali.'
+                      : 'Kuota token AI hampir habis (<20%). Pertimbangkan menaikkan batas kuota.'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAdvisorModal(true)}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
+              {advisorProfile?.industry ? 'Ubah Profil Bisnis' : 'Siapkan Agen AI'}
+            </button>
+            <button
+              type="button"
+              disabled={advisorAnalyzing || !advisorProfile?.advisorEnabled}
+              onClick={async () => {
+                setAdvisorAnalyzing(true);
+                try {
+                  const res = await apiFetch<{
+                    queued?: boolean;
+                    skippedReason?: string;
+                    createdCount?: number;
+                  }>('/ai-advisor/analyze-now', { method: 'POST' });
+                  if (res.skippedReason) {
+                    await alertDialog({
+                      title: 'Analisa Strategis Dilewati',
+                      message: res.skippedReason,
+                      variant: 'info',
+                    });
+                  } else {
+                    toast(
+                      res.createdCount
+                        ? `${res.createdCount} saran strategis baru berhasil dibuat!`
+                        : 'Analisa strategis selesai dijalankan.',
+                      'success',
+                    );
+                  }
+                  await loadSettingsData();
+                } catch (err) {
+                  await alertDialog({
+                    title: 'Gagal Menjalankan Analisa',
+                    message: err instanceof Error ? err.message : 'Terjadi kesalahan saat analisa.',
+                    variant: 'warning',
+                  });
+                } finally {
+                  setAdvisorAnalyzing(false);
+                }
+              }}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${advisorAnalyzing ? 'animate-spin' : ''}`}
+                strokeWidth={1.75}
+              />
+              {advisorAnalyzing ? 'Menganalisa...' : 'Analisa Sekarang'}
+            </button>
+          </div>
+        </div>
+
         {/* Profil & Kuota */}
         <div className="space-y-6">
           <div className="rounded-xl border border-gray-200 bg-white p-6 shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
@@ -756,6 +993,16 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+
+      <AiStrategistOnboardingModal
+        open={showAdvisorModal}
+        initialProfile={advisorProfile}
+        onClose={() => setShowAdvisorModal(false)}
+        onSaved={(savedProfile) => {
+          setAdvisorProfile(savedProfile);
+          toast('Profil AI CRM Strategist berhasil disimpan & diaktifkan.', 'success');
+        }}
+      />
     </AppShell>
   );
 }

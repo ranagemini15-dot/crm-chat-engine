@@ -7,6 +7,7 @@ import {
   type RequestWithTenant,
 } from './common/tenant-context.middleware';
 import { DatabaseModule } from './database/database.module';
+import { AiAdvisorModule } from './modules/ai-advisor/ai-advisor.module';
 import { AiBotsModule } from './modules/ai-bots/ai-bots.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { BroadcastsModule } from './modules/broadcasts/broadcasts.module';
@@ -45,6 +46,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     KnowledgeModule,
     InboxModule,
     AiBotsModule,
+    AiAdvisorModule,
     MessagingModule,
     ChannelsModule,
     BroadcastsModule,

@@ -91,6 +91,7 @@ export default function InboxPage() {
   const [qrText, setQrText] = useState('');
   const [mediaSending, setMediaSending] = useState(false);
   const [trainNotice, setTrainNotice] = useState('');
+  const [targetContactId, setTargetContactId] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -109,6 +110,28 @@ export default function InboxPage() {
       if (bRole) setBotRoleFilter(bRole);
       if (bName) setBotNameFilter(bName);
       if (chIds.length > 0) setChannelIdsFilter(chIds);
+      const advisorContactId = sp.get('contactId');
+      if (advisorContactId) setTargetContactId(advisorContactId);
+      const rawInboxDraft = sessionStorage.getItem('crm_advisor_inbox_draft');
+      if (rawInboxDraft) {
+        try {
+          const parsed = JSON.parse(rawInboxDraft) as {
+            contactId?: string;
+            draftMessage?: string;
+          };
+          if (parsed.contactId && !advisorContactId) {
+            setTargetContactId(parsed.contactId);
+          }
+          if (parsed.draftMessage) {
+            setReplyText(parsed.draftMessage);
+            setComposerTab('reply');
+          }
+        } catch {
+          // ignore
+        } finally {
+          sessionStorage.removeItem('crm_advisor_inbox_draft');
+        }
+      }
     }
     void apiFetch<Array<{ id: string; fullName: string; isActive: boolean }>>('/users')
       .then((list) => setAgents(list.filter((u) => u.isActive)))
@@ -122,6 +145,14 @@ export default function InboxPage() {
     const q = activeFilter === 'all' ? '' : `?filter=${activeFilter}`;
     const res = await apiFetch<ConversationItem[]>(`/inbox/conversations${q}`);
     setConversations(res);
+    if (targetContactId) {
+      const matched = res.find((c) => c.contactId === targetContactId);
+      if (matched) {
+        setSelected(matched);
+        setTargetContactId(null);
+        return;
+      }
+    }
     if (!selected && res.length > 0) {
       setSelected(res[0]);
     }

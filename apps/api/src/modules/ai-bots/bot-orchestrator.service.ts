@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import {
@@ -28,6 +28,7 @@ import {
   waChannels,
 } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
+import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
 import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
@@ -76,6 +77,7 @@ export class BotOrchestratorService {
     private readonly inboxGateway: InboxGateway,
     private readonly cryptoService: CryptoService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly aiAdvisorService?: AiAdvisorService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -1106,6 +1108,10 @@ export class BotOrchestratorService {
           .join(' -> ')
       : '';
 
+    const advisorEnrichment = this.aiAdvisorService
+      ? await this.aiAdvisorService.getPromptEnrichmentForBots(params.tenantId).catch(() => '')
+      : '';
+
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
@@ -1113,6 +1119,7 @@ export class BotOrchestratorService {
       userMessage: params.userText,
       contextChunks: [
         companyContactChunk,
+        ...(advisorEnrichment ? [advisorEnrichment] : []),
         ...(activeOrderFlow
           ? [
               `Alur Order WhatsApp Flow (${activeOrderFlow.name}): Langkah formulir: ${flowStepsSummary || 'Formulir standar'}. Panggil start_order_whatsapp_flow HANYA JIKA pesanan pelanggan standar dan sesuai langkah/opsi formulir tersebut. JIKA pelanggan meminta hal di luar formulir (misal nego harga/diskon grosir, custom order/cetak nama, syarat pembayaran khusus, atau produk tidak ada di opsi formulir), JANGAN pindah ke Flow — gunakan record_customer_order (set needsManagerApproval: true jika butuh persetujuan pengelola) atau request_human_handover.`,

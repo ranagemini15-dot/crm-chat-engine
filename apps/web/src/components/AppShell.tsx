@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { io } from 'socket.io-client';
 import {
   Award,
   BarChart3,
@@ -32,12 +33,27 @@ import {
   ShieldCheck,
   ShoppingBag,
   Smartphone,
+  Sparkles,
   Sun,
   Users,
   Workflow,
   X,
 } from 'lucide-react';
-import { apiFetch, clearAuthSession, getAuthToken, getStoredUser, type StoredUser } from '@/lib/api';
+import {
+  API_BASE_URL,
+  apiFetch,
+  clearAuthSession,
+  getAuthToken,
+  getStoredUser,
+  type StoredUser,
+} from '@/lib/api';
+import { AiActionCenterDrawer } from '@/components/AiActionCenterDrawer';
+import {
+  AiAdvisorChatModal,
+  type AiRecommendationItem,
+  type TokenQuotaInfo,
+} from '@/components/AiAdvisorModal';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { findHelpTopicByRoute, HELP_TOPICS } from '@/lib/help-manual';
 
 interface NavItem {
@@ -99,6 +115,7 @@ export function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const { toast } = useUiFeedback();
   const [user, setUser] = useState<StoredUser | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -114,6 +131,47 @@ export function AppShell({
     shortId?: string;
     logoUrl?: string;
   } | null>(null);
+  const [advisorDrawerOpen, setAdvisorDrawerOpen] = useState(false);
+  const [advisorChatOpen, setAdvisorChatOpen] = useState(false);
+  const [advisorItems, setAdvisorItems] = useState<AiRecommendationItem[]>([]);
+  const [advisorUnreadCount, setAdvisorUnreadCount] = useState(0);
+  const [advisorQuota, setAdvisorQuota] = useState<TokenQuotaInfo | null>(null);
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorAnalyzing, setAdvisorAnalyzing] = useState(false);
+
+  const loadAdvisorData = useCallback(
+    async (allowToast = false) => {
+      setAdvisorLoading(true);
+      try {
+        const [recRes, profRes] = await Promise.all([
+          apiFetch<{
+            items: AiRecommendationItem[];
+            unreadCount: number;
+            pendingToast?: AiRecommendationItem | null;
+          }>('/ai-advisor/recommendations').catch(() => null),
+          apiFetch<{ tokenQuota: TokenQuotaInfo }>('/ai-advisor/profile').catch(() => null),
+        ]);
+        if (recRes) {
+          setAdvisorItems(recRes.items ?? []);
+          setAdvisorUnreadCount(recRes.unreadCount ?? 0);
+          if (allowToast && recRes.pendingToast) {
+            const pending = recRes.pendingToast;
+            toast(`Saran AI Strategist: ${pending.title}`, 'info');
+            void apiFetch(`/ai-advisor/recommendations/${pending.id}/status`, {
+              method: 'PATCH',
+              body: JSON.stringify({ markToastShown: true }),
+            }).catch(() => null);
+          }
+        }
+        if (profRes?.tokenQuota) {
+          setAdvisorQuota(profRes.tokenQuota);
+        }
+      } finally {
+        setAdvisorLoading(false);
+      }
+    },
+    [toast],
+  );
 
   useEffect(() => {
     const token = getAuthToken();
@@ -174,10 +232,32 @@ export function AppShell({
       }
     };
     window.addEventListener('crm-tenant-updated', onTenantUpdated);
+
+    void loadAdvisorData(true);
+
+    const wsUrl = API_BASE_URL.replace(/\/api\/v1\/?$/, '');
+    const socket = io(wsUrl, {
+      auth: { token },
+      transports: ['websocket', 'polling'],
+    });
+    socket.on('advisor:new_recommendation', (payload?: { id?: string; title?: string }) => {
+      if (payload?.title) {
+        toast(`Saran AI Baru: ${payload.title}`, 'info');
+      }
+      if (payload?.id) {
+        void apiFetch(`/ai-advisor/recommendations/${payload.id}/status`, {
+          method: 'PATCH',
+          body: JSON.stringify({ markToastShown: true }),
+        }).catch(() => null);
+      }
+      void loadAdvisorData(false);
+    });
+
     return () => {
       window.removeEventListener('crm-tenant-updated', onTenantUpdated);
+      socket.disconnect();
     };
-  }, [router]);
+  }, [router, loadAdvisorData, toast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -481,6 +561,43 @@ export function AppShell({
                 <Moon className="h-4 w-4" strokeWidth={1.75} />
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => setAdvisorDrawerOpen(true)}
+              title="Saran Strategis AI (Action Center)"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-blue-600 transition hover:bg-blue-50"
+            >
+              <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+              {advisorUnreadCount > 0 && (
+                <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                  {advisorUnreadCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAdvisorChatOpen(true)}
+              title={
+                advisorQuota?.isExhausted
+                  ? 'Tanya AI CRM Strategist (Kuota Token Habis!)'
+                  : advisorQuota?.isLowToken
+                    ? 'Tanya AI CRM Strategist (Kuota Token Menipis)'
+                    : 'Tanya AI CRM Strategist'
+              }
+              className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            >
+              <Bot className="h-4 w-4 text-blue-600" strokeWidth={1.75} />
+              <span className="hidden md:inline">AI Advisor</span>
+              {(advisorQuota?.isExhausted || advisorQuota?.isLowToken) && (
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    advisorQuota.isExhausted ? 'bg-rose-500' : 'bg-amber-500'
+                  }`}
+                />
+              )}
+            </button>
+
             <Link
               href="/inbox?filter=handover"
               title="Notifikasi Handover & Nomor Offline"
@@ -735,6 +852,51 @@ export function AppShell({
           </div>
         );
       })()}
+
+      <AiActionCenterDrawer
+        open={advisorDrawerOpen}
+        onClose={() => setAdvisorDrawerOpen(false)}
+        recommendations={advisorItems}
+        loading={advisorLoading}
+        analyzing={advisorAnalyzing}
+        onAnalyzeNow={async () => {
+          setAdvisorAnalyzing(true);
+          try {
+            const res = await apiFetch<{ skippedReason?: string; createdCount?: number }>(
+              '/ai-advisor/analyze-now',
+              { method: 'POST' },
+            );
+            if (res.skippedReason) {
+              toast(res.skippedReason, 'info');
+            } else {
+              toast(
+                res.createdCount
+                  ? `${res.createdCount} saran strategis baru dibuat.`
+                  : 'Analisa strategis selesai.',
+                'success',
+              );
+            }
+            await loadAdvisorData(false);
+          } catch (err) {
+            toast(err instanceof Error ? err.message : 'Gagal menjalankan analisa.', 'error');
+          } finally {
+            setAdvisorAnalyzing(false);
+          }
+        }}
+        onRefresh={() => loadAdvisorData(false)}
+      />
+
+      <AiAdvisorChatModal
+        open={advisorChatOpen}
+        onClose={() => setAdvisorChatOpen(false)}
+        recommendations={advisorItems}
+        tokenQuota={advisorQuota}
+        onQuotaUpdated={(nextQuota) => setAdvisorQuota(nextQuota)}
+        onOpenActionCenter={() => {
+          setAdvisorChatOpen(false);
+          setAdvisorDrawerOpen(true);
+        }}
+      />
     </div>
   );
 }

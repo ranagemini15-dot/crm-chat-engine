@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   Bot,
   Check,
   Code2,
@@ -13,8 +14,10 @@ import {
   Plus,
   RefreshCw,
   Smartphone,
+  Sparkles,
   Users,
 } from 'lucide-react';
+import type { AiRecommendationItem } from '@/components/AiAdvisorModal';
 import { AppShell } from '@/components/AppShell';
 import {
   CardSectionHeader,
@@ -80,10 +83,11 @@ export default function DashboardPage() {
   const [copiedKey, setCopiedKey] = useState(false);
   const [userName, setUserName] = useState('Admin');
   const [retryingId, setRetryingId] = useState<string | null>(null);
+  const [advisorRecs, setAdvisorRecs] = useState<AiRecommendationItem[]>([]);
 
   const loadSummary = async () => {
     try {
-      const [res, botsRes, meRes] = await Promise.all([
+      const [res, botsRes, meRes, recRes] = await Promise.all([
         apiFetch<DashboardSummary>('/dashboard/summary'),
         apiFetch<Array<{ botRole: string; displayName?: string | null; isActive: boolean }>>(
           '/bots',
@@ -91,11 +95,15 @@ export default function DashboardPage() {
         apiFetch<{ tenant?: { apiKeyPrefix?: string; timezone?: string } | null }>('/auth/me').catch(
           () => null,
         ),
+        apiFetch<{ items: AiRecommendationItem[] }>('/ai-advisor/recommendations?status=unread').catch(
+          () => null,
+        ),
       ]);
       setData(res);
       setBots(botsRes);
       if (meRes?.tenant?.apiKeyPrefix) setApiKeyPrefix(meRes.tenant.apiKeyPrefix);
       if (meRes?.tenant?.timezone) setTimezone(meRes.tenant.timezone);
+      if (recRes?.items) setAdvisorRecs(recRes.items.slice(0, 2));
     } catch {
       // Handled gracefully
     }
@@ -545,6 +553,96 @@ export default function DashboardPage() {
             )}
           </div>
         </div>
+
+        {/* Kartu Ringkas Rekomendasi Strategis AI */}
+        {advisorRecs.length > 0 && (
+          <div className="overflow-hidden rounded-xl border border-blue-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <CardSectionHeader
+              title="Rekomendasi Strategis AI"
+              subtitle="Saran proaktif berbasis data pelanggan & pipeline terbaru"
+              right={
+                <Link
+                  href="/settings"
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:text-blue-700"
+                >
+                  <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Kelola Strategist
+                </Link>
+              }
+            />
+            <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2">
+              {advisorRecs.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="flex flex-col justify-between rounded-xl border border-slate-200/80 bg-slate-50/50 p-4"
+                >
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          rec.priority === 'high'
+                            ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-600/15'
+                            : 'bg-blue-50 text-blue-700 ring-1 ring-blue-600/15'
+                        }`}
+                      >
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            rec.priority === 'high' ? 'bg-rose-500' : 'bg-blue-500'
+                          }`}
+                        />
+                        {rec.priority === 'high' ? 'Prioritas Tinggi' : 'Disarankan'}
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500">
+                        {rec.recommendedTiming}
+                      </span>
+                    </div>
+                    <h4 className="mt-2 text-sm font-semibold text-slate-900">{rec.title}</h4>
+                    <p className="mt-1 line-clamp-2 text-xs text-slate-600">{rec.reasoning}</p>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-200/70 pt-3">
+                    <span className="text-[11px] font-medium text-slate-500">
+                      {rec.targetSummary}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (rec.suggestedActionType === 'create_broadcast') {
+                          sessionStorage.setItem(
+                            'crm_advisor_broadcast_draft',
+                            JSON.stringify({
+                              name: rec.title.slice(0, 60),
+                              segmentMode: rec.suggestedActionPayload?.segmentMode,
+                              segmentTags: rec.suggestedActionPayload?.segmentTags,
+                              temperature: rec.suggestedActionPayload?.temperature,
+                              draftMessage: rec.suggestedActionPayload?.draftMessage,
+                            }),
+                          );
+                          window.location.href = '/broadcasts?fromAdvisor=1';
+                        } else if (rec.suggestedActionType === 'open_live_chat') {
+                          sessionStorage.setItem(
+                            'crm_advisor_inbox_draft',
+                            JSON.stringify({
+                              contactId: rec.suggestedActionPayload?.contactId,
+                              draftMessage: rec.suggestedActionPayload?.draftMessage,
+                            }),
+                          );
+                          const cid = rec.suggestedActionPayload?.contactId;
+                          window.location.href = cid ? `/inbox?contactId=${cid}` : '/inbox';
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                    >
+                      {rec.suggestedActionType === 'create_broadcast'
+                        ? 'Buat Draft Broadcast'
+                        : 'Follow-up Chat'}
+                      <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </AppShell>
   );
