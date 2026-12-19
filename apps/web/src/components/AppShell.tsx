@@ -339,16 +339,31 @@ export function AppShell({
           collapsed ? 'w-[72px]' : 'w-[248px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
-        <div className="flex h-14 items-center justify-between border-b border-slate-800/80 px-4">
-          <Link href="/" className="flex items-center gap-2.5 overflow-hidden">
+        <div
+          className={`flex h-14 items-center border-b border-slate-800/80 ${
+            collapsed ? 'justify-center gap-1 px-1.5' : 'justify-between px-4'
+          }`}
+        >
+          <Link
+            href="/"
+            className={`flex items-center ${
+              collapsed ? 'shrink-0' : 'min-w-0 gap-2.5 overflow-hidden'
+            }`}
+          >
             {tenantInfo?.logoUrl ? (
               <img
                 src={tenantInfo.logoUrl}
                 alt={tenantInfo.name}
-                className="h-8 w-8 shrink-0 rounded-lg border border-slate-700 object-cover"
+                className={`${
+                  collapsed ? 'h-7 w-7' : 'h-8 w-8'
+                } shrink-0 rounded-lg border border-slate-700 object-cover`}
               />
             ) : (
-              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600 font-heading text-xs font-bold uppercase text-white">
+              <span
+                className={`flex ${
+                  collapsed ? 'h-7 w-7 text-[11px]' : 'h-8 w-8 text-xs'
+                } shrink-0 items-center justify-center rounded-lg bg-emerald-600 font-heading font-bold uppercase text-white`}
+              >
                 {(tenantInfo?.name || 'CRM')
                   .split(' ')
                   .filter(Boolean)
@@ -372,7 +387,9 @@ export function AppShell({
             type="button"
             onClick={toggleCollapsed}
             title={collapsed ? 'Perluas Sidebar' : 'Lipat Sidebar'}
-            className="hidden rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-800 hover:text-white lg:inline-flex"
+            className={`hidden shrink-0 rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white lg:inline-flex ${
+              collapsed ? 'p-1' : 'p-1.5'
+            }`}
           >
             {collapsed ? (
               <ChevronRight className="h-4 w-4" strokeWidth={1.75} />
