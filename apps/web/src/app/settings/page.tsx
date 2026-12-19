@@ -614,7 +614,7 @@ export default function SettingsPage() {
                 <button
                   type="submit"
                   disabled={profileSaving}
-                  className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   <Save className="h-4 w-4" />
                   {profileSaving ? 'Menyimpan...' : 'Simpan Profil Perusahaan'}
@@ -701,7 +701,7 @@ export default function SettingsPage() {
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-2.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
             >
               <Save className="h-4 w-4" />
               {saving ? 'Menyimpan...' : 'Simpan Jam Kerja'}
@@ -726,7 +726,7 @@ export default function SettingsPage() {
                 setKeySecret('');
                 setShowKeyForm(!showKeyForm);
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
             >
               <Plus className="h-3.5 w-3.5" />
               {showKeyForm ? 'Tutup' : 'Tambah Key'}
@@ -762,7 +762,7 @@ export default function SettingsPage() {
               <button
                 type="submit"
                 disabled={keySaving}
-                className="w-full rounded-lg bg-emerald-600 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="w-full rounded-lg bg-primary py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
               >
                 {keySaving ? 'Menyimpan...' : editingKeyId ? 'Simpan Perubahan' : 'Simpan & Aktifkan Key'}
               </button>
@@ -857,7 +857,7 @@ export default function SettingsPage() {
                     onClick={() => handleToggleBot(bot)}
                     className={`rounded-full px-3 py-1 text-xs font-semibold ${
                       bot.isActive
-                        ? 'bg-emerald-600 text-white'
+                        ? 'bg-primary text-white'
                         : 'bg-gray-200 text-gray-600 hover:bg-gray-300'
                     }`}
                   >

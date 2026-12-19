@@ -52,7 +52,7 @@ export default function RegisterTenantPage() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
       <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
         <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-600 text-white">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary text-white">
             <Building2 className="h-5 w-5" />
           </div>
           <div>
@@ -125,7 +125,7 @@ export default function RegisterTenantPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full rounded-xl bg-emerald-600 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            className="w-full rounded-xl bg-primary py-2.5 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
           >
             {loading ? 'Membuat Workspace...' : 'Daftar & Mulai Sekarang'}
           </button>

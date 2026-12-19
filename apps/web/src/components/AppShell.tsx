@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
@@ -335,12 +336,12 @@ export function AppShell({
 
       {/* Fixed Left Sidebar (Dark Slate #0F172A + Emerald Accent) */}
       <aside
-        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-slate-800/90 bg-slate-950 text-slate-300 transition-all duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 lg:translate-x-0 ${
           collapsed ? 'w-[72px]' : 'w-[248px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
         <div
-          className={`flex h-14 items-center border-b border-slate-800/80 ${
+          className={`flex h-14 items-center border-b border-sidebar-border ${
             collapsed ? 'justify-center gap-1 px-1.5' : 'justify-between px-4'
           }`}
         >
@@ -356,13 +357,13 @@ export function AppShell({
                 alt={tenantInfo.name}
                 className={`${
                   collapsed ? 'h-7 w-7' : 'h-8 w-8'
-                } shrink-0 rounded-lg border border-slate-700 object-cover`}
+                } shrink-0 rounded-lg border border-sidebar-border object-cover`}
               />
             ) : (
               <span
                 className={`flex ${
                   collapsed ? 'h-7 w-7 text-[11px]' : 'h-8 w-8 text-xs'
-                } shrink-0 items-center justify-center rounded-lg bg-emerald-600 font-heading font-bold uppercase text-white`}
+                } shrink-0 items-center justify-center rounded-lg bg-sidebar-primary font-heading font-bold uppercase text-sidebar-primary-foreground`}
               >
                 {(tenantInfo?.name || 'CRM')
                   .split(' ')
@@ -374,10 +375,10 @@ export function AppShell({
             )}
             {!collapsed && (
               <div className="min-w-0 truncate">
-                <div className="truncate font-heading text-sm font-bold tracking-tight text-white">
+                <div className="truncate font-heading text-sm font-bold tracking-tight text-[hsl(var(--sidebar-title))]">
                   {tenantInfo?.name || 'CRMChatEngine'}
                 </div>
-                <div className="truncate text-[10px] font-medium text-emerald-400">
+                <div className="truncate text-[10px] font-medium text-[hsl(var(--sidebar-subtitle))]">
                   Workspace Enterprise
                 </div>
               </div>
@@ -387,7 +388,7 @@ export function AppShell({
             type="button"
             onClick={toggleCollapsed}
             title={collapsed ? 'Perluas Sidebar' : 'Lipat Sidebar'}
-            className={`hidden shrink-0 rounded-lg text-slate-400 transition hover:bg-slate-800 hover:text-white lg:inline-flex ${
+            className={`hidden shrink-0 rounded-lg text-sidebar-muted transition hover:bg-[var(--sidebar-hover-bg)] hover:text-[hsl(var(--sidebar-hover-fg))] lg:inline-flex ${
               collapsed ? 'p-1' : 'p-1.5'
             }`}
           >
@@ -400,7 +401,7 @@ export function AppShell({
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 lg:hidden"
+            className="rounded-lg p-1.5 text-sidebar-muted hover:bg-[var(--sidebar-hover-bg)] lg:hidden"
           >
             <X className="h-4 w-4" strokeWidth={1.75} />
           </button>
@@ -419,7 +420,7 @@ export function AppShell({
             return (
               <div key={section.group}>
                 {!collapsed && (
-                  <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <div className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-sidebar-muted">
                     {section.group}
                   </div>
                 )}
@@ -442,21 +443,21 @@ export function AppShell({
                           onClick={() => setMobileOpen(false)}
                           className={`relative flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
                             active
-                              ? 'bg-emerald-500/15 font-semibold text-emerald-400'
-                              : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
+                              ? 'bg-[var(--sidebar-active-bg)] font-semibold text-[hsl(var(--sidebar-active-fg))]'
+                              : 'text-sidebar-foreground hover:bg-[var(--sidebar-hover-bg)] hover:text-[hsl(var(--sidebar-hover-fg))]'
                           }`}
                         >
                           {active && (
                             <span
                               aria-hidden="true"
-                              className="absolute inset-y-1.5 start-0 w-[3px] rounded-e-full bg-emerald-400"
+                              className="absolute inset-y-1.5 start-0 w-[3px] rounded-e-full bg-[hsl(var(--sidebar-active-fg))]"
                             />
                           )}
                           <span className="flex items-center gap-x-3 overflow-hidden">
                             <Icon
                               strokeWidth={1.75}
                               className={`h-4 w-4 shrink-0 ${
-                                active ? 'text-emerald-400' : 'text-slate-400'
+                                active ? 'text-[hsl(var(--sidebar-active-fg))]' : 'text-sidebar-muted'
                               }`}
                             />
                             {!collapsed && <span className="truncate">{item.label}</span>}
@@ -465,7 +466,7 @@ export function AppShell({
                             <span
                               className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
                                 item.href === '/inbox'
-                                  ? 'bg-amber-400/20 text-amber-300'
+                                  ? 'bg-[var(--sidebar-warn-bg)] text-[hsl(var(--sidebar-warn-fg))]'
                                   : 'bg-rose-500 text-white'
                               }`}
                             >
@@ -482,22 +483,22 @@ export function AppShell({
           })}
         </nav>
 
-        <div className="border-t border-slate-800/80 p-3">
+        <div className="border-t border-sidebar-border p-3">
           <div className={`flex items-center ${collapsed ? 'justify-center' : 'gap-3'}`}>
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/20 text-xs font-bold text-emerald-300 ring-1 ring-emerald-500/30">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[var(--sidebar-profile-bg)] text-xs font-bold text-[hsl(var(--sidebar-profile-fg))] ring-1 ring-[var(--sidebar-profile-ring)]">
               {initials || 'AD'}
             </div>
             {!collapsed && (
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <span className="truncate text-xs font-semibold text-white">
+                  <span className="truncate text-xs font-semibold text-[hsl(var(--sidebar-title))]">
                     {user.fullName}
                   </span>
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-300">
+                  <span className="rounded bg-[var(--sidebar-profile-bg)] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[hsl(var(--sidebar-profile-fg))]">
                     {user.role || 'agent'}
                   </span>
                 </div>
-                <div className="truncate text-[11px] text-slate-400">{user.email}</div>
+                <div className="truncate text-[11px] text-sidebar-muted">{user.email}</div>
               </div>
             )}
           </div>
@@ -536,7 +537,7 @@ export function AppShell({
                 setCmdQuery('');
                 setShowCommandModal(true);
               }}
-              className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-xs text-slate-500 transition hover:border-emerald-300 hover:bg-white md:inline-flex"
+              className="hidden items-center gap-2 rounded-lg border border-slate-200/80 bg-slate-50/80 px-3 py-1.5 text-xs text-slate-500 transition hover:border-primary/40 hover:bg-white md:inline-flex"
             >
               <Search className="h-3.5 w-3.5 text-slate-400" strokeWidth={1.75} />
               <span>Cari menu atau kontak...</span>
@@ -548,7 +549,7 @@ export function AppShell({
 
           <div className="flex items-center gap-2">
             <span className="hidden items-center gap-1.5 rounded-full border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 xl:inline-flex">
-              <Clock className="h-3 w-3 text-emerald-600" strokeWidth={1.75} />
+              <Clock className="h-3 w-3 text-primary" strokeWidth={1.75} />
               WIB &bull; GMT+07:00
             </span>
             <button
@@ -558,14 +559,15 @@ export function AppShell({
                 setShowHelpModal(true);
               }}
               title="Pusat Bantuan & Panduan (Tekan F1)"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-primary/25 bg-accent px-2.5 text-xs font-semibold text-accent-foreground hover:bg-accent/80"
             >
               <HelpCircle className="h-4 w-4" strokeWidth={1.75} />
               <span className="hidden sm:inline">Bantuan</span>
-              <kbd className="hidden rounded border border-emerald-200 bg-white px-1 text-[10px] font-bold text-emerald-700 md:inline">
+              <kbd className="hidden rounded border border-primary/25 bg-white px-1 text-[10px] font-bold text-accent-foreground md:inline">
                 F1
               </kbd>
             </button>
+            <ThemeSwitcher variant="compact" />
             <button
               type="button"
               onClick={toggleTheme}
@@ -582,11 +584,11 @@ export function AppShell({
               type="button"
               onClick={() => setAdvisorDrawerOpen(true)}
               title="Saran Strategis AI (Action Center)"
-              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-blue-600 transition hover:bg-blue-50"
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200/80 bg-white text-primary transition hover:bg-accent"
             >
               <Sparkles className="h-4 w-4" strokeWidth={1.75} />
               {advisorUnreadCount > 0 && (
-                <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-blue-600 px-1 text-[10px] font-bold text-white tabular-nums">
+                <span className="absolute -end-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground tabular-nums">
                   {advisorUnreadCount}
                 </span>
               )}
@@ -604,7 +606,7 @@ export function AppShell({
               }
               className="relative inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200/80 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
             >
-              <Bot className="h-4 w-4 text-blue-600" strokeWidth={1.75} />
+              <Bot className="h-4 w-4 text-primary" strokeWidth={1.75} />
               <span className="hidden md:inline">AI Advisor</span>
               {(advisorQuota?.isExhausted || advisorQuota?.isLowToken) && (
                 <span
@@ -696,7 +698,7 @@ export function AppShell({
       {showCommandModal && (
         <div
           onClick={() => setShowCommandModal(false)}
-          className="fixed inset-0 z-[70] flex items-start justify-center bg-slate-900/50 p-4 pt-20 backdrop-blur-xs animate-fade-in"
+          className="fixed inset-0 z-[70] flex items-start justify-center bg-slate-900/50 p-4 pt-20 backdrop-blur-[2px] animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -760,7 +762,7 @@ export function AppShell({
         return (
           <div
             onClick={() => setShowHelpModal(false)}
-            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs animate-fade-in"
+            className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px] animate-fade-in"
           >
             <div
               onClick={(e) => e.stopPropagation()}
@@ -812,7 +814,7 @@ export function AppShell({
                         onClick={() => setSelectedHelpId(topic.id)}
                         className={`w-full rounded-xl px-3 py-2 text-left text-xs font-medium transition ${
                           activeTopic.id === topic.id
-                            ? 'bg-blue-600 text-white shadow-xs'
+                            ? 'bg-blue-600 text-white shadow-sm'
                             : 'text-slate-700 hover:bg-slate-200/60 dark:text-neutral-200 dark:hover:bg-neutral-700'
                         }`}
                       >

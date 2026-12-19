@@ -82,7 +82,7 @@ export default function HelpManualPage() {
                 onClick={() => setCategory(cat)}
                 className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
                   category === cat
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -132,7 +132,7 @@ export default function HelpManualPage() {
                       key={idx}
                       className="flex items-start gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5 text-sm text-slate-700"
                     >
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-xs font-bold text-white">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary text-xs font-bold text-white">
                         {idx + 1}
                       </span>
                       <span className="leading-relaxed">{step}</span>

@@ -134,7 +134,7 @@ export default function ReportsPage() {
               <button
                 onClick={exportCsv}
                 disabled={!data}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white transition hover:bg-primary-hover disabled:opacity-50"
               >
                 <Download className="h-4 w-4" strokeWidth={1.75} />
                 Export CSV

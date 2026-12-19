@@ -148,7 +148,7 @@ export default function UsersPage() {
         <button
           type="button"
           onClick={openCreateModal}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-primary-hover"
         >
           <Plus className="h-4 w-4" />
           Tambah Pengguna Baru
@@ -263,7 +263,7 @@ export default function UsersPage() {
                               aria-checked={u.isActive}
                               onClick={() => handleToggleActive(u)}
                               className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                                u.isActive ? 'bg-emerald-600' : 'bg-slate-300'
+                                u.isActive ? 'bg-primary' : 'bg-slate-300'
                               }`}
                             >
                               <span
@@ -433,7 +433,7 @@ export default function UsersPage() {
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
               >
                 {saving ? 'Menyimpan...' : 'Simpan'}
               </button>

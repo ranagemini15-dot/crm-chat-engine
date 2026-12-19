@@ -451,7 +451,7 @@ export default function BroadcastsPage() {
       action={
         <button
           onClick={() => setShowWizard(!showWizard)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover"
         >
           <Plus className="h-4 w-4" />
           {showWizard ? 'Tutup Wizard' : 'Buat Broadcast'}
@@ -480,7 +480,7 @@ export default function BroadcastsPage() {
                   onClick={() => setStep(idx + 1)}
                   className={`rounded-full px-3 py-1.5 ${
                     step === idx + 1
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-primary text-white'
                       : 'bg-slate-100 text-slate-600'
                   }`}
                 >
@@ -618,7 +618,7 @@ export default function BroadcastsPage() {
                               }
                               className={`rounded-full px-3 py-1 text-xs font-medium transition ${
                                 active
-                                  ? 'bg-emerald-600 text-white'
+                                  ? 'bg-primary text-white'
                                   : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
                               }`}
                             >
@@ -711,7 +711,7 @@ export default function BroadcastsPage() {
                             : 'Pilih File Excel (.xlsx / .csv) berisi kolom nomor & nama'}
                         </span>
                       </div>
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover">
                         <Upload className="h-3.5 w-3.5" />
                         Pilih File Excel
                         <input
@@ -831,7 +831,7 @@ export default function BroadcastsPage() {
                             setDealStage(aiTargetAdvice.recommendedDealStage);
                           }
                         }}
-                        className="rounded-lg bg-emerald-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                        className="rounded-lg bg-primary px-3 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover"
                       >
                         Terapkan Rekomendasi Ini
                       </button>
@@ -1088,7 +1088,7 @@ export default function BroadcastsPage() {
                       <span
                         className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
                           scheduleMode === 'now'
-                            ? 'border-emerald-600 bg-emerald-600'
+                            ? 'border-primary bg-primary'
                             : 'border-slate-300'
                         }`}
                       >
@@ -1114,7 +1114,7 @@ export default function BroadcastsPage() {
                       <span
                         className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
                           scheduleMode === 'scheduled'
-                            ? 'border-emerald-600 bg-emerald-600'
+                            ? 'border-primary bg-primary'
                             : 'border-slate-300'
                         }`}
                       >
@@ -1171,7 +1171,7 @@ export default function BroadcastsPage() {
                 <button
                   onClick={handleLaunchCampaign}
                   disabled={!name.trim() || (scheduleMode === 'scheduled' && !scheduledAtInput)}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-3 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   {scheduleMode === 'scheduled' ? (
                     <Calendar className="h-4 w-4" />
@@ -1332,7 +1332,7 @@ export default function BroadcastsPage() {
                       <button
                         type="button"
                         onClick={() => setShowWizard(true)}
-                        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                        className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
                       >
                         Mulai Broadcast Pertama
                       </button>
@@ -1381,7 +1381,7 @@ export default function BroadcastsPage() {
                             </div>
                             <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                               <div
-                                className="h-full rounded-full bg-emerald-600 transition-all"
+                                className="h-full rounded-full bg-primary transition-all"
                                 style={{ width: `${pct}%` }}
                               />
                             </div>

@@ -181,7 +181,7 @@ export default function WorkflowsPage() {
       action={
         <button
           onClick={() => setShowModal(true)}
-          className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-emerald-700"
+          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-primary-hover"
         >
           <Plus className="h-4 w-4" />
           Buat Workflow Baru
@@ -366,7 +366,7 @@ export default function WorkflowsPage() {
                   <button
                     type="button"
                     onClick={addAction}
-                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className="rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-white hover:bg-primary-hover"
                   >
                     + Tambah Aksi
                   </button>
@@ -470,7 +470,7 @@ export default function WorkflowsPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan Workflow'}
                 </button>

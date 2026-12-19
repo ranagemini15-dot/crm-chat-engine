@@ -951,7 +951,7 @@ export default function ContactsAndSalesPage() {
               setNewGroup(selectedGroup !== 'ALL' ? selectedGroup : '');
               setShowAdd(true);
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white hover:bg-primary-hover"
           >
             <Plus className="h-4 w-4" />
             Tambah Kontak
@@ -969,7 +969,7 @@ export default function ContactsAndSalesPage() {
           onClick={() => setTab('contacts')}
           className={`rounded-lg px-4 py-2 text-xs font-semibold ${
             tab === 'contacts'
-              ? 'bg-slate-900 text-white dark:bg-emerald-600'
+              ? 'bg-slate-900 text-white dark:bg-primary'
               : 'border border-gray-200 bg-white text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
           }`}
         >
@@ -979,7 +979,7 @@ export default function ContactsAndSalesPage() {
           onClick={() => setTab('pipeline')}
           className={`rounded-lg px-4 py-2 text-xs font-semibold ${
             tab === 'pipeline'
-              ? 'bg-slate-900 text-white dark:bg-emerald-600'
+              ? 'bg-slate-900 text-white dark:bg-primary'
               : 'border border-gray-200 bg-white text-gray-600 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-300'
           }`}
         >
@@ -1075,7 +1075,7 @@ export default function ContactsAndSalesPage() {
                   <button
                     type="submit"
                     disabled={savingGroup}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                   >
                     <Save className="h-3.5 w-3.5" strokeWidth={1.75} />
                     {savingGroup ? 'Menyimpan...' : 'Simpan'}
@@ -1256,7 +1256,7 @@ export default function ContactsAndSalesPage() {
                           type="button"
                           disabled={groupMembersBusy || rightSelected.length === 0}
                           onClick={() => void handleGroupMembersAction('move', rightSelected)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40"
+                          className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-40"
                         >
                           Pindahkan ke Grup
                         </button>
@@ -1567,7 +1567,7 @@ export default function ContactsAndSalesPage() {
                     type="button"
                     disabled={!bulkGroupTarget.trim()}
                     onClick={() => void handleBulkAssignGroup()}
-                    className="rounded-lg bg-emerald-600 px-3 py-1 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="rounded-lg bg-primary px-3 py-1 font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                   >
                     Masukkan ke Grup
                   </button>
@@ -2265,7 +2265,7 @@ export default function ContactsAndSalesPage() {
                       }
                       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
                         selectedContact.isActive === false
-                          ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                          ? 'bg-primary text-white hover:bg-primary-hover'
                           : 'border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
                       }`}
                     >
@@ -2406,7 +2406,7 @@ export default function ContactsAndSalesPage() {
                             }
                             setEditGroupInput('');
                           }}
-                          className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
                         >
                           Tambah
                         </button>
@@ -2476,7 +2476,7 @@ export default function ContactsAndSalesPage() {
                   </div>
                   <Link
                     href="/inbox"
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2.5 text-xs font-semibold text-white hover:bg-primary-hover"
                   >
                     <MessageSquare className="h-4 w-4" />
                     Buka di Live Chat
@@ -2669,7 +2669,7 @@ export default function ContactsAndSalesPage() {
                       setNewGroup('');
                       setNewGroupMode('select');
                     }}
-                    className="rounded-xl bg-emerald-600 px-3 py-2 text-xs font-semibold text-white"
+                    className="rounded-xl bg-primary px-3 py-2 text-xs font-semibold text-white"
                   >
                     Tambah
                   </button>
@@ -2717,7 +2717,7 @@ export default function ContactsAndSalesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover"
               >
                 Simpan
               </button>
@@ -2756,7 +2756,7 @@ export default function ContactsAndSalesPage() {
                 onClick={() => setImportMode('file')}
                 className={`rounded-lg px-3 py-1.5 ${
                   importMode === 'file'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
@@ -2767,7 +2767,7 @@ export default function ContactsAndSalesPage() {
                 onClick={() => setImportMode('csv')}
                 className={`rounded-lg px-3 py-1.5 ${
                   importMode === 'csv'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
@@ -2825,7 +2825,7 @@ export default function ContactsAndSalesPage() {
               <button
                 type="submit"
                 disabled={importing || (importMode === 'file' && importRows.length === 0)}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
               >
                 {importing ? 'Mengimpor...' : 'Import Sekarang'}
               </button>
@@ -2878,7 +2878,7 @@ export default function ContactsAndSalesPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
               >
                 Simpan Grup
               </button>
@@ -2967,7 +2967,7 @@ export default function ContactsAndSalesPage() {
                   type="button"
                   disabled={pushingSync}
                   onClick={() => void handlePushSyncNow()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${pushingSync ? 'animate-spin' : ''}`} />
                   {pushingSync

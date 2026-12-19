@@ -80,6 +80,11 @@ export default function ChannelsPage() {
   const [delayTarget, setDelayTarget] = useState<ChannelItem | null>(null);
   const [forwardTarget, setForwardTarget] = useState<ChannelItem | null>(null);
   const [forwardUrl, setForwardUrl] = useState('');
+  const [showBulkWebhook, setShowBulkWebhook] = useState(false);
+  const [bulkWebhookUrl, setBulkWebhookUrl] = useState(
+    'http://host.docker.internal:3001/api/v1/webhooks/evolution',
+  );
+  const [updatingBulkWebhook, setUpdatingBulkWebhook] = useState(false);
 
   const loadChannels = async () => {
     const res = await apiFetch<ChannelItem[]>('/channels');
@@ -107,17 +112,41 @@ export default function ChannelsPage() {
     }
   };
 
-  const handleUpdateWebhookBulk = async () => {
-    const url = window.prompt(
-      'Masukkan Webhook URL global baru untuk semua nomor:',
-      'http://host.docker.internal:3001/api/v1/webhooks/evolution',
-    );
-    if (!url) return;
-    await apiFetch('/channels/update-webhook', {
-      method: 'POST',
-      body: JSON.stringify({ webhookUrl: url }),
-    });
-    setNotice('Webhook URL seluruh nomor berhasil diperbarui.');
+  const handleUpdateWebhookBulk = () => {
+    setShowBulkWebhook(true);
+  };
+
+  const handleSubmitBulkWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedUrl = bulkWebhookUrl.trim();
+    if (!trimmedUrl) {
+      await alertDialog({
+        title: 'URL Tujuan Belum Diisi',
+        message: 'Silakan masukkan alamat Webhook URL terlebih dahulu.',
+        variant: 'warning',
+      });
+      return;
+    }
+    setUpdatingBulkWebhook(true);
+    try {
+      await apiFetch('/channels/update-webhook', {
+        method: 'POST',
+        body: JSON.stringify({ webhookUrl: trimmedUrl }),
+      });
+      setNotice('Webhook URL seluruh nomor berhasil diperbarui.');
+      toast('Webhook URL seluruh nomor berhasil diperbarui.', 'success');
+      setShowBulkWebhook(false);
+    } catch (err) {
+      await alertDialog({
+        title: 'Gagal Memperbarui Webhook URL',
+        message:
+          'Terjadi kendala saat memperbarui URL untuk semua nomor. Pastikan alamat URL valid lalu coba lagi.',
+        detail: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
+    } finally {
+      setUpdatingBulkWebhook(false);
+    }
   };
 
   const handleCreateChannel = async (e: React.FormEvent) => {
@@ -240,7 +269,7 @@ export default function ChannelsPage() {
           </button>
           <button
             onClick={() => setShowAdd(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-medium text-white hover:bg-primary-hover"
           >
             <Plus className="h-4 w-4" />
             Tambah Nomor Baru
@@ -410,7 +439,7 @@ export default function ChannelsPage() {
                   <button
                     type="button"
                     onClick={() => handleOpenQr(ch)}
-                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-primary-hover"
                   >
                     <QrCode className="h-4 w-4" />
                     Scan QR
@@ -512,7 +541,7 @@ export default function ChannelsPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
               >
                 Simpan Nomor
               </button>
@@ -585,7 +614,7 @@ export default function ChannelsPage() {
               </button>
               <button
                 type="submit"
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
               >
                 Simpan
               </button>
@@ -618,6 +647,71 @@ export default function ChannelsPage() {
               Selesai
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Modal Update Webhook URL Global */}
+      {showBulkWebhook && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-[2px] animate-fade-in"
+          onClick={() => {
+            if (!updatingBulkWebhook) setShowBulkWebhook(false);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape' && !updatingBulkWebhook) setShowBulkWebhook(false);
+          }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="bulk-webhook-title"
+        >
+          <form
+            noValidate
+            onSubmit={(e) => void handleSubmitBulkWebhook(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-neutral-700 dark:bg-neutral-900"
+          >
+            <h3
+              id="bulk-webhook-title"
+              className="text-lg font-semibold text-slate-900 dark:text-neutral-100"
+            >
+              Perbarui Webhook URL Global
+            </h3>
+            <p className="mt-1 text-xs text-slate-500 dark:text-neutral-400">
+              Alamat penerima pesan WhatsApp ini akan diterapkan ke seluruh nomor yang terdaftar.
+            </p>
+            <label
+              htmlFor="bulk-webhook-url"
+              className="mt-4 block text-xs font-medium text-slate-700 dark:text-neutral-300"
+            >
+              Webhook URL Global
+            </label>
+            <input
+              id="bulk-webhook-url"
+              type="url"
+              autoFocus
+              value={bulkWebhookUrl}
+              onChange={(e) => setBulkWebhookUrl(e.target.value)}
+              placeholder="http://host.docker.internal:3001/api/v1/webhooks/evolution"
+              className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20 dark:border-neutral-700 dark:bg-neutral-950 dark:text-neutral-100"
+            />
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={updatingBulkWebhook}
+                onClick={() => setShowBulkWebhook(false)}
+                className="rounded-lg border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={updatingBulkWebhook}
+                className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground shadow-sm transition hover:bg-primary-hover disabled:opacity-50"
+              >
+                {updatingBulkWebhook ? 'Menyimpan...' : 'Simpan untuk Semua'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </AppShell>

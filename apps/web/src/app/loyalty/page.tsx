@@ -96,7 +96,7 @@ export default function LoyaltyPage() {
       action={
         <button
           onClick={() => setShowRewardModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
         >
           <Plus className="h-4 w-4" />
           Tambah Hadiah / Voucher
@@ -301,7 +301,7 @@ export default function LoyaltyPage() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white"
+                  className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white"
                 >
                   Simpan
                 </button>

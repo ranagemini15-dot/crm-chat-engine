@@ -12,7 +12,7 @@ export function CardSectionHeader({
   return (
     <div className="flex items-center justify-between gap-3 rounded-t-xl border-b border-slate-100 bg-slate-50/70 px-5 py-3.5">
       <div className="flex items-center gap-2.5">
-        <span className="h-4 w-1 rounded-r-full bg-emerald-600" />
+        <span className="h-4 w-1 rounded-r-full bg-primary" />
         <div>
           <h3 className="font-heading text-sm font-semibold text-slate-900">{title}</h3>
           {subtitle && <p className="text-[11px] text-slate-500">{subtitle}</p>}
@@ -51,8 +51,8 @@ export function DotMatrixBarChart({
                     className={`h-3 w-3 rounded-full transition-colors ${
                       filled
                         ? item.highlight
-                          ? 'bg-emerald-600'
-                          : 'bg-sky-500/80 group-hover:bg-emerald-500'
+                          ? 'bg-primary'
+                          : 'bg-sky-500/80 group-hover:bg-primary-hover'
                         : 'bg-slate-100'
                     }`}
                   />
@@ -165,7 +165,7 @@ export function CompletionProgressPill({
       </div>
       <div className="h-3 w-full overflow-hidden rounded-full bg-slate-100">
         <div
-          className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+          className="h-full rounded-full bg-primary transition-all duration-300"
           style={{ width: `${clamped}%` }}
         />
       </div>

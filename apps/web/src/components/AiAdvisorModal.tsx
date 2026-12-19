@@ -277,7 +277,7 @@ export function AiStrategistOnboardingModal({
                       onClick={() => setReorderCycleDays(c.days)}
                       className={`rounded-full px-3 py-1.5 text-xs font-semibold transition ${
                         reorderCycleDays === c.days
-                          ? 'bg-emerald-600 text-white'
+                          ? 'bg-primary text-white'
                           : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                       }`}
                     >
@@ -329,7 +329,7 @@ export function AiStrategistOnboardingModal({
                         onClick={() => toggleGoal(g.id)}
                         className={`rounded-full px-3 py-1.5 text-xs font-medium transition ${
                           active
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-primary text-white'
                             : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                         }`}
                       >
@@ -481,7 +481,7 @@ export function AiStrategistOnboardingModal({
             <button
               type="button"
               onClick={() => setStep(2)}
-              className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
             >
               Lanjut ke Strategi
             </button>
@@ -490,7 +490,7 @@ export function AiStrategistOnboardingModal({
               type="button"
               disabled={saving}
               onClick={handleSave}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
             >
               <CheckCircle2 className="h-4 w-4" strokeWidth={1.75} />
               {saving ? 'Menyimpan...' : 'Aktifkan AI CRM Strategist'}
@@ -555,7 +555,7 @@ export function AiAdvisorChatModal({
         {/* Header Profile AI Strategist */}
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-3">
-            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-600 text-white shadow-sm">
+            <span className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-white shadow-sm">
               <Bot className="h-5 w-5" strokeWidth={1.75} />
             </span>
             <div>
@@ -680,7 +680,7 @@ export function AiAdvisorChatModal({
                   <div
                     className={`max-w-[85%] rounded-2xl px-4 py-2.5 text-xs leading-relaxed ${
                       m.role === 'user'
-                        ? 'bg-emerald-600 text-white'
+                        ? 'bg-primary text-white'
                         : 'border border-slate-200 bg-white text-slate-800 shadow-sm'
                     }`}
                   >
@@ -717,7 +717,7 @@ export function AiAdvisorChatModal({
           <button
             type="submit"
             disabled={asking || !question.trim() || Boolean(tokenQuota?.isExhausted)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
           >
             <Send className="h-4 w-4" strokeWidth={1.75} />
             {asking ? 'Menganalisa...' : 'Tanya'}

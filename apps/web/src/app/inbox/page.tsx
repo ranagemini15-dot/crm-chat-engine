@@ -367,7 +367,7 @@ export default function InboxPage() {
                 onClick={() => setFilter(t.id as typeof filter)}
                 className={`rounded-lg px-2.5 py-1 text-xs font-medium ${
                   filter === t.id
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                 }`}
               >
@@ -427,7 +427,7 @@ export default function InboxPage() {
                   <div className="mt-1 flex items-center justify-between text-xs text-slate-500">
                     <span>{conv.channelName}</span>
                     {conv.unreadCount > 0 && (
-                      <span className="rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-bold text-white">
                         {conv.unreadCount}
                       </span>
                     )}
@@ -495,7 +495,7 @@ export default function InboxPage() {
                   {selected.activeHandler === 'human' ? (
                     <button
                       onClick={handleReturnToBot}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-primary-hover"
                     >
                       <Bot className="h-4 w-4" strokeWidth={1.75} />
                       Kembalikan ke AI
@@ -540,7 +540,7 @@ export default function InboxPage() {
                       <div
                         className={`max-w-[75%] rounded-2xl px-4 py-2.5 text-sm shadow-sm ${
                           isOutbound
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-primary text-white'
                             : 'border border-slate-200 bg-white text-slate-800'
                         }`}
                       >
@@ -635,7 +635,7 @@ export default function InboxPage() {
                     />
                     <button
                       type="submit"
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 sm:col-span-4"
+                      className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover sm:col-span-4"
                     >
                       Simpan Template Balas Cepat
                     </button>
@@ -717,7 +717,7 @@ export default function InboxPage() {
                     />
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-white transition hover:bg-primary-hover"
                     >
                       <Send className="h-4 w-4" strokeWidth={1.75} />
                       Kirim
@@ -833,7 +833,7 @@ export default function InboxPage() {
                       />
                       <button
                         type="submit"
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 sm:col-span-2"
+                        className="rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover sm:col-span-2"
                       >
                         Simpan Template
                       </button>

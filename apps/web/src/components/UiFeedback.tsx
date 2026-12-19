@@ -248,7 +248,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
                 className={`rounded-xl px-4 py-2 text-xs font-semibold text-white shadow-sm transition ${
                   confirmState.danger !== false
                     ? 'bg-rose-600 hover:bg-rose-700'
-                    : 'bg-blue-600 hover:bg-blue-700'
+                    : 'bg-primary hover:bg-primary-hover'
                 }`}
               >
                 {confirmState.confirmLabel || 'Ya, Lanjutkan'}

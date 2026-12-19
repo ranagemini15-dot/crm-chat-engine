@@ -1151,7 +1151,7 @@ export default function BotsStudioPage() {
                   disabled={
                     (dbType === 'rest_api' ? !apiUrl.trim() : !dbDatabase || !dbHost) || dbTesting
                   }
-                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   <Play className="h-3 w-3 fill-current" />
                   {dbTesting ? 'Running...' : 'Play'}
@@ -1368,7 +1368,7 @@ export default function BotsStudioPage() {
               setMediaScope('all');
               setShowAddMediaInBrain(!showAddMediaInBrain);
             }}
-            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
           >
             <Plus className="h-3.5 w-3.5" />
             {showAddMediaInBrain ? 'Tutup Form' : 'Tambah File / Gambar'}
@@ -1456,7 +1456,7 @@ export default function BotsStudioPage() {
               <button
                 type="submit"
                 disabled={mediaUploading || !mediaFile || !mediaTitle.trim()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
               >
                 <Upload className="h-3.5 w-3.5" />
                 {mediaUploading ? 'Mengunggah...' : 'Simpan ke Galeri'}
@@ -1615,7 +1615,7 @@ export default function BotsStudioPage() {
               setWizardStep(1);
               setWizError('');
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-primary-hover"
           >
             <Plus className="h-4 w-4" />
             Buat Bot Baru
@@ -1699,7 +1699,7 @@ export default function BotsStudioPage() {
                   >
                     <span
                       className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                        bot.isActive ? 'bg-emerald-600' : 'bg-gray-300'
+                        bot.isActive ? 'bg-primary' : 'bg-gray-300'
                       }`}
                     >
                       <span
@@ -1747,7 +1747,7 @@ export default function BotsStudioPage() {
                     setUploadMsg('');
                     setSimThread([]);
                   }}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
                 >
                   <Brain className="h-3.5 w-3.5" />
                   Isi Otak &amp; Tes
@@ -1809,7 +1809,7 @@ export default function BotsStudioPage() {
                       onClick={() => setWizardStep(idx + 1)}
                       className={`rounded-full px-3 py-1.5 ${
                         wizardStep === idx + 1
-                          ? 'bg-emerald-600 text-white'
+                          ? 'bg-primary text-white'
                           : 'bg-gray-100 text-gray-600 dark:bg-neutral-800 dark:text-neutral-300'
                       }`}
                     >
@@ -1991,7 +1991,7 @@ export default function BotsStudioPage() {
                         onClick={() => setWizUseDb('yes')}
                         className={`rounded-xl px-4 py-2 text-xs font-semibold ${
                           wizUseDb === 'yes'
-                            ? 'bg-emerald-600 text-white'
+                            ? 'bg-primary text-white'
                             : 'border border-gray-200 bg-white text-gray-700'
                         }`}
                       >
@@ -2051,7 +2051,7 @@ export default function BotsStudioPage() {
                     type="button"
                     onClick={handleCreateBotWizard}
                     disabled={!wizName.trim() || wizSaving}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-3 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                   >
                     {wizSaving && <Loader2 className="h-4 w-4 animate-spin" />}
                     {wizSaving ? 'Membuat Bot & Mempelajari Data...' : 'Simpan & Aktifkan Bot'}
@@ -2120,7 +2120,7 @@ export default function BotsStudioPage() {
                   onClick={() => setEditTab(t.id as 'persona' | 'behavior' | 'model')}
                   className={`rounded-lg px-3 py-1.5 ${
                     editTab === t.id
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-primary text-white'
                       : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                   }`}
                 >
@@ -2226,7 +2226,7 @@ export default function BotsStudioPage() {
                       }
                       className={`rounded-full px-3.5 py-1 text-xs font-semibold ${
                         editingBot.isActive
-                          ? 'bg-emerald-600 text-white'
+                          ? 'bg-primary text-white'
                           : 'bg-gray-200 text-gray-600'
                       }`}
                     >
@@ -2510,7 +2510,7 @@ export default function BotsStudioPage() {
                 <button
                   type="submit"
                   disabled={editSaving}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
                 >
                   {editSaving ? 'Menyimpan...' : 'Simpan Perubahan'}
                 </button>
@@ -2548,7 +2548,7 @@ export default function BotsStudioPage() {
                 onClick={() => setBrainTab('docs')}
                 className={`rounded-lg px-3.5 py-1.5 ${
                   brainTab === 'docs'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                 }`}
               >
@@ -2560,7 +2560,7 @@ export default function BotsStudioPage() {
                 onClick={() => setBrainTab('media')}
                 className={`rounded-lg px-3.5 py-1.5 ${
                   brainTab === 'media'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                 }`}
               >
@@ -2577,7 +2577,7 @@ export default function BotsStudioPage() {
                 onClick={() => setBrainTab('db')}
                 className={`rounded-lg px-3.5 py-1.5 ${
                   brainTab === 'db'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                 }`}
               >
@@ -2596,7 +2596,7 @@ export default function BotsStudioPage() {
                 onClick={() => setBrainTab('api')}
                 className={`rounded-lg px-3.5 py-1.5 ${
                   brainTab === 'api'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                 }`}
               >
@@ -2615,7 +2615,7 @@ export default function BotsStudioPage() {
                 onClick={() => setBrainTab('test')}
                 className={`rounded-lg px-3.5 py-1.5 ${
                   brainTab === 'test'
-                    ? 'bg-emerald-600 text-white'
+                    ? 'bg-primary text-white'
                     : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
                 }`}
               >
@@ -2633,7 +2633,7 @@ export default function BotsStudioPage() {
                     <button
                       type="button"
                       onClick={() => setShowAddDocInBrain(!showAddDocInBrain)}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {showAddDocInBrain ? 'Tutup Form' : 'Tambah Dokumen'}
@@ -2669,7 +2669,7 @@ export default function BotsStudioPage() {
                       <button
                         type="submit"
                         disabled={!selectedFile || uploading}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 py-2 text-xs font-semibold text-white disabled:opacity-50"
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-2 text-xs font-semibold text-white disabled:opacity-50"
                       >
                         {uploading && <Loader2 className="h-4 w-4 animate-spin" />}
                         {uploading ? 'Mempelajari Dokumen...' : 'Unggah & Tambahkan ke Otak Bot'}
@@ -2757,7 +2757,7 @@ export default function BotsStudioPage() {
                         if (dbType === 'rest_api') handleDbTypeChange('postgresql');
                         setShowAddDbInBrain(!showAddDbInBrain);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {showAddDbInBrain ? 'Tutup Form' : 'Tambah Koneksi DB'}
@@ -2800,7 +2800,7 @@ export default function BotsStudioPage() {
                           (dbType === 'rest_api' ? !apiUrl.trim() : !dbDatabase || !dbHost) ||
                           dbSaving
                         }
-                        className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        className="w-full rounded-xl bg-primary py-2.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                       >
                         {dbSaving ? 'Menyimpan...' : 'Simpan & Tambahkan ke Otak Bot'}
                       </button>
@@ -2892,7 +2892,7 @@ export default function BotsStudioPage() {
                         handleDbTypeChange('rest_api');
                         setShowAddApiInBrain(!showAddApiInBrain);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {showAddApiInBrain ? 'Tutup Form' : 'Tambah Endpoint API'}
@@ -2932,7 +2932,7 @@ export default function BotsStudioPage() {
                       <button
                         type="submit"
                         disabled={!apiUrl.trim() || dbSaving}
-                        className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                        className="w-full rounded-xl bg-primary py-2.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                       >
                         {dbSaving ? 'Menyimpan...' : 'Simpan Endpoint API ke Otak Bot'}
                       </button>
@@ -3021,7 +3021,7 @@ export default function BotsStudioPage() {
                           <div
                             className={`max-w-[85%] rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
                               msg.role === 'user'
-                                ? 'bg-emerald-600 text-white'
+                                ? 'bg-primary text-white'
                                 : 'border border-gray-200 bg-white text-gray-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200'
                             }`}
                           >
@@ -3070,7 +3070,7 @@ export default function BotsStudioPage() {
                     <button
                       type="submit"
                       disabled={simLoading}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                     >
                       <Send className="h-4 w-4" /> {simLoading ? '...' : 'Kirim'}
                     </button>
@@ -3250,7 +3250,7 @@ export default function BotsStudioPage() {
                 </div>
                 <button
                   type="submit"
-                  className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                  className="rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
                 >
                   + Simpan Aturan Intent
                 </button>
@@ -3389,7 +3389,7 @@ export default function BotsStudioPage() {
               <button
                 type="button"
                 onClick={() => setDetailMediaItem(null)}
-                className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover"
               >
                 Tutup
               </button>

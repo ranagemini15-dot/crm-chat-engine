@@ -213,7 +213,7 @@ export function AiActionCenterDrawer({
                     <button
                       type="button"
                       onClick={() => void handleExecuteAction(rec)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
                     >
                       {rec.suggestedActionType === 'create_broadcast' ? (
                         <Megaphone className="h-3.5 w-3.5" strokeWidth={1.75} />

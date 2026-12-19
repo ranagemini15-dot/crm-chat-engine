@@ -306,7 +306,7 @@ export default function OmnichannelPage() {
                 onClick={() => setCategory(cat)}
                 className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition ${
                   category === cat
-                    ? 'bg-emerald-600 text-white shadow-sm'
+                    ? 'bg-primary text-white shadow-sm'
                     : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
                 }`}
               >
@@ -437,7 +437,7 @@ export default function OmnichannelPage() {
                               </code>
                               <button
                                 onClick={() => copyText(conn.id, embedCode)}
-                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 font-semibold text-white hover:bg-emerald-700"
+                                className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 font-semibold text-white hover:bg-primary-hover"
                               >
                                 {copiedKey === conn.id ? (
                                   <>
@@ -590,7 +590,7 @@ export default function OmnichannelPage() {
                 <button
                   type="submit"
                   disabled={saving}
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  className="rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                 >
                   {saving ? 'Menyimpan...' : 'Simpan & Aktifkan'}
                 </button>

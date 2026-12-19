@@ -1,0 +1,95 @@
+/* Multi-theme token overrides: diimpor setelah globals.css di layout.tsx */
+
+:root:not(.dark),
+:root:not(.dark)[data-theme="emerald"] {
+  --background: 210 40% 98%;          /* #F8FAFC */
+  --foreground: 222.2 47.4% 11.2%;    /* #0F172A */
+  --primary: 161 94% 30%;             /* #059669 - Emerald 600 */
+  --primary-hover: 163 94% 24%;       /* #047857 - Emerald 700 */
+  --primary-foreground: 0 0% 100%;
+  --accent: 152 81% 96%;
+  --accent-foreground: 163 94% 24%;
+  --ring: 161 94% 30%;
+
+  --sidebar: 228.6 84% 4.9%;          /* #020617 - Dark Slate */
+  --sidebar-foreground: 213 27% 84%;  /* slate-300 */
+  --sidebar-muted: 215 20% 65%;       /* slate-400 */
+  --sidebar-border: 217.2 32.6% 17.5%;/* slate-800 */
+  --sidebar-primary: 161 94% 30%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 161 94% 30%;
+  --sidebar-accent-foreground: 158 64% 52%;
+  --sidebar-title: 0 0% 100%;
+  --sidebar-subtitle: 158 64% 52%;
+  --sidebar-active-bg: rgba(16, 185, 129, 0.15);
+  --sidebar-active-fg: 158 64% 52%;
+  --sidebar-hover-bg: rgba(30, 41, 59, 0.7);
+  --sidebar-hover-fg: 0 0% 100%;
+  --sidebar-warn-bg: rgba(251, 191, 36, 0.2);
+  --sidebar-warn-fg: 46 97% 75%;
+  --sidebar-profile-bg: rgba(16, 185, 129, 0.18);
+  --sidebar-profile-fg: 156 72% 67%;
+  --sidebar-profile-ring: rgba(16, 185, 129, 0.3);
+}
+
+:root:not(.dark)[data-theme="qontak"] {
+  --background: 210 40% 98%;          /* #F8FAFC */
+  --foreground: 222.2 47.4% 11.2%;    /* #0F172A */
+  --primary: 221.2 83.2% 53.3%;       /* #2563EB - Royal Blue */
+  --primary-hover: 224.3 76.3% 48%;   /* #1D4ED8 - Blue 700 */
+  --primary-foreground: 0 0% 100%;
+  --accent: 214 95% 93%;
+  --accent-foreground: 221.2 83.2% 53.3%;
+  --ring: 221.2 83.2% 53.3%;
+
+  --sidebar: 0 0% 100%;               /* #FFFFFF - Light Clean Sidebar */
+  --sidebar-foreground: 215.3 25% 26.7%;
+  --sidebar-muted: 215.4 16.3% 46.9%;
+  --sidebar-border: 214.3 31.8% 91.4%;
+  --sidebar-primary: 221.2 83.2% 53.3%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 214 100% 97%;
+  --sidebar-accent-foreground: 221.2 83.2% 53.3%;
+  --sidebar-title: 222.2 47.4% 11.2%;
+  --sidebar-subtitle: 221.2 83.2% 53.3%;
+  --sidebar-active-bg: #eff6ff;
+  --sidebar-active-fg: 221.2 83.2% 53.3%;
+  --sidebar-hover-bg: #f1f5f9;
+  --sidebar-hover-fg: 222.2 47.4% 11.2%;
+  --sidebar-warn-bg: #fef3c7;
+  --sidebar-warn-fg: 26 90% 37%;
+  --sidebar-profile-bg: #dbeafe;
+  --sidebar-profile-fg: 224.3 76.3% 40%;
+  --sidebar-profile-ring: rgba(37, 99, 235, 0.25);
+}
+
+:root:not(.dark)[data-theme="neutral"] {
+  --background: 210 20% 98%;          /* #F9FAFB */
+  --foreground: 222.2 47.4% 11.2%;    /* #0F172A */
+  --primary: 222.2 47.4% 11.2%;       /* #0F172A - Slate 900 */
+  --primary-hover: 217.2 32.6% 17.5%; /* #1E293B - Slate 800 */
+  --primary-foreground: 0 0% 100%;
+  --accent: 210 40% 96.1%;
+  --accent-foreground: 222.2 47.4% 11.2%;
+  --ring: 222.2 47.4% 11.2%;
+
+  --sidebar: 210 40% 98%;             /* #F8FAFC - Soft Neutral Sidebar */
+  --sidebar-foreground: 215.3 25% 26.7%;
+  --sidebar-muted: 215.4 16.3% 46.9%;
+  --sidebar-border: 214.3 31.8% 91.4%;
+  --sidebar-primary: 222.2 47.4% 11.2%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-accent: 214.3 31.8% 91.4%;
+  --sidebar-accent-foreground: 222.2 47.4% 11.2%;
+  --sidebar-title: 222.2 47.4% 11.2%;
+  --sidebar-subtitle: 215.4 16.3% 46.9%;
+  --sidebar-active-bg: #e2e8f0;
+  --sidebar-active-fg: 222.2 47.4% 11.2%;
+  --sidebar-hover-bg: rgba(226, 232, 240, 0.7);
+  --sidebar-hover-fg: 222.2 47.4% 11.2%;
+  --sidebar-warn-bg: #fef3c7;
+  --sidebar-warn-fg: 26 90% 37%;
+  --sidebar-profile-bg: #e2e8f0;
+  --sidebar-profile-fg: 222.2 47.4% 11.2%;
+  --sidebar-profile-ring: rgba(15, 23, 42, 0.16);
+}

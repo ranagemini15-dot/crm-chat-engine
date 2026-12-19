@@ -138,7 +138,7 @@ export default function DashboardPage() {
       action={
         <Link
           href="/channels"
-          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+          className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-primary-hover"
         >
           <Plus className="h-4 w-4" />
           Tambah Nomor
@@ -177,7 +177,7 @@ export default function DashboardPage() {
               </Link>
               <Link
                 href="/channels"
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-3.5 text-xs font-semibold text-white transition hover:bg-primary-hover"
               >
                 <Plus className="h-4 w-4" strokeWidth={1.75} />
                 Tambah Nomor
