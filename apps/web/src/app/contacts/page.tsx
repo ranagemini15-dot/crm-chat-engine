@@ -10,6 +10,7 @@ import {
   Building2,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Download,
@@ -139,6 +140,7 @@ export default function ContactsAndSalesPage() {
   const [contacts, setContacts] = useState<ContactItem[]>([]);
   const [groupsList, setGroupsList] = useState<ContactGroupItem[]>([]);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [groupSidebarCollapsed, setGroupSidebarCollapsed] = useState(false);
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [deals, setDeals] = useState<DealItem[]>([]);
   const [search, setSearch] = useState('');
@@ -1247,23 +1249,53 @@ export default function ContactsAndSalesPage() {
             })()}
           </div>
         ) : (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-start">
           {/* Left Panel: Grup Hierarki (Parent-Child & Collapsible) */}
-          <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-3">
-            <div className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-gray-500">
-              <span>Grup ({mergedGroups.length})</span>
+          {groupSidebarCollapsed ? (
+            <div className="flex shrink-0 flex-row items-center justify-between rounded-xl border border-gray-200 bg-white p-2 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:w-12 lg:flex-col lg:gap-3 lg:py-3">
               <button
                 type="button"
-                onClick={() => {
-                  setNewGroupModalName('');
-                  setNewGroupParentId('');
-                  setShowCreateGroup(true);
-                }}
-                title="Buat Grup Baru"
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                title="Buka Panel Grup"
+                onClick={() => setGroupSidebarCollapsed(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
               >
-                <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                <ChevronRight className="h-4 w-4" strokeWidth={2} />
               </button>
+              <button
+                type="button"
+                title={`Lihat Grup (${mergedGroups.length})`}
+                onClick={() => setGroupSidebarCollapsed(false)}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100"
+              >
+                <Folder className="h-4 w-4" strokeWidth={1.75} />
+              </button>
+            </div>
+          ) : (
+          <div className="w-full shrink-0 rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:w-72">
+            <div className="mb-3 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-gray-500">
+              <span>Grup ({mergedGroups.length})</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewGroupModalName('');
+                    setNewGroupParentId('');
+                    setShowCreateGroup(true);
+                  }}
+                  title="Buat Grup Baru"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                >
+                  <Plus className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupSidebarCollapsed(true)}
+                  title="Ciutkan Panel Grup (<)"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" strokeWidth={2} />
+                </button>
+              </div>
             </div>
             <div className="space-y-1">
               <button
@@ -1389,9 +1421,10 @@ export default function ContactsAndSalesPage() {
               })()}
             </div>
           </div>
+          )}
 
           {/* Right Panel: Tabel Kontak */}
-          <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800 lg:col-span-9">
+          <div className="min-w-0 flex-1 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-200 p-4 dark:border-neutral-700">
               <div className="relative flex-1 min-w-[240px]">
                 <Search className="pointer-events-none absolute start-3 top-2.5 h-4 w-4 text-gray-400" />
@@ -1511,19 +1544,19 @@ export default function ContactsAndSalesPage() {
                           className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
                         />
                       </th>
-                      <th className="px-6 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
+                      <th className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Pelanggan
                       </th>
-                      <th className="px-6 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
+                      <th className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Nomor WA
                       </th>
-                      <th className="px-6 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
+                      <th className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Grup
                       </th>
-                      <th className="px-6 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
+                      <th className="px-4 py-3 text-start text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Izin Broadcast
                       </th>
-                      <th className="px-6 py-3 text-end text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
+                      <th className="px-4 py-3 text-end text-xs font-semibold uppercase tracking-wider text-gray-500 dark:text-neutral-400">
                         Aksi
                       </th>
                     </tr>
@@ -1555,7 +1588,7 @@ export default function ContactsAndSalesPage() {
                             className="h-3.5 w-3.5 rounded border-gray-300 text-emerald-600"
                           />
                         </td>
-                        <td className="whitespace-nowrap px-6 py-4 text-sm font-medium text-gray-900 dark:text-neutral-100">
+                        <td className="whitespace-nowrap px-4 py-3.5 text-sm font-medium text-gray-900 dark:text-neutral-100">
                           <div className="flex items-center gap-2">
                             <span className={c.isActive === false ? 'text-slate-400 line-through' : ''}>
                               {c.name || 'Tanpa Nama'}
