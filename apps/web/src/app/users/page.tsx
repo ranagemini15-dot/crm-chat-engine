@@ -1,18 +1,40 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { Eye, Pencil, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Bell,
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  LogOut,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch, getStoredUser } from '@/lib/api';
 
+type TenantRole = 'owner' | 'admin' | 'supervisor' | 'agent';
+type BriefingRole = 'none' | 'sales' | 'spv' | 'manager';
+
 interface UserItem {
   id: string;
   fullName: string;
   email: string;
-  role: 'owner' | 'admin' | 'supervisor' | 'agent' | string;
+  role: TenantRole | string;
   isActive: boolean;
+  whatsappPhone: string | null;
+  briefingRole: BriefingRole | string;
+  erpSalesPersonCode: string | null;
+  spvUserId: string | null;
+  briefingOptIn: boolean;
   createdAt: string;
 }
 
@@ -26,38 +48,214 @@ interface AuditLogItem {
   createdAt: string;
 }
 
+const ROLE_LABELS: Record<string, string> = {
+  owner: 'Owner',
+  admin: 'Admin',
+  supervisor: 'Supervisor',
+  agent: 'Agent',
+  super_admin: 'Super Admin',
+};
+
+const BRIEFING_ROLE_LABELS: Record<string, string> = {
+  none: 'Tidak ada',
+  sales: 'Sales',
+  spv: 'Supervisor (SPV)',
+  manager: 'Manager',
+};
+
+function getRoleBadgeClass(role: string): string {
+  switch (role.toLowerCase()) {
+    case 'owner':
+      return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200';
+    case 'admin':
+      return 'border-indigo-500/30 bg-indigo-500/10 text-indigo-800 dark:text-indigo-200';
+    case 'supervisor':
+      return 'border-sky-500/30 bg-sky-500/10 text-sky-800 dark:text-sky-200';
+    case 'super_admin':
+      return 'border-rose-500/30 bg-rose-500/10 text-rose-800 dark:text-rose-200';
+    default:
+      return 'border-border bg-muted text-muted-foreground';
+  }
+}
+
+function getAuditBadgeClass(action: string): string {
+  if (action.endsWith('.deleted')) {
+    return 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300';
+  }
+  if (action.endsWith('.created')) {
+    return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
+  }
+  if (action.includes('force_logout')) {
+    return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200';
+  }
+  if (action.endsWith('.updated')) {
+    return 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300';
+  }
+  return 'border-border bg-muted text-muted-foreground';
+}
+
+function formatAuditSummary(log: AuditLogItem): string {
+  const m = log.metadata ?? {};
+  const parts: string[] = [];
+
+  if (typeof m.email === 'string') parts.push(m.email);
+  if (typeof m.previousRole === 'string' && typeof m.role === 'string') {
+    parts.push(`Role: ${m.previousRole} → ${m.role}`);
+  } else if (typeof m.role === 'string') {
+    parts.push(`Role: ${m.role}`);
+  }
+  if (typeof m.previousActive === 'boolean' && typeof m.isActive === 'boolean') {
+    parts.push(`Status: ${m.previousActive ? 'Aktif' : 'Nonaktif'} → ${m.isActive ? 'Aktif' : 'Nonaktif'}`);
+  }
+  if (m.passwordReset === true) parts.push('Password direset');
+  if (typeof m.newTokenVersion === 'number') parts.push(`Sesi dicabut (v${m.newTokenVersion})`);
+  if (typeof m.briefingRole === 'string' && m.briefingRole !== 'none') {
+    parts.push(`Briefing: ${BRIEFING_ROLE_LABELS[m.briefingRole] ?? m.briefingRole}`);
+  }
+  if (typeof m.erpSalesPersonCode === 'string' && m.erpSalesPersonCode) {
+    parts.push(`ERP: ${m.erpSalesPersonCode}`);
+  }
+  if (typeof m.impersonatedBy === 'string') {
+    parts.push(`Via Support: ${m.impersonatedBy}`);
+  }
+
+  if (parts.length > 0) return parts.join(' • ');
+  const keys = Object.keys(m);
+  return keys.length > 0 ? `${keys.length} atribut` : '-';
+}
+
+function formatDateId(iso: string, withTime = false): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return withTime
+    ? d.toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })
+    : d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+}
+
 export default function UsersPage() {
   const { confirmDialog, toast } = useUiFeedback();
   const [users, setUsers] = useState<UserItem[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
-  const [currentUserId, setCurrentUserId] = useState<string>('');
-  const [notice, setNotice] = useState('');
-  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [currentUserId, setCurrentUserId] = useState('');
+  const [callerRole, setCallerRole] = useState('agent');
+  const [busyId, setBusyId] = useState<string | null>(null);
 
-  // Modal state
+  // Filters
+  const [search, setSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [auditSearch, setAuditSearch] = useState('');
+
+  // Create / Edit modal state
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState<UserItem | null>(null);
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
-  const [role, setRole] = useState<'owner' | 'admin' | 'supervisor' | 'agent'>('agent');
+  const [role, setRole] = useState<TenantRole>('agent');
   const [password, setPassword] = useState('');
   const [isActive, setIsActive] = useState(true);
+  const [showBriefingFields, setShowBriefingFields] = useState(false);
+  const [whatsappPhone, setWhatsappPhone] = useState('');
+  const [briefingRole, setBriefingRole] = useState<BriefingRole>('none');
+  const [erpSalesPersonCode, setErpSalesPersonCode] = useState('');
+  const [spvUserId, setSpvUserId] = useState('');
+  const [briefingOptIn, setBriefingOptIn] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState('');
 
-  const loadUsers = async () => {
-    const [res, logsRes] = await Promise.all([
-      apiFetch<UserItem[]>('/users'),
-      apiFetch<AuditLogItem[]>('/users/audit-logs').catch(() => []),
-    ]);
-    setUsers(res);
-    setAuditLogs(logsRes ?? []);
-  };
+  // Read-only detail modals
+  const [detailUser, setDetailUser] = useState<UserItem | null>(null);
+  const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
+
+  const isPrivileged = callerRole === 'owner' || callerRole === 'super_admin';
+
+  const loadUsers = useCallback(async () => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const [res, logsRes] = await Promise.all([
+        apiFetch<UserItem[]>('/users'),
+        apiFetch<AuditLogItem[]>('/users/audit-logs?limit=100').catch(() => []),
+      ]);
+      setUsers(Array.isArray(res) ? res : []);
+      setAuditLogs(Array.isArray(logsRes) ? logsRes : []);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Gagal memuat daftar pengguna.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     const stored = getStoredUser();
     if (stored?.id) setCurrentUserId(stored.id);
+    if (stored?.role) setCallerRole(stored.role.toLowerCase());
     void loadUsers();
-  }, []);
+  }, [loadUsers]);
+
+  const userNameMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const u of users) map.set(u.id, u.fullName);
+    return map;
+  }, [users]);
+
+  const stats = useMemo(() => {
+    const total = users.length;
+    const active = users.filter((u) => u.isActive).length;
+    const inactive = total - active;
+    const briefingReady = users.filter((u) => u.isActive && u.briefingOptIn && u.whatsappPhone).length;
+    return { total, active, inactive, briefingReady };
+  }, [users]);
+
+  const filteredUsers = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return users.filter((u) => {
+      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (statusFilter === 'active' && !u.isActive) return false;
+      if (statusFilter === 'inactive' && u.isActive) return false;
+      if (!q) return true;
+      return (
+        u.fullName.toLowerCase().includes(q) ||
+        u.email.toLowerCase().includes(q) ||
+        (u.erpSalesPersonCode ?? '').toLowerCase().includes(q) ||
+        (u.whatsappPhone ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [users, search, roleFilter, statusFilter]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    const list = !q
+      ? auditLogs
+      : auditLogs.filter((log) => {
+          return (
+            log.action.toLowerCase().includes(q) ||
+            (log.actorEmail ?? '').toLowerCase().includes(q) ||
+            formatAuditSummary(log).toLowerCase().includes(q)
+          );
+        });
+    return list.slice(0, 50);
+  }, [auditLogs, auditSearch]);
+
+  const spvCandidates = useMemo(
+    () =>
+      users.filter(
+        (u) =>
+          u.isActive &&
+          u.id !== editingUser?.id &&
+          ['owner', 'admin', 'supervisor'].includes(u.role.toLowerCase()),
+      ),
+    [users, editingUser],
+  );
+
+  const canManageTarget = (u: UserItem): boolean => {
+    const targetRole = u.role.toLowerCase();
+    if (targetRole === 'super_admin' && callerRole !== 'super_admin') return false;
+    if (targetRole === 'owner' && !isPrivileged) return false;
+    return true;
+  };
 
   const openCreateModal = () => {
     setEditingUser(null);
@@ -66,381 +264,949 @@ export default function UsersPage() {
     setRole('agent');
     setPassword('');
     setIsActive(true);
-    setError('');
+    setWhatsappPhone('');
+    setBriefingRole('none');
+    setErpSalesPersonCode('');
+    setSpvUserId('');
+    setBriefingOptIn(false);
+    setShowBriefingFields(false);
+    setFormError('');
     setShowModal(true);
   };
 
   const openEditModal = (u: UserItem) => {
+    if (!canManageTarget(u)) {
+      toast('Hanya Owner yang dapat mengubah akun Owner.', 'info');
+      return;
+    }
     setEditingUser(u);
     setFullName(u.fullName);
     setEmail(u.email);
-    setRole((u.role as 'owner' | 'admin' | 'supervisor' | 'agent') || 'agent');
+    const validRole: TenantRole = ['owner', 'admin', 'supervisor', 'agent'].includes(u.role)
+      ? (u.role as TenantRole)
+      : 'agent';
+    setRole(validRole);
     setPassword('');
     setIsActive(u.isActive);
-    setError('');
+    setWhatsappPhone(u.whatsappPhone ?? '');
+    const validBriefing: BriefingRole = ['none', 'sales', 'spv', 'manager'].includes(
+      u.briefingRole,
+    )
+      ? (u.briefingRole as BriefingRole)
+      : 'none';
+    setBriefingRole(validBriefing);
+    setErpSalesPersonCode(u.erpSalesPersonCode ?? '');
+    setSpvUserId(u.spvUserId ?? '');
+    setBriefingOptIn(Boolean(u.briefingOptIn));
+    setShowBriefingFields(
+      Boolean(
+        u.whatsappPhone ||
+          (u.briefingRole && u.briefingRole !== 'none') ||
+          u.erpSalesPersonCode ||
+          u.spvUserId ||
+          u.briefingOptIn,
+      ),
+    );
+    setFormError('');
     setShowModal(true);
   };
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    setFormError('');
+
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim();
+    const cleanPassword = password.trim();
+    const cleanPhone = whatsappPhone.trim();
+    const cleanErp = erpSalesPersonCode.trim();
+
+    if (cleanName.length < 2) {
+      setFormError('Nama lengkap minimal 2 karakter.');
+      return;
+    }
+    if (!editingUser && cleanPassword.length < 8) {
+      setFormError('Kata sandi minimal 8 karakter.');
+      return;
+    }
+    if (editingUser && cleanPassword.length > 0 && cleanPassword.length < 8) {
+      setFormError('Kata sandi baru minimal 8 karakter.');
+      return;
+    }
+    if (briefingOptIn && !cleanPhone) {
+      setShowBriefingFields(true);
+      setFormError('Nomor WhatsApp wajib diisi apabila Morning WA Briefing diaktifkan.');
+      return;
+    }
+
+    const commonPayload = {
+      fullName: cleanName,
+      email: cleanEmail,
+      role,
+      isActive,
+      whatsappPhone: cleanPhone || null,
+      briefingRole,
+      erpSalesPersonCode: cleanErp || null,
+      spvUserId: spvUserId || null,
+      briefingOptIn,
+    };
+
     setSaving(true);
-    setError('');
     try {
       if (editingUser) {
-        await apiFetch(`/users/${editingUser.id}`, {
+        await apiFetch(`/users/${encodeURIComponent(editingUser.id)}`, {
           method: 'PATCH',
           body: JSON.stringify({
-            fullName: fullName.trim(),
-            email: email.trim(),
-            role,
-            isActive,
-            ...(password.trim() ? { password: password.trim() } : {}),
+            ...commonPayload,
+            ...(cleanPassword ? { password: cleanPassword } : {}),
           }),
         });
-        setNotice(`Akun "${fullName.trim()}" berhasil diperbarui.`);
+        toast(`Akun "${cleanName}" berhasil diperbarui.`, 'success');
       } else {
         await apiFetch('/users', {
           method: 'POST',
           body: JSON.stringify({
-            fullName: fullName.trim(),
-            email: email.trim(),
-            role,
-            password: password.trim(),
-            isActive,
+            ...commonPayload,
+            password: cleanPassword,
           }),
         });
-        setNotice(`Pengguna baru "${fullName.trim()}" berhasil ditambahkan.`);
+        toast(`Pengguna baru "${cleanName}" berhasil ditambahkan.`, 'success');
       }
       setShowModal(false);
       await loadUsers();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal menyimpan data pengguna.');
+      setFormError(err instanceof Error ? err.message : 'Gagal menyimpan data pengguna.');
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (u: UserItem) => {
-    await apiFetch(`/users/${u.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isActive: !u.isActive }),
+    if (!canManageTarget(u)) {
+      toast('Hanya Owner yang dapat mengubah status akun Owner.', 'info');
+      return;
+    }
+    setBusyId(`toggle:${u.id}`);
+    try {
+      await apiFetch(`/users/${encodeURIComponent(u.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ isActive: !u.isActive }),
+      });
+      toast(
+        `Akun "${u.fullName}" berhasil ${!u.isActive ? 'diaktifkan kembali' : 'dinonaktifkan & sesinya dicabut'}.`,
+        'success',
+      );
+      await loadUsers();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengubah status pengguna.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleForceLogout = async (u: UserItem) => {
+    if (!canManageTarget(u)) {
+      toast('Hanya Owner yang dapat melakukan force logout akun Owner.', 'info');
+      return;
+    }
+    const ok = await confirmDialog({
+      title: 'Force Logout Pengguna',
+      message: `Cabut seluruh sesi login aktif milik "${u.fullName}" (${u.email})? Pengguna harus masuk kembali pada perangkatnya.`,
+      confirmLabel: 'Ya, Cabut Sesi',
+      danger: true,
     });
-    setUsers((prev) => prev.map((x) => (x.id === u.id ? { ...x, isActive: !x.isActive } : x)));
+    if (!ok) return;
+
+    setBusyId(`logout:${u.id}`);
+    try {
+      await apiFetch(`/users/${encodeURIComponent(u.id)}/force-logout`, { method: 'POST' });
+      toast(`Seluruh sesi aktif "${u.fullName}" berhasil dicabut.`, 'success');
+      await loadUsers();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menjalankan force logout.', 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleDelete = async (u: UserItem) => {
     const ok = await confirmDialog({
       title: 'Hapus Pengguna',
-      message: `Hapus pengguna "${u.fullName}" (${u.email})?`,
+      message: `Hapus (nonaktifkan permanen) pengguna "${u.fullName}" (${u.email})? Histori percakapan dan audit log tetap tersimpan.`,
       confirmLabel: 'Hapus Pengguna',
+      danger: true,
     });
     if (!ok) return;
-    await apiFetch(`/users/${u.id}`, { method: 'DELETE' });
-    toast(`Pengguna "${u.fullName}" berhasil dihapus.`, 'success');
-    setNotice(`Pengguna "${u.fullName}" berhasil dihapus.`);
-    await loadUsers();
+
+    setBusyId(`del:${u.id}`);
+    try {
+      await apiFetch(`/users/${encodeURIComponent(u.id)}`, { method: 'DELETE' });
+      toast(`Pengguna "${u.fullName}" berhasil dihapus.`, 'success');
+      await loadUsers();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus pengguna.', 'error');
+    } finally {
+      setBusyId(null);
+    }
   };
 
   return (
     <AppShell
       title="Manajemen User"
       action={
-        <button
-          type="button"
-          onClick={openCreateModal}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-white shadow-sm hover:bg-primary-hover"
-        >
-          <Plus className="h-4 w-4" />
-          Tambah Pengguna Baru
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadUsers()}
+            disabled={loading}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
+            Muat Ulang
+          </button>
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary-hover"
+          >
+            <Plus className="h-4 w-4" strokeWidth={1.75} />
+            Tambah Pengguna
+          </button>
+        </div>
       }
     >
-      <div className="mb-5 flex items-center gap-3">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-          <ShieldCheck className="h-5 w-5" />
+      <div className="space-y-6">
+        {/* Header */}
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-accent-foreground">
+            <ShieldCheck className="h-5 w-5" strokeWidth={1.75} />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-foreground">Manajemen Pengguna &amp; Tim</h2>
+            <p className="text-xs text-muted-foreground">
+              Kelola akses role, pencabutan sesi aktif (Force Logout), serta pengaturan Morning WA
+              Briefing dan kode sales ERP untuk tim Anda.
+            </p>
+          </div>
         </div>
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Manajemen Pengguna &amp; Tim
-          </h2>
-          <p className="text-xs text-slate-500">
-            Kelola akun admin, sales, dan CS yang bisa mengakses workspace ini.
-          </p>
-        </div>
-      </div>
 
-      {notice && (
-        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
-          {notice}
+        {/* KPI Cards */}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <span>Total Pengguna</span>
+              <Users className="h-4 w-4" strokeWidth={1.75} />
+            </div>
+            <div className="mt-1 text-2xl font-bold text-foreground tabular-nums">{stats.total}</div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4">
+            <div className="text-[11px] font-medium text-muted-foreground">Akun Aktif</div>
+            <div className="mt-1 text-2xl font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+              {stats.active}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4">
+            <div className="text-[11px] font-medium text-muted-foreground">Nonaktif</div>
+            <div className="mt-1 text-2xl font-bold text-foreground tabular-nums">
+              {stats.inactive}
+            </div>
+          </div>
+          <div className="rounded-xl border border-border bg-card p-4">
+            <div className="flex items-center justify-between text-[11px] font-medium text-muted-foreground">
+              <span>Siap Morning Briefing</span>
+              <Bell className="h-4 w-4" strokeWidth={1.75} />
+            </div>
+            <div className="mt-1 text-2xl font-bold text-foreground tabular-nums">
+              {stats.briefingReady}
+            </div>
+          </div>
         </div>
-      )}
 
-      <div className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm dark:border-neutral-800 dark:bg-neutral-800">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-neutral-700 dark:bg-neutral-900/50">
-                <th className="px-5 py-3.5">Nama &amp; Email</th>
-                <th className="px-5 py-3.5">Role</th>
-                <th className="px-5 py-3.5">Status Akun</th>
-                <th className="px-5 py-3.5">Tanggal Daftar</th>
-                <th className="px-5 py-3.5 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-neutral-700">
-              {users.map((u) => {
-                const isSelf = u.id === currentUserId;
-                const isAdmin = u.role === 'owner' || u.role === 'admin';
-                return (
-                  <tr key={u.id} className="hover:bg-slate-50/60 dark:hover:bg-neutral-700/30">
-                    <td className="px-5 py-3.5">
-                      <div className="font-semibold text-slate-900 dark:text-white">
-                        {u.fullName}
-                      </div>
-                      <div className="text-[11px] text-slate-500">{u.email}</div>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <span
-                        className={`inline-flex rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${
-                          isAdmin
-                            ? 'bg-purple-50 text-purple-700 ring-1 ring-purple-200/80'
-                            : 'bg-slate-100 text-slate-600 ring-1 ring-slate-200/80'
-                        }`}
-                      >
-                        {u.role}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                          u.isActive
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'bg-rose-50 text-rose-700'
-                        }`}
-                      >
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            u.isActive ? 'bg-emerald-500' : 'bg-rose-500'
-                          }`}
-                        />
-                        {u.isActive ? 'Aktif' : 'Nonaktif'}
-                      </span>
-                    </td>
-                    <td className="px-5 py-3.5 tabular-nums text-slate-500">
-                      {new Date(u.createdAt).toLocaleDateString('id-ID', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                      })}
-                    </td>
-                    <td className="px-5 py-3.5">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(u)}
-                          title="Lihat Detail Pengguna"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-blue-50 hover:text-blue-600"
-                        >
-                          <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(u)}
-                          title="Edit Pengguna"
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-600"
-                        >
-                          <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
-                        </button>
-                        {isSelf ? (
-                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] italic text-slate-500">
-                            Akun Anda
-                          </span>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={u.isActive}
-                              onClick={() => handleToggleActive(u)}
-                              className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-                                u.isActive ? 'bg-primary' : 'bg-slate-300'
-                              }`}
-                            >
-                              <span
-                                className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                                  u.isActive ? 'translate-x-4.5' : 'translate-x-1'
-                                }`}
-                              />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(u)}
-                              title="Hapus Pengguna"
-                              className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </div>
+        {loadError ? (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-700 dark:text-rose-300">
+            {loadError}
+          </div>
+        ) : null}
 
-      {/* Security Audit Log */}
-      <div className="mt-6 rounded-2xl border border-slate-200/80 bg-white dark:border-neutral-800 dark:bg-neutral-900">
-        <div className="border-b border-slate-200 px-6 py-4 dark:border-neutral-800">
-          <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-            Audit Log Keamanan & RBAC
-          </h3>
-          <p className="text-xs text-slate-500">
-            Catatan aktivitas sensitif (pendaftaran workspace, tambah/ubah/hapus user & peran)
-          </p>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-100 bg-slate-50/70 text-slate-500">
-              <tr>
-                <th className="px-6 py-2.5">Waktu</th>
-                <th className="px-6 py-2.5">Aktor</th>
-                <th className="px-6 py-2.5">Aksi</th>
-                <th className="px-6 py-2.5">Detail</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {auditLogs.length === 0 ? (
+        {/* Filter Bar + Users Table */}
+        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+          <div className="flex flex-col gap-3 border-b border-border px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative w-full sm:max-w-xs">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Cari nama, email, WA, kode ERP..."
+                className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+                aria-label="Filter role"
+                className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              >
+                <option value="all">Semua Role</option>
+                <option value="owner">Owner</option>
+                <option value="admin">Admin</option>
+                <option value="supervisor">Supervisor</option>
+                <option value="agent">Agent</option>
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as 'all' | 'active' | 'inactive')}
+                aria-label="Filter status akun"
+                className="h-8 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              >
+                <option value="all">Semua Status</option>
+                <option value="active">Aktif</option>
+                <option value="inactive">Nonaktif</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[820px] text-left text-xs">
+              <thead className="border-b border-border bg-muted/50 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <tr>
-                  <td colSpan={4} className="px-6 py-6 text-center text-slate-400">
-                    Belum ada catatan audit.
-                  </td>
+                  <th className="px-5 py-3">Nama &amp; Email</th>
+                  <th className="px-5 py-3">Role</th>
+                  <th className="px-5 py-3">Briefing &amp; ERP</th>
+                  <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3">Terdaftar</th>
+                  <th className="px-5 py-3 text-right">Aksi</th>
                 </tr>
-              ) : (
-                auditLogs.slice(0, 20).map((log) => (
-                  <tr key={log.id}>
-                    <td className="px-6 py-2.5 text-slate-500">
-                      {new Date(log.createdAt).toLocaleString('id-ID')}
-                    </td>
-                    <td className="px-6 py-2.5 font-medium text-slate-800">
-                      {log.actorEmail || 'system'}
-                    </td>
-                    <td className="px-6 py-2.5">
-                      <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
-                        {log.action}
-                      </span>
-                    </td>
-                    <td className="px-6 py-2.5 text-slate-600">
-                      {JSON.stringify(log.metadata)}
+              </thead>
+              <tbody className="divide-y divide-border">
+                {loading && users.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-muted-foreground">
+                      Memuat daftar pengguna...
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : filteredUsers.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-muted-foreground">
+                      Tidak ada pengguna yang sesuai dengan filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredUsers.map((u) => {
+                    const isSelf = u.id === currentUserId;
+                    const manageable = canManageTarget(u);
+                    const canDelete = !isSelf && manageable && u.role !== 'owner' && u.role !== 'super_admin';
+                    const isBusy =
+                      busyId === `toggle:${u.id}` ||
+                      busyId === `logout:${u.id}` ||
+                      busyId === `del:${u.id}`;
+
+                    return (
+                      <tr key={u.id} className="transition-colors hover:bg-muted/35">
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-foreground">{u.fullName}</span>
+                            {isSelf ? (
+                              <span className="rounded-full bg-accent px-2 py-0.5 text-[10px] font-semibold text-accent-foreground">
+                                Anda
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">{u.email}</div>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <span
+                            className={`inline-flex rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${getRoleBadgeClass(u.role)}`}
+                          >
+                            {ROLE_LABELS[u.role] ?? u.role}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {u.briefingOptIn ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <Bell className="h-2.5 w-2.5" strokeWidth={1.75} />
+                                {BRIEFING_ROLE_LABELS[u.briefingRole] ?? u.briefingRole}
+                              </span>
+                            ) : u.briefingRole && u.briefingRole !== 'none' ? (
+                              <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                {BRIEFING_ROLE_LABELS[u.briefingRole] ?? u.briefingRole} (off)
+                              </span>
+                            ) : null}
+                            {u.erpSalesPersonCode ? (
+                              <span className="rounded border border-border bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                                ERP: {u.erpSalesPersonCode}
+                              </span>
+                            ) : null}
+                            {!u.briefingOptIn &&
+                            (!u.briefingRole || u.briefingRole === 'none') &&
+                            !u.erpSalesPersonCode ? (
+                              <span className="text-[11px] text-muted-foreground">-</span>
+                            ) : null}
+                          </div>
+                          {u.whatsappPhone ? (
+                            <div className="mt-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                              {u.whatsappPhone}
+                            </div>
+                          ) : null}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <span
+                            className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                              u.isActive
+                                ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                : 'border-rose-500/25 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                            }`}
+                          >
+                            <span
+                              className={`h-1.5 w-1.5 rounded-full ${
+                                u.isActive ? 'bg-emerald-500' : 'bg-rose-500'
+                              }`}
+                            />
+                            {u.isActive ? 'Aktif' : 'Nonaktif'}
+                          </span>
+                        </td>
+                        <td className="whitespace-nowrap px-5 py-3.5 text-muted-foreground tabular-nums">
+                          {formatDateId(u.createdAt)}
+                        </td>
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailUser(u)}
+                              title="Lihat Detail Pengguna"
+                              aria-label="Lihat Detail Pengguna"
+                              className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                            >
+                              <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!manageable || isBusy}
+                              onClick={() => openEditModal(u)}
+                              title={
+                                manageable
+                                  ? 'Edit Pengguna'
+                                  : 'Hanya Owner yang dapat mengelola akun Owner'
+                              }
+                              aria-label="Edit Pengguna"
+                              className="rounded-lg p-1.5 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-amber-300"
+                            >
+                              <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+
+                            {!isSelf ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={!manageable || isBusy}
+                                  onClick={() => void handleForceLogout(u)}
+                                  title={
+                                    manageable
+                                      ? 'Force Logout (Cabut Semua Sesi Aktif)'
+                                      : 'Hanya Owner yang dapat mencabut sesi Owner'
+                                  }
+                                  aria-label="Force Logout Pengguna"
+                                  className="rounded-lg p-1.5 text-muted-foreground hover:bg-amber-500/10 hover:text-amber-700 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-amber-300"
+                                >
+                                  <LogOut className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                </button>
+
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={u.isActive}
+                                  aria-label={`Ubah status aktif ${u.fullName}`}
+                                  disabled={!manageable || isBusy}
+                                  onClick={() => void handleToggleActive(u)}
+                                  className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                                    u.isActive
+                                      ? 'justify-end bg-primary'
+                                      : 'justify-start border border-border bg-muted'
+                                  }`}
+                                >
+                                  <span
+                                    className={`h-3.5 w-3.5 rounded-full ${
+                                      u.isActive
+                                        ? 'bg-primary-foreground'
+                                        : 'bg-muted-foreground/70'
+                                    }`}
+                                  />
+                                </button>
+
+                                {canDelete ? (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleDelete(u)}
+                                    title="Hapus Pengguna"
+                                    aria-label="Hapus Pengguna"
+                                    className="rounded-lg p-1.5 text-muted-foreground hover:bg-rose-500/10 hover:text-rose-700 disabled:opacity-35 dark:hover:text-rose-300"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} />
+                                  </button>
+                                ) : null}
+                              </>
+                            ) : null}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* Security Audit Log */}
+        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+          <div className="flex flex-col gap-3 border-b border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-foreground">Audit Log Keamanan &amp; RBAC</h3>
+              <p className="text-xs text-muted-foreground">
+                Catatan aktivitas sensitif workspace (tambah/ubah/hapus user, ubah role, reset
+                password, dan Force Logout).
+              </p>
+            </div>
+            <div className="relative w-full sm:w-56">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={auditSearch}
+                onChange={(e) => setAuditSearch(e.target.value)}
+                placeholder="Cari aksi atau aktor..."
+                className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] text-left text-xs">
+              <thead className="border-b border-border bg-muted/50 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                <tr>
+                  <th className="px-5 py-2.5">Waktu</th>
+                  <th className="px-5 py-2.5">Aktor</th>
+                  <th className="px-5 py-2.5">Aksi</th>
+                  <th className="px-5 py-2.5">Ringkasan</th>
+                  <th className="px-5 py-2.5 text-right">Detail</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border">
+                {filteredAuditLogs.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-8 text-center text-muted-foreground">
+                      Belum ada catatan audit yang cocok.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredAuditLogs.map((log) => (
+                    <tr key={log.id} className="transition-colors hover:bg-muted/35">
+                      <td className="whitespace-nowrap px-5 py-2.5 text-muted-foreground tabular-nums">
+                        {formatDateId(log.createdAt, true)}
+                      </td>
+                      <td className="px-5 py-2.5 font-medium text-foreground">
+                        {log.actorEmail || 'system'}
+                      </td>
+                      <td className="px-5 py-2.5">
+                        <span
+                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${getAuditBadgeClass(log.action)}`}
+                        >
+                          {log.action}
+                        </span>
+                      </td>
+                      <td className="max-w-sm truncate px-5 py-2.5 text-muted-foreground">
+                        {formatAuditSummary(log)}
+                      </td>
+                      <td className="px-5 py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedLog(log)}
+                          className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
+                        >
+                          Lihat
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
-      {showModal && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/50 p-4">
+      {/* Modal Tambah / Edit Pengguna */}
+      {showModal ? (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onClick={() => !saving && setShowModal(false)}
+        >
           <form
-            onSubmit={handleSave}
-            className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl dark:bg-neutral-900"
+            onSubmit={(e) => void handleSave(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="crm-modal-panel max-h-[90vh] w-full max-w-lg overflow-y-auto border border-border bg-card p-6 text-card-foreground shadow-2xl"
           >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3 dark:border-neutral-800">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                {editingUser ? 'Edit Pengguna' : 'Tambah Pengguna Baru'}
-              </h3>
+            <div className="flex items-center justify-between border-b border-border pb-3">
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  {editingUser ? 'Edit Pengguna' : 'Tambah Pengguna Baru'}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {editingUser
+                    ? 'Perubahan role, status aktif, atau password otomatis mencabut sesi login lama pengguna.'
+                    : 'Akun baru akan langsung bisa masuk sesuai role yang diberikan.'}
+                </p>
+              </div>
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setShowModal(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                aria-label="Tutup modal pengguna"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 space-y-3">
-              {error && (
-                <div className="rounded-xl bg-rose-50 px-3 py-2 text-xs text-rose-700">
-                  {error}
+            <div className="mt-4 space-y-3.5 text-xs">
+              {formError ? (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-700 dark:text-rose-300">
+                  {formError}
                 </div>
-              )}
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Nama Lengkap
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">Nama Lengkap</label>
+                  <input
+                    required
+                    minLength={2}
+                    maxLength={150}
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Misal: Siti Aminah"
+                    className="h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">Email</label>
+                  <input
+                    required
+                    type="email"
+                    maxLength={255}
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="siti@tokoanda.com"
+                    className="h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">Role Akses</label>
+                  <select
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as TenantRole)}
+                    className="h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  >
+                    <option value="agent">Agent (CS / Sales)</option>
+                    <option value="supervisor">Supervisor (Operasional &amp; Bot)</option>
+                    <option value="admin">Admin</option>
+                    {isPrivileged || editingUser?.role === 'owner' ? (
+                      <option value="owner">Owner</option>
+                    ) : null}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-medium text-foreground">
+                    Password{' '}
+                    <span className="font-normal text-muted-foreground">
+                      {editingUser ? '(Opsional, min. 8)' : '(Min. 8 karakter)'}
+                    </span>
+                  </label>
+                  <PasswordInput
+                    required={!editingUser}
+                    minLength={8}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="••••••••"
+                    className="h-9 w-full rounded-xl border border-input bg-background px-3 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                  />
+                </div>
+              </div>
+
+              {!(editingUser && editingUser.id === currentUserId) ? (
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-border bg-muted/35 px-3.5 py-2.5">
+                  <div>
+                    <div className="font-semibold text-foreground">Status Akun Aktif</div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Matikan untuk memblokir login dan mencabut seluruh sesi aktif.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={isActive}
+                    onChange={(e) => setIsActive(e.target.checked)}
+                    className="h-4 w-4 accent-emerald-600"
+                  />
                 </label>
-                <input
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Misal: Siti Aminah"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Email</label>
-                <input
-                  required
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="siti@tokoanda.com"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">Role</label>
-                <select
-                  value={role}
-                  onChange={(e) =>
-                    setRole(e.target.value as 'owner' | 'admin' | 'supervisor' | 'agent')
-                  }
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+              ) : null}
+
+              {/* Progressive Disclosure: Morning Briefing & ERP */}
+              <div className="overflow-hidden rounded-xl border border-border">
+                <button
+                  type="button"
+                  onClick={() => setShowBriefingFields((v) => !v)}
+                  className="flex w-full items-center justify-between bg-muted/40 px-3.5 py-2.5 text-left font-semibold text-foreground hover:bg-muted/70"
                 >
-                  <option value="agent">Agent (CS / Sales)</option>
-                  <option value="supervisor">Supervisor (Operasional & Bot)</option>
-                  <option value="admin">Admin</option>
-                  <option value="owner">Owner</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-medium text-slate-700">
-                  Password {editingUser ? '(Kosongkan jika tidak diubah)' : '(Minimal 6 karakter)'}
-                </label>
-                <PasswordInput
-                  required={!editingUser}
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-                />
+                  <span className="inline-flex items-center gap-2">
+                    <Bell className="h-3.5 w-3.5 text-primary" strokeWidth={1.75} />
+                    Morning WA Briefing &amp; Integrasi ERP (Opsional)
+                  </span>
+                  {showBriefingFields ? (
+                    <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                  )}
+                </button>
+
+                {showBriefingFields ? (
+                  <div className="space-y-3 border-t border-border bg-card p-3.5">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          Nomor WhatsApp Pribadi
+                        </label>
+                        <input
+                          value={whatsappPhone}
+                          onChange={(e) => setWhatsappPhone(e.target.value)}
+                          placeholder="6281234567890"
+                          className="h-9 w-full rounded-xl border border-input bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          Peran Morning Briefing
+                        </label>
+                        <select
+                          value={briefingRole}
+                          onChange={(e) => setBriefingRole(e.target.value as BriefingRole)}
+                          className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        >
+                          <option value="none">Tidak menerima briefing</option>
+                          <option value="sales">Sales (Prioritas Pribadi)</option>
+                          <option value="spv">SPV (Kontrol Tim)</option>
+                          <option value="manager">Manager (Ringkasan Eksekutif)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          Kode Sales ERP
+                        </label>
+                        <input
+                          value={erpSalesPersonCode}
+                          onChange={(e) => setErpSalesPersonCode(e.target.value)}
+                          placeholder="Misal: SLS-001"
+                          className="h-9 w-full rounded-xl border border-input bg-background px-3 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block font-medium text-foreground">
+                          Atasan Langsung (SPV)
+                        </label>
+                        <select
+                          value={spvUserId}
+                          onChange={(e) => setSpvUserId(e.target.value)}
+                          className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                        >
+                          <option value="">Tidak ada / langsung Owner</option>
+                          {spvCandidates.map((cand) => (
+                            <option key={cand.id} value={cand.id}>
+                              {cand.fullName} ({ROLE_LABELS[cand.role] ?? cand.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <label className="flex cursor-pointer items-center justify-between rounded-lg border border-border bg-muted/30 px-3 py-2">
+                      <span className="font-medium text-foreground">
+                        Kirim Morning WA Briefing (Opt-In)
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={briefingOptIn}
+                        onChange={(e) => setBriefingOptIn(e.target.checked)}
+                        className="h-4 w-4 accent-emerald-600"
+                      />
+                    </label>
+                  </div>
+                ) : null}
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end gap-2 border-t border-slate-100 pt-4">
+            <div className="mt-5 flex justify-end gap-2 border-t border-border pt-4">
               <button
                 type="button"
+                disabled={saving}
                 onClick={() => setShowModal(false)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-medium text-slate-600"
+                className="h-9 rounded-xl border border-border bg-background px-4 text-xs font-semibold text-foreground hover:bg-muted"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                className="h-9 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
               >
                 {saving ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
           </form>
         </div>
-      )}
+      ) : null}
+
+      {/* Modal Read-Only Detail Pengguna */}
+      {detailUser ? (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onClick={() => setDetailUser(null)}
+        >
+          <div
+            className="crm-modal-panel w-full max-w-md border border-border bg-card p-5 text-card-foreground shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-foreground">{detailUser.fullName}</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">{detailUser.email}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDetailUser(null)}
+                aria-label="Tutup detail pengguna"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 grid grid-cols-3 gap-y-2.5 rounded-xl border border-border bg-muted/30 p-3.5 text-xs">
+              <span className="text-muted-foreground">Role</span>
+              <span className="col-span-2 font-semibold text-foreground">
+                {ROLE_LABELS[detailUser.role] ?? detailUser.role}
+              </span>
+              <span className="text-muted-foreground">Status</span>
+              <span className="col-span-2 font-semibold text-foreground">
+                {detailUser.isActive ? 'Aktif' : 'Nonaktif'}
+              </span>
+              <span className="text-muted-foreground">Terdaftar</span>
+              <span className="col-span-2 text-foreground tabular-nums">
+                {formatDateId(detailUser.createdAt, true)}
+              </span>
+              <span className="text-muted-foreground">WhatsApp</span>
+              <span className="col-span-2 font-mono text-[11px] text-foreground tabular-nums">
+                {detailUser.whatsappPhone || '-'}
+              </span>
+              <span className="text-muted-foreground">Briefing</span>
+              <span className="col-span-2 text-foreground">
+                {BRIEFING_ROLE_LABELS[detailUser.briefingRole] ?? detailUser.briefingRole} ·{' '}
+                {detailUser.briefingOptIn ? 'Opt-In Aktif' : 'Nonaktif'}
+              </span>
+              <span className="text-muted-foreground">Kode ERP</span>
+              <span className="col-span-2 font-mono text-[11px] text-foreground">
+                {detailUser.erpSalesPersonCode || '-'}
+              </span>
+              <span className="text-muted-foreground">Atasan (SPV)</span>
+              <span className="col-span-2 text-foreground">
+                {detailUser.spvUserId ? userNameMap.get(detailUser.spvUserId) ?? '-' : '-'}
+              </span>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDetailUser(null)}
+                className="h-8 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
+              >
+                Tutup
+              </button>
+              {canManageTarget(detailUser) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = detailUser;
+                    setDetailUser(null);
+                    openEditModal(target);
+                  }}
+                  className="h-8 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover"
+                >
+                  Edit Pengguna
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal Detail Audit Log */}
+      {selectedLog ? (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onClick={() => setSelectedLog(null)}
+        >
+          <div
+            className="crm-modal-panel w-full max-w-lg border border-border bg-card p-5 text-card-foreground shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div>
+                <h4 className="text-sm font-bold text-foreground">Detail Audit Log</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                  {formatDateId(selectedLog.createdAt, true)} · {selectedLog.action}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedLog(null)}
+                aria-label="Tutup detail audit log"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3 text-xs">
+              <div className="grid grid-cols-3 gap-2 rounded-xl border border-border bg-muted/30 p-3">
+                <span className="text-muted-foreground">Aktor</span>
+                <span className="col-span-2 font-medium text-foreground">
+                  {selectedLog.actorEmail || 'system'}
+                </span>
+                <span className="text-muted-foreground">Target</span>
+                <span className="col-span-2 break-all font-mono text-[11px] text-foreground">
+                  {selectedLog.targetType || '-'} ({selectedLog.targetId || '-'})
+                </span>
+              </div>
+              <div>
+                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Metadata
+                </p>
+                <pre className="max-h-56 overflow-auto rounded-xl border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
+                  {JSON.stringify(selectedLog.metadata ?? {}, null, 2)}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </AppShell>
   );
 }

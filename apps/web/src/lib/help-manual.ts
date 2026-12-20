@@ -1,11 +1,39 @@
+export type HelpCategory =
+  | 'Memulai'
+  | 'Saluran & Broadcast'
+  | 'AI & Otomatisasi'
+  | 'CRM & Integrasi'
+  | 'Super Admin';
+
+export interface HelpTableBlock {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface HelpSection {
+  title: string;
+  badge?: string;
+  description?: string;
+  items?: string[];
+  table?: HelpTableBlock;
+}
+
 export interface HelpTopic {
   id: string;
   route: string;
   title: string;
-  category: 'Memulai' | 'Saluran & Broadcast' | 'AI & Otomatisasi' | 'CRM & Integrasi';
+  category: HelpCategory;
   summary: string;
   steps: string[];
   tips?: string[];
+  roleScope?: 'super_admin';
+  highlights?: Array<{ label: string; value: string; note?: string }>;
+  sections?: HelpSection[];
+  dos?: string[];
+  donts?: string[];
+  securityNotes?: string[];
+  troubleshooting?: Array<{ issue: string; cause: string; fix: string }>;
+  actionLink?: { label: string; href: string };
 }
 
 export const HELP_TOPICS: HelpTopic[] = [
@@ -260,15 +288,307 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'super-admin',
     route: '/super-admin',
-    title: 'Super Admin Platform (Kelola Tenant)',
-    category: 'CRM & Integrasi',
+    title: '1. Ringkasan, Peran & Orientasi Super Admin',
+    category: 'Super Admin',
+    roleScope: 'super_admin',
     summary:
-      'Konsol khusus Super Admin untuk memantau semua perusahaan yang terdaftar, mengecek status koneksi global, kesehatan PostgreSQL/Redis/Evolution API, dan mengatur kuota tenant.',
-    steps: [
-      'Lihat ringkasan Total Perusahaan Terdaftar, Total Koneksi, dan status UP/DOWN infrastruktur inti.',
-      'Pada tab Daftar Perusahaan, klik Kuota untuk mengubah batas nomor WA/broadcast/token AI tiap tenant, atau Suspend/Aktifkan workspace.',
-      'Buka tab Monitor Semua Koneksi untuk mengecek seluruh perangkat WhatsApp & Omnichannel lintas tenant.',
+      'Control Plane lintas tenant untuk mengelola seluruh workspace, paket SaaS, koneksi WhatsApp, 7 antrean BullMQ, integrasi ERP, kuota AI, serta keamanan sesi tanpa melanggar privasi data pelanggan tenant.',
+    highlights: [
+      { label: 'Struktur Konsol', value: '8 Tab / 9 Modul', note: 'ERP & AI Hub memuat 2 sub-view' },
+      { label: 'API Control Plane', value: '24 Endpoint', note: 'Prefix /api/v1/super-admin/*' },
+      { label: 'Antrean BullMQ', value: '7 Queue Aktif', note: 'Isolasi anti-noisy neighbor' },
+      { label: 'Cek Infrastruktur', value: '4 Layanan', note: 'PostgreSQL, Redis, Evolution, MinIO' },
     ],
+    steps: [
+      'Buka menu Super Admin (/super-admin). Pastikan Anda masuk dengan akun ber-role super_admin; token hasil Support Impersonation otomatis diblokir di rute ini.',
+      'Periksa kartu ringkasan atas: Total Perusahaan (aktif/total), Koneksi WA (online/total), Total User Global, Total Kontak, serta status UP/DOWN infrastruktur inti.',
+      'Lakukan pengecekan pagi pada tab Queue & Health untuk memastikan PostgreSQL, Redis, Evolution API, dan MinIO berstatus UP serta tidak ada penumpukan Failed Jobs.',
+      'Buka tab ERP & AI Hub untuk memantau kesehatan konektor ERP, Error Rate External API 24 jam terakhir, dan tenant yang kuota token AI-nya hampir habis (>= 80%).',
+      'Gunakan tab Audit Log setiap kali selesai melakukan perubahan kuota, suspend tenant, toggle feature flag, force logout, atau impersonasi untuk memastikan jejaknya tercatat.',
+    ],
+    sections: [
+      {
+        title: 'Perbedaan Super Admin vs Tenant Admin',
+        description:
+          'Super Admin hanya mengelola metadata operasional lintas workspace, bukan isi percakapan pelanggan atau transaksi bisnis tenant.',
+        table: {
+          headers: ['Aspek', 'Super Admin (super_admin)', 'Tenant Admin (owner / admin)'],
+          rows: [
+            ['Cakupan Data', 'Lintas seluruh tenant (metadata operasional)', 'Terisolasi 1 tenant via PostgreSQL RLS'],
+            ['Workspace & Paket', 'Buat tenant, suspend/aktifkan, ubah kuota, paket & feature flags', 'Atur profil perusahaan sendiri, jam kerja & tim'],
+            ['Keamanan & Sesi', 'Force Logout user/tenant & Support Impersonation beraudit', 'Kelola user & role di dalam tenant sendiri'],
+            ['Operasional Infra', 'Monitor DB/Redis/Evolution/MinIO, 7 antrean BullMQ & sync WA', 'Kelola nomor WA milik tenant sendiri'],
+            ['ERP & AI Governance', 'Pantau health ERP, error rate API, token AI & kill-switch Advisor', 'Isi kredensial ERP/POS, BYOK Gemini & Bot Studio'],
+            ['Batasan Privasi', 'Tanpa isi chat, raw number_key, password, API key & payload nota', 'Akses penuh data percakapan & transaksi tenant sendiri'],
+          ],
+        },
+      },
+      {
+        title: 'Peta Cepat 8 Tab Utama (9 Modul)',
+        table: {
+          headers: ['Tab', 'Komponen', 'Kegunaan Utama'],
+          rows: [
+            ['Tenants', 'TenantsTab', 'Buat workspace & owner baru, edit nama/logo/kuota, Suspend/Aktifkan & Force Logout tenant'],
+            ['Users', 'UsersTab', 'Kelola user lintas tenant, ubah role, edit/reset password, hapus, Force Logout & Impersonation'],
+            ['Plans', 'PlansTab', 'Kelola master paket SaaS (starter, business, enterprise) & kuota default'],
+            ['Channels', 'ChannelsTab', 'Monitor semua nomor WA lintas tenant dengan number_key disamarkan'],
+            ['Feature Flags', 'FeatureFlagsTab', 'Nyalakan/matikan modul per tenant tanpa deploy ulang + tambah custom flag snake_case'],
+            ['Audit Log', 'AuditLogsTab', 'Riwayat append-only hingga 500 aksi mutasi terbaru beserta actor, IP & metadata'],
+            ['Queue & Health', 'QueueHealthTab', 'Status 4 infra, 7 antrean BullMQ (Pause/Resume), Failed Jobs (Retry/Hapus) & Sync WA'],
+            ['ERP & AI Hub', 'ErpAiHubTab', '2 sub-view: ERP & External API + AI Governance & Kuota (token Redis, BYOK & kill-switch)'],
+          ],
+        },
+      },
+    ],
+    tips: [
+      'Gunakan tombol F1 di halaman /super-admin kapan saja untuk membuka ringkasan bantuan cepat.',
+      'Panduan lengkap versi dokumen tersedia di repositori pada file docs/SUPER_ADMIN_MANUAL.md.',
+      'Pastikan selalu mengecek perubahan di Light Mode maupun Dark Mode saat melakukan pembaruan UI.',
+    ],
+    actionLink: { label: 'Buka Konsol Super Admin', href: '/super-admin' },
+  },
+  {
+    id: 'super-admin-tabs',
+    route: '/super-admin',
+    title: '2. Panduan Lengkap 8 Tab & Cara Penggunaan',
+    category: 'Super Admin',
+    roleScope: 'super_admin',
+    summary:
+      'Langkah operasional detail untuk setiap tab di konsol Super Admin: Tenants, Users, Plans, Channels, Feature Flags, Audit Log, Queue & Health, serta ERP & AI Hub.',
+    steps: [
+      'Tenants: Klik + Tambah Perusahaan untuk provisioning workspace + owner + paket awal. Klik Edit untuk mengubah nama, logo (kolom tenants.logo_url), dan batas kuota (maxChannels, dailyBroadcastLimit, monthlyAiTokens, monthlyExternalApiCalls). Gunakan Suspend/Aktifkan untuk membekukan sementara, atau ikon Force Logout untuk mengeluarkan semua user non-super_admin.',
+      'Users: Tambah user ke tenant tertentu lewat + Tambah User ke Tenant, ubah role langsung lewat dropdown (super_admin, owner, admin, supervisor, agent), atau klik ikon Pensil untuk edit profil, pindah tenant, isi kode sales ERP/briefing role & reset password. Ikon UserCheck membuka Support Impersonation (khusus akun aktif non-super_admin), ikon LogOut menjalankan Force Logout user, dan ikon Trash melakukan soft-delete.',
+      'Plans: Tambah/edit katalog paket SaaS dan kuota bawaan. Paket yang masih dipakai minimal 1 tenant (tenants.plan_code) otomatis ditolak saat dihapus—pindahkan tenant terkait ke paket lain terlebih dahulu.',
+      'Channels: Tinjau seluruh nomor WhatsApp & Omnichannel lintas tenant (status open/offline, engine type, instance name, dan number_key yang disamarkan). Untuk memicu sinkronisasi status aktif ke Evolution API, buka tab Queue & Health.',
+      'Feature Flags: Aktifkan atau matikan fitur per workspace secara instan tanpa deploy ulang. Gunakan input flag_baru_snake_case (huruf kecil, angka, underscore, 2–49 karakter) bila ada modul eksperimental baru. Setiap perubahan langsung tersimpan ke tenants.feature_flags dan tercatat di Audit Log.',
+      'Audit Log: Tinjau riwayat perubahan penting (aktor, waktu, jenis aksi, target tenant/ID, alamat IP, dan metadata ringkas) hingga 500 entri terbaru. Klik Muat Ulang setelah menjalankan operasi sensitif.',
+      'Queue & Health: Pantau PostgreSQL, Redis, Evolution API, MinIO, dan 7 antrean BullMQ. Gunakan Pause/Resume untuk menahan antrean bermasalah, klik alasan error pada Failed Jobs untuk membaca metadata teknis, lalu pilih Retry (reset percobaan) atau Hapus (konfirmasi 2 klik). Gunakan tombol Sync Status / Sinkronkan Semua pada tabel channel di bawahnya.',
+      'ERP & AI Hub: Pilih sub-view ERP & External API untuk memantau konektor ERP (origin saja, tanpa kredensial DB/API key), traffic & Error Rate 24 jam/7 hari, serta log error tanpa payload transaksi. Pindah ke AI Governance & Kuota untuk melihat token Redis bulanan, status BYOK vs Platform, aktivitas 7 hari, kill-switch AI Advisor, dan tombol Atur Cap.',
+    ],
+    sections: [
+      {
+        title: 'Preset Feature Flags Bawaan',
+        table: {
+          headers: ['Key Flag', 'Modul', 'Fungsi'],
+          rows: [
+            ['partner_offer', 'Partner Offer Intelligence', 'Rekomendasi restock, cross-sell, win-back & hold aging berbasis aturan'],
+            ['ai_strategist', 'AI Strategist & Briefing', 'Analisa malam hari, morning WA briefing & arahan taktis bot'],
+            ['erp_syspro', 'Integrasi SYSPRO ERP', 'Sinkronisasi inkremental partner, stok/pricelist, SO & aging piutang'],
+            ['wa_flows', 'Cloud API CTA & Flows', 'Pesan interaktif tombol CTA, list & carousel via WhatsApp resmi'],
+            ['external_api', 'External ERP/POS API', 'Pengiriman nota/invoice keluar menggunakan Number Key (nk_...)'],
+            ['human_handover', 'Human Handover Live Chat', 'Eskalasi otomatis percakapan AI ke agen manusia secara real-time'],
+          ],
+        },
+      },
+      {
+        title: 'Daftar 7 Antrean BullMQ & Perannya',
+        description:
+          'Seluruh antrean menggunakan Redis DB REDIS_BULLMQ_DB. Konstanta QUEUE_OUTBOUND_TRANSACTIONAL merupakan alias dari external-transactional sehingga tidak didaftarkan dua kali.',
+        table: {
+          headers: ['Nama Antrean', 'Kelompok', 'Fungsi & Catatan Operasional'],
+          rows: [
+            ['inbound-realtime', 'Real-time', 'Webhook pesan masuk & respons bot AI (prioritas tertinggi — hindari pause lama)'],
+            ['external-transactional', 'Outbound', 'Nota/invoice ERP & POS (prioritas tinggi agar tidak tertahan broadcast)'],
+            ['outbound-broadcast', 'Outbound', 'Kampanye blast massal (paling aman di-Pause pertama kali saat terjadi lonjakan error)'],
+            ['ai-advisor', 'AI Advisor', 'Analisis AI Strategist on-demand'],
+            ['ai-advisor-nightly', 'AI Advisor', 'Analisis terjadwal malam hari'],
+            ['ai-briefing-dispatcher', 'AI Advisor', 'Pengiriman morning WA briefing harian'],
+            ['partner-offer-sync', 'Sync', 'Sinkronisasi rekomendasi penawaran partner'],
+          ],
+        },
+      },
+      {
+        title: 'Sumber Data AI Governance & Kuota',
+        items: [
+          'Kunci Redis token bulanan: ai_tokens:<tenantId>:<YYYY-MM> (total kuota) dan ai_advisor_tokens:<tenantId>:<YYYY-MM> (khusus AI Advisor).',
+          'Badge BYOK Tenant / BYOK Bot menandakan tenant memakai API key sendiri (terenkripsi); badge Platform menandakan memakai kuota platform (default 500.000 token/bulan bila tidak diubah di quotas.monthlyAiTokens).',
+          'Aktivitas 7 hari merangkum rekomendasi AI (total & pending), briefing WA (terkirim vs gagal), directive pending, dan partner offer.',
+          'Kosongkan input pada modal Atur Cap bila ingin batas AI Advisor kembali mengikuti kuota bulanan tenant.',
+        ],
+      },
+    ],
+    tips: [
+      'Tombol Sync Status pada Queue & Health otomatis melewati channel bertipe cloud_api / meta_cloud (ditandai skipped_non_evolution).',
+      'Avatar logo pada TenantsTab membaca tenants.logo_url lebih dulu, lalu mundur otomatis ke quotas.logoUrl bagi tenant lama.',
+    ],
+    actionLink: { label: 'Buka Konsol Super Admin', href: '/super-admin' },
+  },
+  {
+    id: 'super-admin-security',
+    route: '/super-admin',
+    title: '3. Fitur Keamanan, Privasi, Force Logout & Impersonation',
+    category: 'Super Admin',
+    roleScope: 'super_admin',
+    summary:
+      'Ringkasan lapisan perlindungan yang terpasang pada backoffice Super Admin: SECURITY DEFINER, Privacy by Design, audit append-only, token versioning untuk Force Logout, dan Support Impersonation berbasis tiket.',
+    steps: [
+      'Seluruh endpoint /api/v1/super-admin/* dilindungi oleh JwtAuthGuard + RolesGuard + @Roles("super_admin"). Role owner/admin tenant otomatis ditolak.',
+      'Semua operasi database lintas tenant wajib melalui fungsi PostgreSQL SECURITY DEFINER (SET search_path = public), dengan izin EXECUTE dicabut dari PUBLIC dan diberikan hanya ke role crm_app.',
+      'Untuk mencabut sesi yang dicurigai bocor, jalankan Force Logout (per user di tab Users atau massal non-super_admin di tab Tenants). Sistem menaikkan users.token_version dan memperbarui cache Redis auth:tv:<userId>.',
+      'Untuk membantu troubleshooting klien tanpa meminta password, gunakan Support Impersonation dari tab Users. Wajib isi alasan/nomor tiket (min. 5 karakter) dan pilih durasi 10–30 menit (disarankan 15 menit).',
+      'Selama mode impersonasi, banner amber wajib tampil di atas layar bersama sisa waktu. Token impersonasi ditolak di /super-admin/* maupun endpoint refresh token.',
+      'Klik Kembali ke Super Admin di banner (atau tunggu hingga token habis dan menerima HTTP 401) agar sesi Super Admin asli yang disimpan di sessionStorage tab tersebut dipulihkan otomatis.',
+    ],
+    securityNotes: [
+      'Masking Kredensial & Rahasia: number_key selalu disamarkan (left(6) + •••• + right(4)); encrypted_api_key ERP dan password_hash tidak pernah dikirim ke UI.',
+      'Sanitasi Payload Operasional: URL ERP dipotong hanya sampai origin (tanpa path/query/credential). Log error External API tidak menyertakan request_payload atau response_payload. Payload Failed Jobs disaring lewat allowlist metadata teknis (ID tenant/channel/kampanye, tanggal, purpose).',
+      'Audit Log Append-Only: Role crm_app hanya diberi izin SELECT dan INSERT pada tabel super_admin_audit_logs (tanpa UPDATE/DELETE).',
+      'Invalidasi Sesi Multi-Jalur: Klaim tv (token_version) diverifikasi di JwtAuthGuard (REST API), auth.service.ts refresh() (mencegah cetak access token baru dari refresh token lama), dan handshake ulang WebSocket namespace /inbox.',
+      'Proteksi Anti-Impersonation Berantai: Tidak diizinkan melakukan impersonasi ke sesama super_admin, akun nonaktif/terhapus, atau tenant yang sedang disuspend.',
+      'Proteksi Hapus Paket: DELETE /plans/:id ditolak otomatis oleh super_admin_count_tenants_by_plan() apabila masih ada tenant aktif yang memakai paket tersebut.',
+    ],
+    sections: [
+      {
+        title: 'Event Audit Log yang Dicatat Otomatis',
+        table: {
+          headers: ['Kelompok', 'Nama Action di super_admin_audit_logs'],
+          rows: [
+            ['Tenants', 'tenant.create, tenant.update, tenant.flags.update, tenant.ai_advisor.update, tenant.force_logout'],
+            ['Users', 'user.create, user.update, user.delete, user.force_logout, user.impersonate'],
+            ['Plans', 'plan.create, plan.update, plan.delete'],
+            ['Queues', 'queue.pause, queue.resume, queue.job.retry, queue.job.remove'],
+            ['Channels', 'channel.sync, channel.sync_all'],
+          ],
+        },
+      },
+      {
+        title: 'Checklist Hardening Produksi (Wajib Sebelum Go-Live Publik)',
+        items: [
+          'Ganti seluruh secret placeholder dev (JWT_SECRET, APP_ENCRYPTION_KEY, password PostgreSQL, MinIO & Evolution API) — hapus fallback secret hardcoded di produksi.',
+          'Aktifkan requirepass pada Redis produksi, sesuaikan CACHE_REDIS_URI milik evolution-api, dan isi env REDIS_PASSWORD (dukungan di RedisService & koneksi BullMQ sudah tersedia).',
+          'Batasi cors: { origin: "*" } pada inbox.gateway.ts ke domain frontend resmi.',
+          'Catat bahwa pemutusan koneksi WebSocket aktif saat Force Logout saat ini terjadi ketika klien reconnect/memuat ulang; untuk pemutusan instan di tengah sesi aktif, tambahkan room user:<id> atau sinyal pub/sub Redis.',
+        ],
+      },
+    ],
+    tips: [
+      'Pastikan migrasi 0026_user_token_version_impersonation.sql, patch auth.service.ts (refresh), dan inbox.gateway.ts sudah diuji end-to-end dan di-commit sebelum dipakai di lingkungan produksi.',
+      'Sesi asli Super Admin selama impersonasi hanya disimpan di sessionStorage tab aktif—tutup tab tersebut bila selesai memakai perangkat bersama.',
+    ],
+  },
+  {
+    id: 'super-admin-sop',
+    route: '/super-admin',
+    title: '4. SOP Insiden, Do & Don\'t, API & Strategi AI',
+    category: 'Super Admin',
+    roleScope: 'super_admin',
+    summary:
+      'Prosedur standar untuk Super Admin baru saat menghadapi insiden, daftar tegas Do & Don\'t, strategi kuota token AI (Hybrid vs Reseller), referensi 24 endpoint API, riwayat migrasi 0018–0026, dan panduan troubleshooting.',
+    steps: [
+      'SOP Support Impersonation: (1) Pastikan ada nomor tiket/permintaan resmi dari owner/admin tenant. (2) Buka Users -> klik ikon UserCheck -> isi alasan/tiket (min. 5 karakter) -> pilih 15 menit. (3) Periksa banner kuning aktif. (4) Klik Kembali ke Super Admin setelah selesai & verifikasi event user.impersonate di Audit Log.',
+      'SOP Force Logout: (1) Untuk 1 akun bocor, klik ikon LogOut di tab Users. (2) Untuk dugaan kebocoran 1 perusahaan, klik ikon LogOut di tab Tenants (akun super_admin dilewati). (3) Konfirmasi "Ya, Cabut Sesi", lalu minta pengguna terkait login ulang dan mengganti password.',
+      'SOP Broadcast Macet / Channel Offline: (1) Buka Queue & Health -> klik Pause pada outbound-broadcast agar chat real-time & nota ERP tidak terganggu. (2) Klik Sinkronkan Semua pada Kesehatan Channel WhatsApp. (3) Buka detail alasan error di tabel Failed Jobs. (4) Setelah masalah teratasi (mis. QR di-scan ulang), klik Retry pada job yang layak lalu Resume antrean.',
+      'SOP Lonjakan Token AI: (1) Buka ERP & AI Hub -> AI Governance & Kuota. (2) Cari tenant berstatus Low/Habis Kuota atau error briefing tinggi. (3) Matikan toggle AI Advisor sementara (kill-switch) atau turunkan Atur Cap bila ada aktivitas tidak wajar. (4) Verifikasi pencatatan tenant.ai_advisor.update di Audit Log.',
+    ],
+    dos: [
+      'Selalu isi nomor tiket atau alasan jelas saat memakai Support Impersonation dan pilih durasi sesingkat mungkin (15 menit disarankan).',
+      'Selalu periksa tab Audit Log setelah melakukan perubahan kuota, toggle flag, force logout, suspend tenant, atau retry massal.',
+      'Gunakan Pause hanya pada antrean yang bermasalah (mis. outbound-broadcast) agar antrean prioritas inbound-realtime dan external-transactional tetap jalan.',
+      'Jalankan Force Logout segera ketika ada laporan laptop hilang, kebocoran kredensial, atau staf tenant mengundurkan diri.',
+      'Prioritaskan model Hybrid (kuota bulanan terbundel untuk Starter/Business + BYOK untuk Enterprise/volume tinggi) dibanding menjual token API mentah.',
+      'Gunakan prefix migrasi mulai dari 0027_... untuk setiap perubahan skema database baru dan jalankan typecheck API + Web sebelum commit.',
+      'Pantau kesehatan 4 infrastruktur (PostgreSQL, Redis, Evolution API, MinIO) secara berkala di Queue & Health.',
+    ],
+    donts: [
+      'Jangan pernah meminta atau mencatat password asli milik Owner/Admin/Agen tenant untuk keperluan troubleshooting.',
+      'Jangan mencoba impersonasi sesama super_admin atau membagikan raw number_key, JWT, maupun API key tenant lewat chat/tiket.',
+      'Jangan menghapus atau mengubah file migrasi lama 0018_super_admin.sql karena tetap dibutuhkan saat membangun database kosong baru.',
+      'Jangan menjalankan next build ketika server dev (pnpm dev:web) masih menyala agar cache .next tidak memicu error HTTP 500.',
+      'Jangan mem-bypass RLS PostgreSQL melalui query langsung dari endpoint bisnis biasa—gunakan fungsi SECURITY DEFINER yang sudah di-REVOKE dari PUBLIC.',
+      'Jangan langsung melakukan Pause pada antrean inbound-realtime atau external-transactional tanpa koordinasi darurat karena menghentikan chat pelanggan & nota ERP.',
+      'Jangan mengklaim atau menjual fitur reseller token API mentah sebelum memiliki metering input/output/thinking/model, ledger kredit atomik, dan verifikasi ToS penyedia API.',
+      'Jangan memakai window.alert(), window.confirm(), atau window.prompt() saat menambah UI baru; selalu gunakan useUiFeedback().',
+    ],
+    sections: [
+      {
+        title: 'Strategi Kuota Token AI: BYOK vs Managed Credits',
+        items: [
+          'Rekomendasi saat ini: gunakan model Hybrid (kuota bulanan terbundel di dalam paket Starter/Business, dan BYOK untuk Enterprise/pemakaian tinggi) agar margin tidak tergerus fluktuasi tarif model & kurs USD.',
+          'Prasyarat sebelum menjual paket Top-Up / Add-On Kuota AI: (1) pisahkan pencatatan input token, output token, thinking token, cached input & nama model di Redis/DB, (2) buat tabel ledger kredit atomik (ai_credit_wallets & ai_credit_ledger) dengan idempotency key, (3) verifikasi ketentuan terbaru penyedia API terutama bila fitur Grounding with Google Search (enable_external_market_context) diaktifkan.',
+        ],
+      },
+      {
+        title: 'Referensi 24 Endpoint /api/v1/super-admin/*',
+        table: {
+          headers: ['Kelompok', 'Method & Path', 'Fungsi / Audit'],
+          rows: [
+            ['Overview', 'GET /overview', 'KPI global, infra, tenants, channels, users, plans'],
+            ['Audit', 'GET /audit-logs?limit=100', 'Log audit terbaru (batas 1–500)'],
+            ['Tenants', 'POST /tenants', 'Buat workspace & owner baru (tenant.create)'],
+            ['Tenants', 'PATCH /tenants/:id', 'Edit nama, logo_url, plan_code, status & kuota (tenant.update)'],
+            ['Tenants', 'PATCH /tenants/:id/flags', 'Merge JSONB feature_flags (tenant.flags.update)'],
+            ['Tenants', 'PATCH /tenants/:id/ai-advisor', 'Kill-switch & cap AI Advisor (tenant.ai_advisor.update)'],
+            ['Tenants', 'POST /tenants/:id/force-logout', 'Cabut sesi non-super_admin 1 tenant (tenant.force_logout)'],
+            ['Users', 'POST /users', 'Tambah user lintas tenant (user.create)'],
+            ['Users', 'PATCH /users/:id', 'Ubah role, status, profil, sales ERP & reset password (user.update)'],
+            ['Users', 'DELETE /users/:id', 'Soft-delete user & invalidasi cache auth:tv (user.delete)'],
+            ['Users', 'POST /users/:id/force-logout', 'Cabut seluruh sesi 1 user (user.force_logout)'],
+            ['Users', 'POST /users/:id/impersonate', 'Terbitkan JWT impersonasi 5–30 menit (user.impersonate)'],
+            ['Plans', 'POST /plans', 'Tambah master paket SaaS (plan.create)'],
+            ['Plans', 'PATCH /plans/:id', 'Ubah paket & kuota default (plan.update)'],
+            ['Plans', 'DELETE /plans/:id', 'Hapus paket jika tidak dipakai tenant (plan.delete)'],
+            ['Queues', 'GET /queues', 'Status 7 antrean BullMQ, infra & failedJobs tersanitasi'],
+            ['Queues', 'POST /queues/:name/pause', 'Jeda antrean (queue.pause)'],
+            ['Queues', 'POST /queues/:name/resume', 'Lanjutkan antrean (queue.resume)'],
+            ['Queues', 'POST /queues/:name/jobs/:jobId/retry', 'Retry failed job dengan reset percobaan (queue.job.retry)'],
+            ['Queues', 'DELETE /queues/:name/jobs/:jobId', 'Hapus permanen failed job (queue.job.remove)'],
+            ['Channels', 'POST /channels/sync-status', 'Sync semua instance Evolution batch 5 paralel (channel.sync_all)'],
+            ['Channels', 'POST /channels/:id/sync-status', 'Sync 1 channel Evolution (channel.sync)'],
+            ['ERP Hub', 'GET /erp-hub', 'Integrasi ERP (origin saja), traffic & error API 24j/7h'],
+            ['AI Gov', 'GET /ai-governance', 'Metering Redis bulanan, status BYOK & aktivitas advisor 7h'],
+          ],
+        },
+      },
+      {
+        title: 'Riwayat Migrasi Database Super Admin (Aturan Baru: mulai 0027_...)',
+        table: {
+          headers: ['File Migrasi', 'Ringkasan'],
+          rows: [
+            ['0018_super_admin.sql', 'Fungsi awal list_tenants, list_all_channels & update_tenant (jangan diubah/dihapus)'],
+            ['0019_super_admin_masters.sql', 'Tabel platform_plans & fungsi CRUD user lintas tenant'],
+            ['0020_super_admin_hardening.sql', 'Kolom plan_code/feature_flags/logo_url, super_admin_audit_logs, masking number_key & REVOKE PUBLIC'],
+            ['0021_super_admin_definer_ops.sql', 'SECURITY DEFINER metadata tenant, merge flags, profil/soft-delete user & cek hapus paket'],
+            ['0022_super_admin_overview_meta.sql', 'Drop & buat ulang super_admin_list_tenants() dengan plan_code, feature_flags & logo_url'],
+            ['0023_super_admin_channel_sync.sql', 'super_admin_update_channel_status() untuk sinkronisasi Evolution API'],
+            ['0024_super_admin_erp_ai_hub.sql', 'Fungsi read-only ERP, External API, AI Governance & kill-switch advisor'],
+            ['0026_user_token_version_impersonation.sql', 'Kolom users.token_version + helper Force Logout, Impersonation & session state'],
+          ],
+        },
+      },
+    ],
+    troubleshooting: [
+      {
+        issue: 'Cannot GET/POST /api/v1/super-admin/... (HTTP 404)',
+        cause: 'Backend API port 3001 belum di-restart atau masih memuat build dist/ lama.',
+        fix: 'Jalankan .\\start-dev.ps1 lalu uji ulang dengan curl.exe (respons HTTP 401 tanpa JWT berarti route sudah aktif).',
+      },
+      {
+        issue: 'db:migrate gagal: cannot change return type of existing function',
+        cause: 'Runner migrasi belum memakai tabel schema_migrations atau baseline 0018_super_admin.sql belum tercatat.',
+        fix: 'Pastikan apps/api/src/database/migrate.ts sudah memakai schema_migrations dan 0018 tercatat di sana (jangan ubah isi file 0018).',
+      },
+      {
+        issue: 'Error TS2345 saat memakai toast(..., "warning")',
+        cause: 'Tipe ToastType di UiFeedback.tsx hanya menerima "info", "success", atau "error".',
+        fix: 'Ganti varian toast menjadi "info", "success", atau "error" sesuai tingkat keparahan pesan.',
+      },
+      {
+        issue: 'Tab ERP & AI Hub menampilkan angka token 0',
+        cause: 'Tenant belum memanggil AI di bulan berjalan atau REDIS_BULLMQ_DB berbeda dengan worker.',
+        fix: 'Pastikan REDIS_BULLMQ_DB sama di seluruh service dan cek kunci Redis ai_tokens:<tenantId>:<YYYY-MM>.',
+      },
+      {
+        issue: 'Sync Status mengembalikan skipped_non_evolution',
+        cause: 'Channel bertipe cloud_api atau meta_cloud (bukan instance Evolution/Baileys).',
+        fix: 'Perilaku normal—sinkronisasi state Evolution hanya berlaku untuk perangkat Baileys/Evolution API.',
+      },
+      {
+        issue: 'Halaman web error HTTP 500 di mode dev',
+        cause: 'Cache .next tertimpa karena next build dijalankan saat pnpm dev:web masih aktif.',
+        fix: 'Hentikan dev server sebelum build, atau gunakan typecheck selama development, lalu restart .\\start-dev.ps1.',
+      },
+    ],
+    actionLink: { label: 'Buka Konsol Super Admin', href: '/super-admin' },
   },
 ];
 
