@@ -398,13 +398,13 @@ export function AppShell({
       {mobileOpen && (
         <div
           onClick={() => setMobileOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[2px] lg:hidden"
+          className="fixed inset-0 z-[35] bg-slate-950/60 backdrop-blur-[2px] lg:hidden"
         />
       )}
 
       {/* Fixed Left Sidebar (Dark Slate #0F172A + Emerald Accent) */}
       <aside
-        className={`fixed inset-y-0 start-0 z-50 flex flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 lg:translate-x-0 ${
+        className={`fixed inset-y-0 start-0 z-40 flex flex-col border-e border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200 lg:translate-x-0 ${
           collapsed ? 'w-[72px]' : 'w-[248px]'
         } ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}`}
       >
@@ -708,7 +708,7 @@ export function AppShell({
         </header>
 
         <ImpersonationBanner />
-        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 animate-fade-in">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6">
           {(() => {
             const matchedNav = NAV_GROUPS.flatMap((g) => g.items).find((item) =>
               item.href === '/' ? pathname === '/' : pathname.startsWith(item.href),

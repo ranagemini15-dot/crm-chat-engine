@@ -108,11 +108,11 @@
 }
 
 .animate-fade-in {
-  animation: fadeIn 0.2s ease-out both;
+  animation: fadeIn 0.2s ease-out;
 }
 
 .animate-slide-up {
-  animation: slideUp 0.25s ease-out both;
+  animation: slideUp 0.25s ease-out;
 }
 
 ::-webkit-scrollbar {

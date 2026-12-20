@@ -96,8 +96,14 @@ export function AiActionCenterDrawer({
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex justify-end bg-slate-900/50 backdrop-blur-[2px]">
-      <div className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl">
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-[90] flex justify-end bg-slate-900/50 backdrop-blur-[2px]"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-lg flex-col bg-white shadow-2xl"
+      >
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <div className="flex items-center gap-2.5">
             <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">

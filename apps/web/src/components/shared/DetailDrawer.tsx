@@ -50,7 +50,7 @@ export function DetailDrawer({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-50 flex"
+      className="fixed inset-0 z-[90] flex"
       role="dialog"
       aria-modal="true"
       aria-label={title}
