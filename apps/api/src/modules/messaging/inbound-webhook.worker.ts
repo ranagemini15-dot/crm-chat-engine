@@ -3,7 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import { Worker } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
-import { QUEUE_INBOUND_REALTIME, RoutingPurpose, type InboundQueueJob } from '@crm/shared';
+import {
+  extractCtwaReferralFromWebhook,
+  QUEUE_INBOUND_REALTIME,
+  RoutingPurpose,
+  type InboundQueueJob,
+} from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { waChannels } from '../../database/schema';
 import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
@@ -65,14 +70,17 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       await this.redisService.client.set(`wa_window_24h:${job.tenantId}:${phone}`, '1', 'EX', 86400);
     }
 
-    const inboundSelection = this.extractInboundTextOrPollSelection(job.payload.data);
+    const rawInboundSelection = this.extractInboundTextOrPollSelection(job.payload.data);
+    const referral = this.extractCtwaReferral(job.payload.data);
+    const inboundSelection =
+      rawInboundSelection || (referral ? '[Pesan dari Iklan CTWA]' : undefined);
     let resolvedActionId: string | undefined;
 
-    if (phone && inboundSelection) {
+    if (phone && rawInboundSelection) {
       resolvedActionId = await this.resolveInboundCtaAction(
         job.tenantId,
         phone,
-        inboundSelection,
+        rawInboundSelection,
       );
       if (resolvedActionId) {
         this.logger.info(
@@ -181,7 +189,6 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
           }
         }
 
-        const referral = this.extractCtwaReferral(job.payload.data);
         const nfmResponseJson = this.extractNfmFlowResponse(job.payload.data);
         await this.botOrchestrator.handleInboundMessage({
           tenantId: job.tenantId,
@@ -262,39 +269,21 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       return '[WhatsApp Flow Submitted]';
     }
 
+    const imgMsg = message.imageMessage as Record<string, unknown> | undefined;
+    if (typeof imgMsg?.caption === 'string' && imgMsg.caption.trim()) {
+      return imgMsg.caption.trim();
+    }
+
+    const vidMsg = message.videoMessage as Record<string, unknown> | undefined;
+    if (typeof vidMsg?.caption === 'string' && vidMsg.caption.trim()) {
+      return vidMsg.caption.trim();
+    }
+
     return undefined;
   }
 
-  private extractCtwaReferral(data: Record<string, unknown>): {
-    sourceId?: string;
-    sourceUrl?: string;
-    headline?: string;
-    body?: string;
-    ctwaClid?: string;
-  } | undefined {
-    const directRef = data.referral as Record<string, unknown> | undefined;
-    const message = data.message as Record<string, unknown> | undefined;
-    const extended = message?.extendedTextMessage as Record<string, unknown> | undefined;
-    const contextInfo =
-      (extended?.contextInfo as Record<string, unknown> | undefined) ??
-      (message?.contextInfo as Record<string, unknown> | undefined);
-    const adReply = contextInfo?.externalAdReply as Record<string, unknown> | undefined;
-
-    const source = directRef ?? adReply;
-    if (!source) return undefined;
-
-    return {
-      sourceId: typeof source.sourceId === 'string' ? source.sourceId : undefined,
-      sourceUrl: typeof source.sourceUrl === 'string' ? source.sourceUrl : undefined,
-      headline:
-        typeof source.headline === 'string'
-          ? source.headline
-          : typeof source.title === 'string'
-            ? source.title
-            : undefined,
-      body: typeof source.body === 'string' ? source.body : undefined,
-      ctwaClid: typeof source.ctwaClid === 'string' ? source.ctwaClid : undefined,
-    };
+  private extractCtwaReferral(data: Record<string, unknown>) {
+    return extractCtwaReferralFromWebhook(data);
   }
 
   private extractNfmFlowResponse(data: Record<string, unknown>): Record<string, unknown> | undefined {

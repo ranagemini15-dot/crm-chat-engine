@@ -8,7 +8,10 @@ import {
   BotRole,
   MessageDirection,
   normalizeInboundIdentifier,
+  renderCtwaGreeting,
   RoutingPurpose,
+  type CtwaAttributionRecord,
+  type CtwaReferralPayload,
 } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
@@ -31,6 +34,7 @@ import {
 } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
+import { CtwaCapiService, isCtwaMissingSchemaError } from '../crm/ctwa-capi.service';
 import { PartnerOfferEngineService } from '../partner-offers/partner-offer-engine.service';
 import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
@@ -83,6 +87,7 @@ export class BotOrchestratorService {
     private readonly logger: PinoLogger,
     @Optional() private readonly aiAdvisorService?: AiAdvisorService,
     @Optional() private readonly partnerOfferEngine?: PartnerOfferEngineService,
+    @Optional() private readonly ctwaCapiService?: CtwaCapiService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -94,13 +99,7 @@ export class BotOrchestratorService {
     text: string;
     actionId?: string;
     externalMessageId?: string;
-    referral?: {
-      sourceId?: string;
-      sourceUrl?: string;
-      headline?: string;
-      body?: string;
-      ctwaClid?: string;
-    };
+    referral?: CtwaReferralPayload;
     nfmResponseJson?: Record<string, unknown>;
   }): Promise<{ handledBy: string; skippedLlm: boolean; replyText?: string }> {
     const cleanPhone = normalizeInboundIdentifier(params.phone);
@@ -410,6 +409,8 @@ export class BotOrchestratorService {
     const ctwaResult = await this.detectAndRecordCtwaAttribution({
       tenantId: params.tenantId,
       contactId: contact.id,
+      contactName: contact.name,
+      conversationId: conversation.id,
       channelId: params.channelId,
       text: params.text,
       referral: params.referral,
@@ -525,7 +526,7 @@ export class BotOrchestratorService {
         params.channelId,
         cleanPhone,
         'ctwa_auto',
-        RoutingPurpose.MARKETING_BROADCAST,
+        RoutingPurpose.SALES_CONVERSATION,
         ctwaResult.defaultGreeting,
       );
       return { handledBy: 'ctwa_auto', skippedLlm: true, replyText: ctwaResult.defaultGreeting };
@@ -2035,95 +2036,285 @@ export class BotOrchestratorService {
   private async detectAndRecordCtwaAttribution(params: {
     tenantId: string;
     contactId: string;
+    contactName?: string | null;
+    conversationId: string;
     channelId: string;
     text: string;
-    referral?: {
-      sourceId?: string;
-      sourceUrl?: string;
-      headline?: string;
-      body?: string;
-      ctwaClid?: string;
-    };
+    referral?: CtwaReferralPayload;
   }): Promise<{ flowId: string | null; defaultGreeting: string | null } | null> {
-    return this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      const campaigns = await tx
-        .select()
-        .from(ctwaCampaigns)
-        .where(eq(ctwaCampaigns.isActive, true));
+    const runAttribution = async (supportsExtendedSchema: boolean) =>
+      this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const campaigns = supportsExtendedSchema
+          ? await tx
+              .select()
+              .from(ctwaCampaigns)
+              .where(and(eq(ctwaCampaigns.isActive, true), sql`${ctwaCampaigns.deletedAt} IS NULL`))
+          : await tx
+              .select({
+                id: ctwaCampaigns.id,
+                name: ctwaCampaigns.name,
+                platform: ctwaCampaigns.platform,
+                adCode: ctwaCampaigns.adCode,
+                triggerKeyword: ctwaCampaigns.triggerKeyword,
+                autoTag: ctwaCampaigns.autoTag,
+                flowId: ctwaCampaigns.flowId,
+                defaultGreeting: ctwaCampaigns.defaultGreeting,
+              })
+              .from(ctwaCampaigns)
+              .where(eq(ctwaCampaigns.isActive, true));
 
-      if (!campaigns.length && !params.referral) return null;
+        if (!campaigns.length && !params.referral) return null;
 
-      const lowerText = params.text.trim().toLowerCase();
-      const matched = campaigns.find((c) => {
-        if (params.referral?.sourceId && c.adCode === params.referral.sourceId) return true;
-        if (params.referral?.sourceUrl && params.referral.sourceUrl.includes(c.adCode)) return true;
-        if (c.triggerKeyword && lowerText.includes(c.triggerKeyword.trim().toLowerCase())) {
-          return true;
+        const lowerText = params.text.trim().toLowerCase();
+        const sourceId = params.referral?.sourceId?.trim();
+        const matched = campaigns.find((c) => {
+          const metaAdId = (c as { metaAdId?: string | null }).metaAdId;
+          if (sourceId && metaAdId && metaAdId === sourceId) return true;
+          if (sourceId && c.adCode === sourceId) return true;
+          if (params.referral?.sourceUrl && params.referral.sourceUrl.includes(c.adCode)) return true;
+          if (c.triggerKeyword && lowerText.includes(c.triggerKeyword.trim().toLowerCase())) {
+            return true;
+          }
+          return false;
+        });
+
+        const nowIso = new Date().toISOString();
+        const attribution: CtwaAttributionRecord = {
+          campaignId: matched?.id ?? null,
+          campaignName: matched?.name ?? null,
+          adCode: matched?.adCode ?? null,
+          platform: matched?.platform ?? (params.referral ? 'meta_ads' : null),
+          ctwaClid: params.referral?.ctwaClid ?? null,
+          sourceId: params.referral?.sourceId ?? null,
+          sourceUrl: params.referral?.sourceUrl ?? null,
+          sourceType: params.referral?.sourceType ?? null,
+          headline: params.referral?.headline ?? null,
+          body: params.referral?.body ?? null,
+          mediaType: params.referral?.mediaType ?? null,
+          attributedAt: nowIso,
+        };
+
+        const attributionJson = attribution as unknown as Record<string, unknown>;
+
+        if (!matched) {
+          if (params.referral) {
+            const adLabel =
+              params.referral.headline ||
+              params.referral.sourceUrl ||
+              (params.referral.sourceId ? `Meta Ad ${params.referral.sourceId}` : 'Meta Ads');
+
+            if (supportsExtendedSchema) {
+              await tx
+                .update(contacts)
+                .set({
+                  adSource: adLabel.slice(0, 150),
+                  firstTouchAttribution: sql`COALESCE(${contacts.firstTouchAttribution}, ${JSON.stringify(attribution)}::jsonb)`,
+                  lastTouchAttribution: attributionJson,
+                  tags: sql`CASE WHEN NOT ('CTWA' = ANY(tags)) THEN array_append(tags, 'CTWA') ELSE tags END`,
+                  updatedAt: new Date(),
+                })
+                .where(eq(contacts.id, params.contactId));
+
+              await tx
+                .update(conversations)
+                .set({
+                  ctwaAttribution: attributionJson,
+                  updatedAt: new Date(),
+                })
+                .where(eq(conversations.id, params.conversationId));
+            } else {
+              await tx
+                .update(contacts)
+                .set({
+                  adSource: adLabel.slice(0, 150),
+                  tags: sql`CASE WHEN NOT ('CTWA' = ANY(tags)) THEN array_append(tags, 'CTWA') ELSE tags END`,
+                  updatedAt: new Date(),
+                })
+                .where(eq(contacts.id, params.contactId));
+            }
+
+            // Enqueue LeadSubmitted for unmatched Meta CTWA ads carrying ctwa_clid
+            if (supportsExtendedSchema && params.referral.ctwaClid && this.ctwaCapiService) {
+              void this.ctwaCapiService.enqueueConversionEvent({
+                tenantId: params.tenantId,
+                contactId: params.contactId,
+                ctwaClid: params.referral.ctwaClid,
+                eventName: 'LeadSubmitted',
+              });
+            }
+          }
+          return null;
         }
-        return false;
-      });
 
-      if (!matched) {
-        if (params.referral?.headline || params.referral?.sourceUrl) {
+        const clid = params.referral?.ctwaClid?.trim() || null;
+        let existingEventId: string | null = null;
+
+        if (supportsExtendedSchema && clid) {
+          const [byClid] = await tx
+            .select({ id: ctwaEvents.id })
+            .from(ctwaEvents)
+            .where(
+              and(
+                eq(ctwaEvents.ctwaClid, clid),
+                eq(ctwaEvents.eventType, 'lead'),
+              ),
+            )
+            .limit(1);
+          existingEventId = byClid?.id ?? null;
+        } else {
+          const [byCampaign] = await tx
+            .select({ id: ctwaEvents.id })
+            .from(ctwaEvents)
+            .where(
+              and(
+                eq(ctwaEvents.ctwaCampaignId, matched.id),
+                eq(ctwaEvents.contactId, params.contactId),
+                eq(ctwaEvents.eventType, 'lead'),
+              ),
+            )
+            .limit(1);
+          existingEventId = byCampaign?.id ?? null;
+        }
+
+        let createdEventId: string | null = null;
+        if (!existingEventId) {
+          const insertRes = await tx
+            .insert(ctwaEvents)
+            .values(
+              supportsExtendedSchema
+                ? {
+                    tenantId: params.tenantId,
+                    ctwaCampaignId: matched.id,
+                    contactId: params.contactId,
+                    conversationId: params.conversationId,
+                    channelId: params.channelId,
+                    eventType: 'lead',
+                    ctwaClid: clid,
+                    sourceId: params.referral?.sourceId ?? null,
+                    mediaType: params.referral?.mediaType ?? null,
+                    referralData: (params.referral ?? {
+                      matchedText: params.text.slice(0, 120),
+                    }) as Record<string, unknown>,
+                  }
+                : {
+                    tenantId: params.tenantId,
+                    ctwaCampaignId: matched.id,
+                    contactId: params.contactId,
+                    channelId: params.channelId,
+                    eventType: 'lead',
+                    referralData: (params.referral ?? {
+                      matchedText: params.text.slice(0, 120),
+                    }) as Record<string, unknown>,
+                  },
+            )
+            .onConflictDoNothing()
+            .returning({ id: ctwaEvents.id });
+
+          createdEventId = insertRes[0]?.id ?? null;
+
+          if (createdEventId) {
+            await tx
+              .update(ctwaCampaigns)
+              .set({
+                leadsCount: sql`${ctwaCampaigns.leadsCount} + 1`,
+                updatedAt: new Date(),
+              })
+              .where(eq(ctwaCampaigns.id, matched.id));
+          }
+        }
+
+        // Always update Last-Touch (and First-Touch only if NULL) + auto-tag
+        if (supportsExtendedSchema) {
           await tx
             .update(contacts)
             .set({
-              adSource: params.referral.headline || params.referral.sourceUrl || 'Meta Ads',
-              tags: sql`CASE WHEN NOT ('CTWA' = ANY(tags)) THEN array_append(tags, 'CTWA') ELSE tags END`,
+              adSource: matched.name,
+              firstTouchAttribution: sql`COALESCE(${contacts.firstTouchAttribution}, ${JSON.stringify(attribution)}::jsonb)`,
+              lastTouchAttribution: attributionJson,
+              tags: sql`CASE WHEN NOT (${matched.autoTag} = ANY(tags)) THEN array_append(tags, ${matched.autoTag}) ELSE tags END`,
+              updatedAt: new Date(),
+            })
+            .where(eq(contacts.id, params.contactId));
+
+          const fullMatched = matched as typeof ctwaCampaigns.$inferSelect;
+          let targetAgentId: string | undefined;
+          if (fullMatched.assignMode === 'specific_agent' && fullMatched.assignedAgentId) {
+            targetAgentId = fullMatched.assignedAgentId;
+          } else if (
+            fullMatched.assignMode === 'round_robin' &&
+            Array.isArray(fullMatched.assignedAgentIds) &&
+            fullMatched.assignedAgentIds.length > 0
+          ) {
+            const counter = await this.redisService.client
+              .incr(`ctwa:rr:${params.tenantId}:${matched.id}`)
+              .catch(() => 1);
+            targetAgentId =
+              fullMatched.assignedAgentIds[Math.abs(counter - 1) % fullMatched.assignedAgentIds.length];
+          }
+
+          await tx
+            .update(conversations)
+            .set({
+              ctwaCampaignId: matched.id,
+              ctwaAttribution: attributionJson,
+              ...(targetAgentId ? { assignedAgentId: targetAgentId } : {}),
+              ...(fullMatched.handoverToHuman
+                ? {
+                    activeHandler: ActiveHandler.HUMAN,
+                    handoverReason: `Lead dari Iklan CTWA: ${matched.name}`,
+                  }
+                : {}),
+              updatedAt: new Date(),
+            })
+            .where(eq(conversations.id, params.conversationId));
+
+          if (createdEventId && clid && fullMatched.capiAutoLead !== false && this.ctwaCapiService) {
+            void this.ctwaCapiService.enqueueConversionEvent({
+              tenantId: params.tenantId,
+              ctwaCampaignId: matched.id,
+              ctwaEventId: createdEventId,
+              contactId: params.contactId,
+              ctwaClid: clid,
+              eventName: fullMatched.capiLeadEventName || 'LeadSubmitted',
+            });
+          }
+        } else {
+          await tx
+            .update(contacts)
+            .set({
+              adSource: matched.name,
+              tags: sql`CASE WHEN NOT (${matched.autoTag} = ANY(tags)) THEN array_append(tags, ${matched.autoTag}) ELSE tags END`,
               updatedAt: new Date(),
             })
             .where(eq(contacts.id, params.contactId));
         }
-        return null;
+
+        const renderedGreeting =
+          createdEventId && matched.defaultGreeting
+            ? renderCtwaGreeting(matched.defaultGreeting, {
+                name: params.contactName,
+                headline: params.referral?.headline,
+                campaignName: matched.name,
+              })
+            : null;
+
+        return {
+          flowId: matched.flowId ?? null,
+          defaultGreeting: renderedGreeting,
+        };
+      });
+
+    try {
+      return await runAttribution(true);
+    } catch (err) {
+      if (isCtwaMissingSchemaError(err)) {
+        return runAttribution(false);
       }
-
-      const [existingEvent] = await tx
-        .select({ id: ctwaEvents.id })
-        .from(ctwaEvents)
-        .where(
-          and(
-            eq(ctwaEvents.ctwaCampaignId, matched.id),
-            eq(ctwaEvents.contactId, params.contactId),
-            eq(ctwaEvents.eventType, 'lead'),
-          ),
-        )
-        .limit(1);
-
-      if (!existingEvent) {
-        await tx.insert(ctwaEvents).values({
-          tenantId: params.tenantId,
-          ctwaCampaignId: matched.id,
-          contactId: params.contactId,
-          channelId: params.channelId,
-          eventType: 'lead',
-          referralData: (params.referral ?? { matchedText: params.text.slice(0, 120) }) as Record<
-            string,
-            unknown
-          >,
-        });
-
-        await tx
-          .update(ctwaCampaigns)
-          .set({
-            leadsCount: sql`${ctwaCampaigns.leadsCount} + 1`,
-            updatedAt: new Date(),
-          })
-          .where(eq(ctwaCampaigns.id, matched.id));
-
-        await tx
-          .update(contacts)
-          .set({
-            adSource: matched.name,
-            tags: sql`CASE WHEN NOT (${matched.autoTag} = ANY(tags)) THEN array_append(tags, ${matched.autoTag}) ELSE tags END`,
-            updatedAt: new Date(),
-          })
-          .where(eq(contacts.id, params.contactId));
-      }
-
-      return {
-        flowId: matched.flowId ?? null,
-        defaultGreeting: !existingEvent ? (matched.defaultGreeting ?? null) : null,
-      };
-    });
+      this.logger.warn(
+        { tenantId: params.tenantId, contactId: params.contactId, err: err instanceof Error ? err.message : 'ctwa_err' },
+        'CTWA attribution recording failed (non-fatal)',
+      );
+      return null;
+    }
   }
 }
