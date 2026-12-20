@@ -20,6 +20,7 @@ import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch, getStoredUser } from '@/lib/api';
+import { TenantAuditLogsTab, type TenantAuditLogItem } from './TenantAuditLogsTab';
 
 type TenantRole = 'owner' | 'admin' | 'supervisor' | 'agent';
 type BriefingRole = 'none' | 'sales' | 'spv' | 'manager';
@@ -38,15 +39,6 @@ interface UserItem {
   createdAt: string;
 }
 
-interface AuditLogItem {
-  id: string;
-  actorEmail: string | null;
-  action: string;
-  targetType: string | null;
-  targetId: string | null;
-  metadata: Record<string, unknown>;
-  createdAt: string;
-}
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Owner',
@@ -78,51 +70,6 @@ function getRoleBadgeClass(role: string): string {
   }
 }
 
-function getAuditBadgeClass(action: string): string {
-  if (action.endsWith('.deleted')) {
-    return 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300';
-  }
-  if (action.endsWith('.created')) {
-    return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
-  }
-  if (action.includes('force_logout')) {
-    return 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200';
-  }
-  if (action.endsWith('.updated')) {
-    return 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300';
-  }
-  return 'border-border bg-muted text-muted-foreground';
-}
-
-function formatAuditSummary(log: AuditLogItem): string {
-  const m = log.metadata ?? {};
-  const parts: string[] = [];
-
-  if (typeof m.email === 'string') parts.push(m.email);
-  if (typeof m.previousRole === 'string' && typeof m.role === 'string') {
-    parts.push(`Role: ${m.previousRole} → ${m.role}`);
-  } else if (typeof m.role === 'string') {
-    parts.push(`Role: ${m.role}`);
-  }
-  if (typeof m.previousActive === 'boolean' && typeof m.isActive === 'boolean') {
-    parts.push(`Status: ${m.previousActive ? 'Aktif' : 'Nonaktif'} → ${m.isActive ? 'Aktif' : 'Nonaktif'}`);
-  }
-  if (m.passwordReset === true) parts.push('Password direset');
-  if (typeof m.newTokenVersion === 'number') parts.push(`Sesi dicabut (v${m.newTokenVersion})`);
-  if (typeof m.briefingRole === 'string' && m.briefingRole !== 'none') {
-    parts.push(`Briefing: ${BRIEFING_ROLE_LABELS[m.briefingRole] ?? m.briefingRole}`);
-  }
-  if (typeof m.erpSalesPersonCode === 'string' && m.erpSalesPersonCode) {
-    parts.push(`ERP: ${m.erpSalesPersonCode}`);
-  }
-  if (typeof m.impersonatedBy === 'string') {
-    parts.push(`Via Support: ${m.impersonatedBy}`);
-  }
-
-  if (parts.length > 0) return parts.join(' • ');
-  const keys = Object.keys(m);
-  return keys.length > 0 ? `${keys.length} atribut` : '-';
-}
 
 function formatDateId(iso: string, withTime = false): string {
   const d = new Date(iso);
@@ -134,8 +81,8 @@ function formatDateId(iso: string, withTime = false): string {
 
 export default function UsersPage() {
   const { confirmDialog, toast } = useUiFeedback();
+  const [tab, setTab] = useState<'users' | 'audit'>('users');
   const [users, setUsers] = useState<UserItem[]>([]);
-  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [currentUserId, setCurrentUserId] = useState('');
@@ -146,7 +93,7 @@ export default function UsersPage() {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
-  const [auditSearch, setAuditSearch] = useState('');
+
 
   // Create / Edit modal state
   const [showModal, setShowModal] = useState(false);
@@ -167,7 +114,7 @@ export default function UsersPage() {
 
   // Read-only detail modals
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
-  const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
+
 
   const isPrivileged = callerRole === 'owner' || callerRole === 'super_admin';
 
@@ -175,17 +122,18 @@ export default function UsersPage() {
     setLoading(true);
     setLoadError('');
     try {
-      const [res, logsRes] = await Promise.all([
-        apiFetch<UserItem[]>('/users'),
-        apiFetch<AuditLogItem[]>('/users/audit-logs?limit=100').catch(() => []),
-      ]);
+      const res = await apiFetch<UserItem[]>('/users');
       setUsers(Array.isArray(res) ? res : []);
-      setAuditLogs(Array.isArray(logsRes) ? logsRes : []);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Gagal memuat daftar pengguna.');
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  const loadAuditLogs = useCallback(async (limit: number): Promise<TenantAuditLogItem[]> => {
+    const res = await apiFetch<TenantAuditLogItem[]>(`/users/audit-logs?limit=${limit}`);
+    return Array.isArray(res) ? res : [];
   }, []);
 
   useEffect(() => {
@@ -225,19 +173,6 @@ export default function UsersPage() {
     });
   }, [users, search, roleFilter, statusFilter]);
 
-  const filteredAuditLogs = useMemo(() => {
-    const q = auditSearch.trim().toLowerCase();
-    const list = !q
-      ? auditLogs
-      : auditLogs.filter((log) => {
-          return (
-            log.action.toLowerCase().includes(q) ||
-            (log.actorEmail ?? '').toLowerCase().includes(q) ||
-            formatAuditSummary(log).toLowerCase().includes(q)
-          );
-        });
-    return list.slice(0, 50);
-  }, [auditLogs, auditSearch]);
 
   const spvCandidates = useMemo(
     () =>
@@ -455,15 +390,20 @@ export default function UsersPage() {
       title="Manajemen User"
       action={
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void loadUsers()}
-            disabled={loading}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
-            Muat Ulang
-          </button>
+          {tab === 'users' ? (
+            <button
+              type="button"
+              onClick={() => void loadUsers()}
+              disabled={loading}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-card px-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
+                strokeWidth={1.75}
+              />
+              Muat Ulang
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={openCreateModal}
@@ -528,8 +468,37 @@ export default function UsersPage() {
           </div>
         ) : null}
 
+        {/* Tabs (konsisten dengan Super Admin) */}
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('users')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              tab === 'users'
+                ? 'bg-primary text-primary-foreground'
+                : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+            }`}
+          >
+            <Users className="h-4 w-4" strokeWidth={1.75} />
+            Daftar Pengguna
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('audit')}
+            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+              tab === 'audit'
+                ? 'bg-primary text-primary-foreground'
+                : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+            }`}
+          >
+            <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
+            Audit Log
+          </button>
+        </div>
+
         {/* Filter Bar + Users Table */}
-        <div className="overflow-hidden rounded-2xl border border-border bg-card">
+        {tab === 'users' && (
+          <div className="overflow-hidden rounded-2xl border border-border bg-card">
           <div className="flex flex-col gap-3 border-b border-border px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
             <div className="relative w-full sm:max-w-xs">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -763,81 +732,9 @@ export default function UsersPage() {
           </div>
         </div>
 
-        {/* Security Audit Log */}
-        <div className="overflow-hidden rounded-2xl border border-border bg-card">
-          <div className="flex flex-col gap-3 border-b border-border px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h3 className="text-sm font-bold text-foreground">Audit Log Keamanan &amp; RBAC</h3>
-              <p className="text-xs text-muted-foreground">
-                Catatan aktivitas sensitif workspace (tambah/ubah/hapus user, ubah role, reset
-                password, dan Force Logout).
-              </p>
-            </div>
-            <div className="relative w-full sm:w-56">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-              <input
-                type="text"
-                value={auditSearch}
-                onChange={(e) => setAuditSearch(e.target.value)}
-                placeholder="Cari aksi atau aktor..."
-                className="h-8 w-full rounded-lg border border-input bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
-              />
-            </div>
-          </div>
+        )}
 
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px] text-left text-xs">
-              <thead className="border-b border-border bg-muted/50 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                <tr>
-                  <th className="px-5 py-2.5">Waktu</th>
-                  <th className="px-5 py-2.5">Aktor</th>
-                  <th className="px-5 py-2.5">Aksi</th>
-                  <th className="px-5 py-2.5">Ringkasan</th>
-                  <th className="px-5 py-2.5 text-right">Detail</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-border">
-                {filteredAuditLogs.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-8 text-center text-muted-foreground">
-                      Belum ada catatan audit yang cocok.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredAuditLogs.map((log) => (
-                    <tr key={log.id} className="transition-colors hover:bg-muted/35">
-                      <td className="whitespace-nowrap px-5 py-2.5 text-muted-foreground tabular-nums">
-                        {formatDateId(log.createdAt, true)}
-                      </td>
-                      <td className="px-5 py-2.5 font-medium text-foreground">
-                        {log.actorEmail || 'system'}
-                      </td>
-                      <td className="px-5 py-2.5">
-                        <span
-                          className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${getAuditBadgeClass(log.action)}`}
-                        >
-                          {log.action}
-                        </span>
-                      </td>
-                      <td className="max-w-sm truncate px-5 py-2.5 text-muted-foreground">
-                        {formatAuditSummary(log)}
-                      </td>
-                      <td className="px-5 py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedLog(log)}
-                          className="rounded-md border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted"
-                        >
-                          Lihat
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        {tab === 'audit' && <TenantAuditLogsTab loadLogs={loadAuditLogs} />}
       </div>
 
       {/* Modal Tambah / Edit Pengguna */}
@@ -1158,55 +1055,6 @@ export default function UsersPage() {
         </div>
       ) : null}
 
-      {/* Modal Detail Audit Log */}
-      {selectedLog ? (
-        <div
-          className="crm-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4"
-          onClick={() => setSelectedLog(null)}
-        >
-          <div
-            className="crm-modal-panel w-full max-w-lg border border-border bg-card p-5 text-card-foreground shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
-              <div>
-                <h4 className="text-sm font-bold text-foreground">Detail Audit Log</h4>
-                <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                  {formatDateId(selectedLog.createdAt, true)} · {selectedLog.action}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedLog(null)}
-                aria-label="Tutup detail audit log"
-                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3 text-xs">
-              <div className="grid grid-cols-3 gap-2 rounded-xl border border-border bg-muted/30 p-3">
-                <span className="text-muted-foreground">Aktor</span>
-                <span className="col-span-2 font-medium text-foreground">
-                  {selectedLog.actorEmail || 'system'}
-                </span>
-                <span className="text-muted-foreground">Target</span>
-                <span className="col-span-2 break-all font-mono text-[11px] text-foreground">
-                  {selectedLog.targetType || '-'} ({selectedLog.targetId || '-'})
-                </span>
-              </div>
-              <div>
-                <p className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
-                  Metadata
-                </p>
-                <pre className="max-h-56 overflow-auto rounded-xl border border-border bg-muted/40 p-3 font-mono text-[11px] text-foreground">
-                  {JSON.stringify(selectedLog.metadata ?? {}, null, 2)}
-                </pre>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </AppShell>
   );
 }

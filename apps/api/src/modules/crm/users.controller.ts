@@ -227,7 +227,7 @@ export class UsersController {
   async getAuditLogs(@Req() req: AuthenticatedRequest, @Query('limit') limitRaw?: string) {
     const parsedLimit = Number(limitRaw);
     const limit = Number.isFinite(parsedLimit)
-      ? Math.min(Math.max(Math.floor(parsedLimit), 1), 200)
+      ? Math.min(Math.max(Math.floor(parsedLimit), 1), 500)
       : 100;
 
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
