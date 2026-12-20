@@ -1,9 +1,32 @@
 import { randomUUID } from 'crypto';
-import { Body, Controller, Delete, Get, NotFoundException, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Delete,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsInt, IsOptional, IsString, Max, Min, ValidateNested } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
 import { eq } from 'drizzle-orm';
 import { CryptoService } from '../../common/crypto.service';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { type TenantAiApiKeyItem, tenants } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -29,6 +52,7 @@ class BusinessHoursDto {
 class UpdateSettingsDto {
   @IsOptional()
   @IsString()
+  @MaxLength(64)
   timezone?: string;
 
   @IsOptional()
@@ -38,42 +62,52 @@ class UpdateSettingsDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   aiApiKey?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(150)
   companyName?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(650_000)
   logoUrl?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(40)
   companyPhone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   companyAddress?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(255)
   companyWebsite?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(32)
   escalationWaPhone?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(32)
   salesWaPhone?: string;
 }
 
 class CreateAiKeyDto {
   @IsString()
+  @MaxLength(80)
   label!: string;
 
   @IsString()
+  @MaxLength(500)
   apiKey!: string;
 
   @IsOptional()
@@ -84,10 +118,12 @@ class CreateAiKeyDto {
 class UpdateAiKeyDto {
   @IsOptional()
   @IsString()
+  @MaxLength(80)
   label?: string;
 
   @IsOptional()
   @IsString()
+  @MaxLength(500)
   apiKey?: string;
 
   @IsOptional()
@@ -101,8 +137,65 @@ class UpdateAiKeyDto {
 export class SettingsController {
   constructor(
     private readonly databaseService: DatabaseService,
+    private readonly auditLogService: AuditLogService,
     private readonly cryptoService: CryptoService,
   ) {}
+
+  private requireTenantId(req: AuthenticatedRequest): string {
+    if (!req.tenantId) {
+      throw new UnauthorizedException('Konteks tenant tidak valid.');
+    }
+    return req.tenantId;
+  }
+
+  private validateTimezone(tz: string): string {
+    const clean = tz.trim();
+    try {
+      Intl.DateTimeFormat(undefined, { timeZone: clean });
+      return clean;
+    } catch {
+      throw new BadRequestException(`Zona waktu "${clean}" tidak valid.`);
+    }
+  }
+
+  private normalizeOptionalWaPhone(raw: string, fieldLabel: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    let digits = trimmed.replace(/[^0-9]/g, '');
+    if (digits.startsWith('0')) {
+      digits = `62${digits.slice(1)}`;
+    }
+    if (digits.length < 9 || digits.length > 16) {
+      throw new BadRequestException(
+        `${fieldLabel} harus berupa nomor WhatsApp yang valid (9–16 digit, misal 628123456789).`,
+      );
+    }
+    return digits;
+  }
+
+  private validateLogoUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (/^https?:\/\/.+/i.test(trimmed)) return trimmed;
+    if (/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+      if (trimmed.length > 600_000) {
+        throw new BadRequestException('Ukuran logo maksimal 400KB.');
+      }
+      return trimmed;
+    }
+    throw new BadRequestException(
+      'Format URL logo tidak valid. Gunakan URL http(s) atau unggah gambar PNG/JPG/WebP/SVG.',
+    );
+  }
+
+  private validateWebsiteUrl(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (!/^https?:\/\/.+/i.test(trimmed)) {
+      throw new BadRequestException('Website perusahaan harus diawali http:// atau https://.');
+    }
+    return trimmed;
+  }
 
   private maskKey(encrypted: string | null | undefined): string | null {
     if (!encrypted) return null;
@@ -138,8 +231,12 @@ export class SettingsController {
       .where(eq(tenants.id, tenantId))
       .limit(1);
 
-    let keys = tenant?.aiApiKeys ?? [];
-    if (keys.length === 0 && tenant?.encryptedAiApiKey) {
+    if (!tenant) {
+      throw new NotFoundException('Workspace perusahaan tidak ditemukan.');
+    }
+
+    let keys = tenant.aiApiKeys ?? [];
+    if (keys.length === 0 && tenant.encryptedAiApiKey) {
       keys = [
         {
           id: randomUUID(),
@@ -156,12 +253,12 @@ export class SettingsController {
     }
 
     return {
-      name: tenant?.name ?? '',
-      shortId: tenant?.shortId ?? '',
-      timezone: tenant?.timezone ?? 'Asia/Jakarta',
-      businessHours: tenant?.businessHours ?? { startHour: 8, endHour: 20, followUpDelayHours: 4 },
-      quotas: (tenant?.quotas as unknown as Record<string, unknown>) ?? {},
-      encryptedAiApiKey: tenant?.encryptedAiApiKey ?? null,
+      name: tenant.name ?? '',
+      shortId: tenant.shortId ?? '',
+      timezone: tenant.timezone ?? 'Asia/Jakarta',
+      businessHours: tenant.businessHours ?? { startHour: 8, endHour: 20, followUpDelayHours: 4 },
+      quotas: (tenant.quotas as unknown as Record<string, unknown>) ?? {},
+      encryptedAiApiKey: tenant.encryptedAiApiKey ?? null,
       aiApiKeys: keys,
     };
   }
@@ -176,33 +273,63 @@ export class SettingsController {
     }));
   }
 
+  private buildSettingsResponse(row: {
+    name: string;
+    shortId: string;
+    timezone: string;
+    businessHours: { startHour: number; endHour: number; followUpDelayHours: number };
+    quotas: Record<string, unknown>;
+    encryptedAiApiKey: string | null;
+    aiApiKeys: TenantAiApiKeyItem[];
+  }) {
+    const activeKey = row.aiApiKeys.find((k) => k.isActive);
+    return {
+      timezone: row.timezone,
+      businessHours: row.businessHours,
+      companyProfile: {
+        name: row.name,
+        shortId: row.shortId,
+        logoUrl: typeof row.quotas.logoUrl === 'string' ? row.quotas.logoUrl : '',
+        phone: typeof row.quotas.companyPhone === 'string' ? row.quotas.companyPhone : '',
+        address: typeof row.quotas.companyAddress === 'string' ? row.quotas.companyAddress : '',
+        website: typeof row.quotas.companyWebsite === 'string' ? row.quotas.companyWebsite : '',
+        escalationWaPhone:
+          typeof row.quotas.escalationWaPhone === 'string' ? row.quotas.escalationWaPhone : '',
+        salesWaPhone: typeof row.quotas.salesWaPhone === 'string' ? row.quotas.salesWaPhone : '',
+      },
+      hasAiApiKey: Boolean(activeKey || row.encryptedAiApiKey),
+      aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? row.encryptedAiApiKey),
+      aiKeys: this.formatKeysForResponse(row.aiApiKeys),
+    };
+  }
+
   @Get()
   async getSettings(@Req() req: AuthenticatedRequest) {
-    const data = await this.ensureMigratedAiKeys(req.tenantId!);
-    const activeKey = data.aiApiKeys.find((k) => k.isActive);
-    return {
-      timezone: data.timezone,
-      businessHours: data.businessHours,
-      companyProfile: {
-        name: data.name,
-        shortId: data.shortId,
-        logoUrl: typeof data.quotas.logoUrl === 'string' ? data.quotas.logoUrl : '',
-        phone: typeof data.quotas.companyPhone === 'string' ? data.quotas.companyPhone : '',
-        address: typeof data.quotas.companyAddress === 'string' ? data.quotas.companyAddress : '',
-        website: typeof data.quotas.companyWebsite === 'string' ? data.quotas.companyWebsite : '',
-        escalationWaPhone:
-          typeof data.quotas.escalationWaPhone === 'string' ? data.quotas.escalationWaPhone : '',
-        salesWaPhone: typeof data.quotas.salesWaPhone === 'string' ? data.quotas.salesWaPhone : '',
-      },
-      hasAiApiKey: Boolean(activeKey || data.encryptedAiApiKey),
-      aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? data.encryptedAiApiKey),
-      aiKeys: this.formatKeysForResponse(data.aiApiKeys),
-    };
+    const tenantId = this.requireTenantId(req);
+    const data = await this.ensureMigratedAiKeys(tenantId);
+    return this.buildSettingsResponse(data);
   }
 
   @Patch()
   async updateSettings(@Req() req: AuthenticatedRequest, @Body() dto: UpdateSettingsDto) {
-    const existing = await this.ensureMigratedAiKeys(req.tenantId!);
+    const tenantId = this.requireTenantId(req);
+    const existing = await this.ensureMigratedAiKeys(tenantId);
+
+    if (dto.businessHours && dto.businessHours.endHour <= dto.businessHours.startHour) {
+      throw new BadRequestException('Jam tutup operasional harus lebih besar dari jam buka.');
+    }
+
+    const nextTimezone =
+      dto.timezone !== undefined ? this.validateTimezone(dto.timezone) : existing.timezone;
+
+    const nextCompanyName =
+      dto.companyName !== undefined
+        ? dto.companyName.trim() ||
+          (() => {
+            throw new BadRequestException('Nama perusahaan wajib diisi.');
+          })()
+        : existing.name;
+
     let nextEncryptedAiKey = existing.encryptedAiApiKey;
     if (dto.aiApiKey !== undefined) {
       const trimmed = dto.aiApiKey.trim();
@@ -211,62 +338,96 @@ export class SettingsController {
 
     const nextQuotas = {
       ...existing.quotas,
-      ...(dto.logoUrl !== undefined ? { logoUrl: dto.logoUrl.trim() } : {}),
+      ...(dto.logoUrl !== undefined ? { logoUrl: this.validateLogoUrl(dto.logoUrl) } : {}),
       ...(dto.companyPhone !== undefined ? { companyPhone: dto.companyPhone.trim() } : {}),
       ...(dto.companyAddress !== undefined ? { companyAddress: dto.companyAddress.trim() } : {}),
-      ...(dto.companyWebsite !== undefined ? { companyWebsite: dto.companyWebsite.trim() } : {}),
-      ...(dto.escalationWaPhone !== undefined
-        ? { escalationWaPhone: dto.escalationWaPhone.trim() }
+      ...(dto.companyWebsite !== undefined
+        ? { companyWebsite: this.validateWebsiteUrl(dto.companyWebsite) }
         : {}),
-      ...(dto.salesWaPhone !== undefined ? { salesWaPhone: dto.salesWaPhone.trim() } : {}),
+      ...(dto.escalationWaPhone !== undefined
+        ? {
+            escalationWaPhone: this.normalizeOptionalWaPhone(
+              dto.escalationWaPhone,
+              'Nomor WA PIC Pengelola',
+            ),
+          }
+        : {}),
+      ...(dto.salesWaPhone !== undefined
+        ? {
+            salesWaPhone: this.normalizeOptionalWaPhone(
+              dto.salesWaPhone,
+              'Nomor WA Tim Sales / Admin',
+            ),
+          }
+        : {}),
     } as typeof tenants.$inferInsert.quotas;
 
-    const [updated] = await this.databaseService.db
-      .update(tenants)
-      .set({
-        name: dto.companyName?.trim() || existing.name,
-        timezone: dto.timezone ?? existing.timezone,
-        businessHours: dto.businessHours ?? existing.businessHours,
-        quotas: nextQuotas,
-        encryptedAiApiKey: nextEncryptedAiKey,
-        updatedAt: new Date(),
-      })
-      .where(eq(tenants.id, req.tenantId!))
-      .returning({
-        name: tenants.name,
-        shortId: tenants.shortId,
-        timezone: tenants.timezone,
-        businessHours: tenants.businessHours,
-        quotas: tenants.quotas,
-        encryptedAiApiKey: tenants.encryptedAiApiKey,
-        aiApiKeys: tenants.aiApiKeys,
+    const updated = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [row] = await tx
+        .update(tenants)
+        .set({
+          name: nextCompanyName,
+          timezone: nextTimezone,
+          businessHours: dto.businessHours ?? existing.businessHours,
+          quotas: nextQuotas,
+          encryptedAiApiKey: nextEncryptedAiKey,
+          updatedAt: new Date(),
+        })
+        .where(eq(tenants.id, tenantId))
+        .returning({
+          name: tenants.name,
+          shortId: tenants.shortId,
+          timezone: tenants.timezone,
+          businessHours: tenants.businessHours,
+          quotas: tenants.quotas,
+          encryptedAiApiKey: tenants.encryptedAiApiKey,
+          aiApiKeys: tenants.aiApiKeys,
+        });
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'settings.updated',
+        targetType: 'tenant_settings',
+        targetId: tenantId,
+        metadata: {
+          updatedCompanyProfile:
+            dto.companyName !== undefined ||
+            dto.logoUrl !== undefined ||
+            dto.companyPhone !== undefined ||
+            dto.companyAddress !== undefined ||
+            dto.companyWebsite !== undefined ||
+            dto.escalationWaPhone !== undefined ||
+            dto.salesWaPhone !== undefined,
+          updatedBusinessHours: Boolean(dto.businessHours || dto.timezone),
+          updatedAiApiKey: dto.aiApiKey !== undefined,
+        },
       });
 
-    const updatedQuotas = (updated.quotas as unknown as Record<string, unknown>) ?? {};
-    return {
+      return row;
+    });
+
+    return this.buildSettingsResponse({
+      name: updated.name,
+      shortId: updated.shortId,
       timezone: updated.timezone,
       businessHours: updated.businessHours,
-      companyProfile: {
-        name: updated.name,
-        shortId: updated.shortId,
-        logoUrl: typeof updatedQuotas.logoUrl === 'string' ? updatedQuotas.logoUrl : '',
-        phone: typeof updatedQuotas.companyPhone === 'string' ? updatedQuotas.companyPhone : '',
-        address: typeof updatedQuotas.companyAddress === 'string' ? updatedQuotas.companyAddress : '',
-        website: typeof updatedQuotas.companyWebsite === 'string' ? updatedQuotas.companyWebsite : '',
-        escalationWaPhone:
-          typeof updatedQuotas.escalationWaPhone === 'string'
-            ? updatedQuotas.escalationWaPhone
-            : '',
-      },
-      hasAiApiKey: Boolean(updated.encryptedAiApiKey || (updated.aiApiKeys ?? []).some((k) => k.isActive)),
-      aiApiKeyMasked: this.maskKey(updated.encryptedAiApiKey),
-      aiKeys: this.formatKeysForResponse(updated.aiApiKeys ?? []),
-    };
+      quotas: (updated.quotas as unknown as Record<string, unknown>) ?? {},
+      encryptedAiApiKey: updated.encryptedAiApiKey,
+      aiApiKeys: updated.aiApiKeys ?? [],
+    });
   }
 
   @Post('ai-keys')
   async addAiKey(@Req() req: AuthenticatedRequest, @Body() dto: CreateAiKeyDto) {
-    const data = await this.ensureMigratedAiKeys(req.tenantId!);
+    const tenantId = this.requireTenantId(req);
+    const cleanSecret = dto.apiKey.trim();
+    if (cleanSecret.length < 10) {
+      throw new BadRequestException('API Key AI tidak valid atau terlalu pendek.');
+    }
+
+    const data = await this.ensureMigratedAiKeys(tenantId);
     const shouldActivate = dto.isActive ?? true;
     const baseKeys = shouldActivate
       ? data.aiApiKeys.map((k) => ({ ...k, isActive: false }))
@@ -275,21 +436,33 @@ export class SettingsController {
     const newItem: TenantAiApiKeyItem = {
       id: randomUUID(),
       label: dto.label.trim() || 'Gemini Key',
-      encryptedKey: this.cryptoService.encrypt(dto.apiKey.trim()),
+      encryptedKey: this.cryptoService.encrypt(cleanSecret),
       isActive: shouldActivate,
       createdAt: new Date().toISOString(),
     };
     const nextKeys = [newItem, ...baseKeys];
     const activeKey = nextKeys.find((k) => k.isActive);
 
-    await this.databaseService.db
-      .update(tenants)
-      .set({
-        aiApiKeys: nextKeys,
-        encryptedAiApiKey: activeKey?.encryptedKey ?? data.encryptedAiApiKey,
-        updatedAt: new Date(),
-      })
-      .where(eq(tenants.id, req.tenantId!));
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      await tx
+        .update(tenants)
+        .set({
+          aiApiKeys: nextKeys,
+          encryptedAiApiKey: activeKey?.encryptedKey ?? data.encryptedAiApiKey,
+          updatedAt: new Date(),
+        })
+        .where(eq(tenants.id, tenantId));
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'settings.ai_key_created',
+        targetType: 'ai_api_key',
+        targetId: newItem.id,
+        metadata: { label: newItem.label, isActive: newItem.isActive },
+      });
+    });
 
     return { aiKeys: this.formatKeysForResponse(nextKeys) };
   }
@@ -300,10 +473,15 @@ export class SettingsController {
     @Param('keyId') keyId: string,
     @Body() dto: UpdateAiKeyDto,
   ) {
-    const data = await this.ensureMigratedAiKeys(req.tenantId!);
-    const exists = data.aiApiKeys.some((k) => k.id === keyId);
-    if (!exists) {
+    const tenantId = this.requireTenantId(req);
+    const data = await this.ensureMigratedAiKeys(tenantId);
+    const target = data.aiApiKeys.find((k) => k.id === keyId);
+    if (!target) {
       throw new NotFoundException('API Key tidak ditemukan.');
+    }
+
+    if (dto.apiKey !== undefined && dto.apiKey.trim().length > 0 && dto.apiKey.trim().length < 10) {
+      throw new BadRequestException('API Key AI tidak valid atau terlalu pendek.');
     }
 
     const nextKeys = data.aiApiKeys.map((k) => {
@@ -322,32 +500,66 @@ export class SettingsController {
     });
 
     const activeKey = nextKeys.find((k) => k.isActive);
-    await this.databaseService.db
-      .update(tenants)
-      .set({
-        aiApiKeys: nextKeys,
-        encryptedAiApiKey: activeKey?.encryptedKey ?? null,
-        updatedAt: new Date(),
-      })
-      .where(eq(tenants.id, req.tenantId!));
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      await tx
+        .update(tenants)
+        .set({
+          aiApiKeys: nextKeys,
+          encryptedAiApiKey: activeKey?.encryptedKey ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(tenants.id, tenantId));
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'settings.ai_key_updated',
+        targetType: 'ai_api_key',
+        targetId: keyId,
+        metadata: {
+          label: dto.label?.trim() || target.label,
+          rotatedSecret: Boolean(dto.apiKey?.trim()),
+          isActive: dto.isActive,
+        },
+      });
+    });
 
     return { aiKeys: this.formatKeysForResponse(nextKeys) };
   }
 
   @Delete('ai-keys/:keyId')
   async deleteAiKey(@Req() req: AuthenticatedRequest, @Param('keyId') keyId: string) {
-    const data = await this.ensureMigratedAiKeys(req.tenantId!);
+    const tenantId = this.requireTenantId(req);
+    const data = await this.ensureMigratedAiKeys(tenantId);
+    const target = data.aiApiKeys.find((k) => k.id === keyId);
+    if (!target) {
+      throw new NotFoundException('API Key tidak ditemukan.');
+    }
+
     const nextKeys = data.aiApiKeys.filter((k) => k.id !== keyId);
     const activeKey = nextKeys.find((k) => k.isActive);
 
-    await this.databaseService.db
-      .update(tenants)
-      .set({
-        aiApiKeys: nextKeys,
-        encryptedAiApiKey: activeKey?.encryptedKey ?? null,
-        updatedAt: new Date(),
-      })
-      .where(eq(tenants.id, req.tenantId!));
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      await tx
+        .update(tenants)
+        .set({
+          aiApiKeys: nextKeys,
+          encryptedAiApiKey: activeKey?.encryptedKey ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(tenants.id, tenantId));
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'settings.ai_key_deleted',
+        targetType: 'ai_api_key',
+        targetId: keyId,
+        metadata: { label: target.label },
+      });
+    });
 
     return { aiKeys: this.formatKeysForResponse(nextKeys) };
   }
