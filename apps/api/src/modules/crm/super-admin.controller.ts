@@ -28,6 +28,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DatabaseService } from '../../database/database.service';
+import { tenants } from '../../database/schema';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { RedisService } from '../redis/redis.service';
@@ -47,6 +48,10 @@ const updateTenantSchema = z.object({
   quotas: quotasSchema.partial().optional(),
 });
 
+const updateTenantAiAdvisorSchema = z.object({
+  advisorEnabled: z.boolean().optional(),
+  monthlyAdvisorTokenCap: z.number().int().min(0).max(500_000_000).nullable().optional(),
+});
 const updateTenantFlagsSchema = z.object({
   flags: z.record(z.string(), z.boolean()),
 });
@@ -925,6 +930,294 @@ export class SuperAdminController implements OnModuleDestroy {
       result,
     );
     return { ok: true, ...result };
+  }
+  private sanitizeUrlOrigin(rawUrl: string | null): string | null {
+    if (!rawUrl || !rawUrl.trim()) return null;
+    try {
+      const parsed = new URL(rawUrl.trim());
+      return parsed.origin !== 'null' ? parsed.origin : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private toIsoString(val: Date | string | null | undefined): string | null {
+    if (!val) return null;
+    if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val.toISOString();
+    const d = new Date(val);
+    return Number.isNaN(d.getTime()) ? String(val) : d.toISOString();
+  }
+
+  @Get('erp-hub')
+  async getErpHub() {
+    const [integrationsRes, statsRes, errorsRes] = await Promise.all([
+      this.databaseService.db.execute<{
+        id: string;
+        tenant_id: string;
+        tenant_name: string;
+        tenant_short_id: string;
+        provider: string;
+        base_url: string | null;
+        tenant_code: string | null;
+        has_api_key: boolean;
+        is_active: boolean;
+        last_sync_at: Date | string | null;
+        last_health_status: string | null;
+        updated_at: Date | string;
+      }>(sql`SELECT * FROM super_admin_list_erp_integrations()`),
+      this.databaseService.db.execute<{
+        tenant_id: string;
+        tenant_name: string;
+        tenant_short_id: string;
+        total_24h: number;
+        failed_24h: number;
+        total_7d: number;
+        failed_7d: number;
+        last_request_at: Date | string | null;
+        last_error_at: Date | string | null;
+      }>(sql`SELECT * FROM super_admin_list_external_api_stats()`),
+      this.databaseService.db.execute<{
+        id: string;
+        tenant_id: string;
+        tenant_name: string;
+        tenant_short_id: string;
+        endpoint: string;
+        status: string;
+        error_message: string | null;
+        created_at: Date | string;
+      }>(sql`SELECT * FROM super_admin_list_external_api_errors(25)`),
+    ]);
+
+    const integrations = integrationsRes.rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      tenantName: r.tenant_name,
+      tenantShortId: r.tenant_short_id,
+      provider: r.provider,
+      baseUrlOrigin: this.sanitizeUrlOrigin(r.base_url),
+      tenantCode: r.tenant_code ?? null,
+      hasApiKey: Boolean(r.has_api_key),
+      isActive: Boolean(r.is_active),
+      lastSyncAt: this.toIsoString(r.last_sync_at),
+      lastHealthStatus: r.last_health_status ?? null,
+      updatedAt: this.toIsoString(r.updated_at) ?? new Date().toISOString(),
+    }));
+
+    const apiUsageByTenant = statsRes.rows.map((r) => {
+      const total24h = Number(r.total_24h ?? 0);
+      const failed24h = Number(r.failed_24h ?? 0);
+      return {
+        tenantId: r.tenant_id,
+        tenantName: r.tenant_name,
+        tenantShortId: r.tenant_short_id,
+        total24h,
+        failed24h,
+        total7d: Number(r.total_7d ?? 0),
+        failed7d: Number(r.failed_7d ?? 0),
+        errorRate24h: total24h > 0 ? Math.round((failed24h / total24h) * 100) : 0,
+        lastRequestAt: this.toIsoString(r.last_request_at),
+        lastErrorAt: this.toIsoString(r.last_error_at),
+      };
+    });
+
+    const recentErrors = errorsRes.rows.map((r) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      tenantName: r.tenant_name,
+      tenantShortId: r.tenant_short_id,
+      endpoint: r.endpoint,
+      status: r.status,
+      errorMessage: r.error_message ?? '',
+      createdAt: this.toIsoString(r.created_at) ?? new Date().toISOString(),
+    }));
+
+    const isHealthy = (status: string | null) => {
+      const s = (status ?? '').trim().toLowerCase();
+      return s === 'healthy' || s === 'ok' || s === 'up' || s === 'connected';
+    };
+
+    return {
+      checkedAt: new Date().toISOString(),
+      summary: {
+        totalIntegrations: integrations.length,
+        activeIntegrations: integrations.filter((i) => i.isActive).length,
+        healthyIntegrations: integrations.filter((i) => i.isActive && isHealthy(i.lastHealthStatus)).length,
+        unhealthyIntegrations: integrations.filter(
+          (i) => i.isActive && i.lastHealthStatus !== null && !isHealthy(i.lastHealthStatus),
+        ).length,
+        externalApiTotal24h: apiUsageByTenant.reduce((sum, s) => sum + s.total24h, 0),
+        externalApiFailed24h: apiUsageByTenant.reduce((sum, s) => sum + s.failed24h, 0),
+        externalApiTotal7d: apiUsageByTenant.reduce((sum, s) => sum + s.total7d, 0),
+        externalApiFailed7d: apiUsageByTenant.reduce((sum, s) => sum + s.failed7d, 0),
+      },
+      integrations,
+      apiUsageByTenant,
+      recentErrors,
+    };
+  }
+
+  @Get('ai-governance')
+  async getAiGovernance() {
+    const monthKey = new Date().toISOString().slice(0, 7);
+    const [tenantsRes, govRes, tenantKeyRows] = await Promise.all([
+      this.databaseService.db.execute<{
+        id: string;
+        short_id: string;
+        name: string;
+        is_active: boolean;
+        plan_code: string | null;
+      }>(sql`SELECT id, short_id, name, is_active, plan_code FROM super_admin_list_tenants()`),
+      this.databaseService.db.execute<{
+        tenant_id: string;
+        has_profile: boolean;
+        advisor_enabled: boolean;
+        monthly_advisor_token_cap: number | null;
+        bot_directive_mode: string | null;
+        last_analyzed_at: Date | string | null;
+        morning_briefing_time: string | null;
+        nightly_analysis_time: string | null;
+        active_bots_count: number;
+        bot_models: string[] | null;
+        has_bot_byok: boolean;
+        recs_7d: number;
+        recs_pending: number;
+        briefings_sent_7d: number;
+        briefings_failed_7d: number;
+        directives_pending: number;
+        partner_offers_7d: number;
+      }>(sql`SELECT * FROM super_admin_list_ai_governance()`),
+      this.databaseService.db
+        .select({
+          id: tenants.id,
+          quotas: tenants.quotas,
+          encryptedAiApiKey: tenants.encryptedAiApiKey,
+          aiApiKeys: tenants.aiApiKeys,
+        })
+        .from(tenants),
+    ]);
+
+    const tenantIds = tenantsRes.rows.map((t) => t.id);
+    const [tokenVals, advisorVals] = tenantIds.length
+      ? await Promise.all([
+          this.redisService.client
+            .mget(...tenantIds.map((id) => `ai_tokens:${id}:${monthKey}`))
+            .catch(() => tenantIds.map(() => null)),
+          this.redisService.client
+            .mget(...tenantIds.map((id) => `ai_advisor_tokens:${id}:${monthKey}`))
+            .catch(() => tenantIds.map(() => null)),
+        ])
+      : [[], []];
+
+    const govMap = new Map(govRes.rows.map((g) => [g.tenant_id, g]));
+    const keyMap = new Map(tenantKeyRows.map((r) => [r.id, r]));
+
+    const items = tenantsRes.rows.map((t, idx) => {
+      const gov = govMap.get(t.id);
+      const tRow = keyMap.get(t.id);
+      const apiKeysArr = Array.isArray(tRow?.aiApiKeys) ? tRow.aiApiKeys : [];
+      const activeByokKeyCount = apiKeysArr.filter((k) => Boolean(k?.isActive)).length;
+      const hasTenantByok = Boolean(tRow?.encryptedAiApiKey || activeByokKeyCount > 0);
+      const tokenLimit = Number(tRow?.quotas?.monthlyAiTokens ?? 500000);
+      const tokensUsed = Number(tokenVals[idx] ?? 0) || 0;
+      const advisorTokensUsed = Number(advisorVals[idx] ?? 0) || 0;
+      const advisorTokenCap = gov?.monthly_advisor_token_cap ?? null;
+      const tokenUsedPct = tokenLimit > 0 ? Math.min(100, Math.round((tokensUsed / tokenLimit) * 100)) : 0;
+      const isExhausted =
+        tokensUsed >= tokenLimit || (advisorTokenCap !== null && advisorTokensUsed >= advisorTokenCap);
+      const isLowToken =
+        !isExhausted &&
+        (tokenUsedPct >= 80 || (advisorTokenCap !== null && advisorTokensUsed >= advisorTokenCap * 0.8));
+
+      return {
+        tenantId: t.id,
+        tenantName: t.name,
+        tenantShortId: t.short_id,
+        planCode: t.plan_code ?? null,
+        isActive: Boolean(t.is_active),
+        hasProfile: Boolean(gov?.has_profile),
+        advisorEnabled: Boolean(gov?.advisor_enabled),
+        botDirectiveMode: gov?.bot_directive_mode ?? null,
+        morningBriefingTime: gov?.morning_briefing_time ?? null,
+        nightlyAnalysisTime: gov?.nightly_analysis_time ?? null,
+        lastAnalyzedAt: this.toIsoString(gov?.last_analyzed_at),
+        hasTenantByok,
+        activeByokKeyCount,
+        hasBotByok: Boolean(gov?.has_bot_byok),
+        activeBotsCount: Number(gov?.active_bots_count ?? 0),
+        botModels: Array.isArray(gov?.bot_models) ? gov.bot_models : [],
+        tokensUsed,
+        tokenLimit,
+        tokenUsedPct,
+        advisorTokensUsed,
+        advisorTokenCap,
+        isLowToken,
+        isExhausted,
+        recs7d: Number(gov?.recs_7d ?? 0),
+        recsPending: Number(gov?.recs_pending ?? 0),
+        briefingsSent7d: Number(gov?.briefings_sent_7d ?? 0),
+        briefingsFailed7d: Number(gov?.briefings_failed_7d ?? 0),
+        directivesPending: Number(gov?.directives_pending ?? 0),
+        partnerOffers7d: Number(gov?.partner_offers_7d ?? 0),
+      };
+    });
+
+    return {
+      monthKey,
+      checkedAt: new Date().toISOString(),
+      summary: {
+        totalUsedTokens: items.reduce((s, x) => s + x.tokensUsed, 0),
+        totalLimitTokens: items.reduce((s, x) => s + x.tokenLimit, 0),
+        totalAdvisorUsedTokens: items.reduce((s, x) => s + x.advisorTokensUsed, 0),
+        byokTenantsCount: items.filter((x) => x.hasTenantByok || x.hasBotByok).length,
+        advisorEnabledCount: items.filter((x) => x.advisorEnabled).length,
+        lowQuotaTenantsCount: items.filter((x) => x.isLowToken).length,
+        exhaustedTenantsCount: items.filter((x) => x.isExhausted).length,
+        briefingsSent7d: items.reduce((s, x) => s + x.briefingsSent7d, 0),
+        briefingsFailed7d: items.reduce((s, x) => s + x.briefingsFailed7d, 0),
+        recsPendingCount: items.reduce((s, x) => s + x.recsPending, 0),
+      },
+      tenants: items,
+    };
+  }
+
+  @Patch('tenants/:id/ai-advisor')
+  async updateTenantAiAdvisor(
+    @Req() req: AuthRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    if (!this.extractSafeUuid(id)) {
+      throw new BadRequestException('Tenant ID tidak valid.');
+    }
+    const parsed = updateTenantAiAdvisorSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const { advisorEnabled, monthlyAdvisorTokenCap } = parsed.data;
+    const hasCapUpdate = monthlyAdvisorTokenCap !== undefined;
+    if (advisorEnabled === undefined && !hasCapUpdate) {
+      throw new BadRequestException('Minimal satu field harus diubah.');
+    }
+
+    const res = await this.databaseService.db.execute<{ updated: boolean }>(
+      sql`SELECT super_admin_set_ai_advisor_state(
+        ${id}::uuid,
+        ${advisorEnabled ?? null}::boolean,
+        ${hasCapUpdate}::boolean,
+        ${hasCapUpdate ? monthlyAdvisorTokenCap : null}::integer
+      ) AS updated`,
+    );
+
+    if (!res.rows[0]?.updated) {
+      throw new NotFoundException('Profil AI Advisor tenant belum dikonfigurasi.');
+    }
+
+    await this.writeAudit(req, 'tenant.ai_advisor.update', 'tenant', id, id, {
+      ...(advisorEnabled !== undefined ? { advisorEnabled } : {}),
+      ...(hasCapUpdate ? { monthlyAdvisorTokenCap } : {}),
+    });
+
+    return { ok: true, tenantId: id, advisorEnabled, monthlyAdvisorTokenCap };
   }
   private async checkInfrastructure() {
     let postgres = 'down';

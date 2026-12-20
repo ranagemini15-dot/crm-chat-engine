@@ -13,7 +13,7 @@ import {
   Smartphone,
   Users,
   X,
-  XCircle, ShieldCheck, SlidersHorizontal, Cpu,
+  XCircle, ShieldCheck, SlidersHorizontal, Cpu, PlugZap,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -21,6 +21,7 @@ import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 import { AuditLogsTab, type SuperAdminAuditLogItem } from './AuditLogsTab';
+import { ErpAiHubTab, type AiGovernancePayload, type ErpHubPayload } from './ErpAiHubTab';
 import { QueueHealthTab, type QueueHealthPayload } from './QueueHealthTab';
 import { FeatureFlagsTab } from './FeatureFlagsTab';
 
@@ -32,10 +33,26 @@ import type { TenantItem, GlobalUserItem, PlatformPlanItem, SuperAdminOverview }
 
 export default function SuperAdminPage() {
   const { confirmDialog, toast } = useUiFeedback();
-  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit' | 'queues'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit' | 'queues' | 'erp-ai'>('tenants');
   const loadAuditLogs = async (limit: number): Promise<SuperAdminAuditLogItem[]> => {
     const res = await apiFetch<SuperAdminAuditLogItem[]>(`/super-admin/audit-logs?limit=${limit}`);
     return Array.isArray(res) ? res : [];
+  };
+  const loadErpHub = async (): Promise<ErpHubPayload> => {
+    return apiFetch<ErpHubPayload>('/super-admin/erp-hub');
+  };
+  const loadAiGovernance = async (): Promise<AiGovernancePayload> => {
+    return apiFetch<AiGovernancePayload>('/super-admin/ai-governance');
+  };
+  const updateTenantAiAdvisor = async (
+    tenantId: string,
+    patch: { advisorEnabled?: boolean; monthlyAdvisorTokenCap?: number | null },
+  ): Promise<void> => {
+    await apiFetch(`/super-admin/tenants/${encodeURIComponent(tenantId)}/ai-advisor`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    toast('Pengaturan AI Advisor tenant berhasil diperbarui.', 'success');
   };
   const loadQueueHealth = async (): Promise<QueueHealthPayload> => {
     return apiFetch<QueueHealthPayload>('/super-admin/queues');
@@ -604,6 +621,17 @@ export default function SuperAdminPage() {
               <Cpu className="h-4 w-4" strokeWidth={1.75} />
               Queue & Health
             </button>
+            <button
+              onClick={() => setTab('erp-ai')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
+                tab === 'erp-ai'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              <PlugZap className="h-4 w-4" strokeWidth={1.75} />
+              ERP & AI Hub
+            </button>
           </div>
 
           {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} />}
@@ -625,6 +653,13 @@ export default function SuperAdminPage() {
               onRemoveJob={removeQueueJob}
               onSyncChannel={syncChannelStatus}
               onSyncAllChannels={syncAllChannelsStatus}
+            />
+          )}
+          {tab === 'erp-ai' && (
+            <ErpAiHubTab
+              loadErpHub={loadErpHub}
+              loadAiGovernance={loadAiGovernance}
+              onUpdateAdvisor={updateTenantAiAdvisor}
             />
           )}
         </div>
