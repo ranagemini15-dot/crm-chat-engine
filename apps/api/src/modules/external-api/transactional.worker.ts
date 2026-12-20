@@ -26,21 +26,25 @@ export class TransactionalWorker implements OnModuleInit, OnModuleDestroy {
     this.worker = new Worker<TransactionalJobData>(
       QUEUE_EXTERNAL_TRANSACTIONAL,
       async (job) => {
-        await this.processJob(job.data);
+        const attempt = job.attemptsMade + 1;
+        const maxAttempts = job.opts.attempts ?? 1;
+        await this.processJob(job.data, attempt, maxAttempts);
       },
       {
         connection: {
           host: this.configService.get<string>('REDIS_HOST', 'localhost'),
           port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
           db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
-          ...(this.configService.get<string>('REDIS_PASSWORD') ? { password: this.configService.get<string>('REDIS_PASSWORD') } : {}),
+          ...(this.configService.get<string>('REDIS_PASSWORD')
+            ? { password: this.configService.get<string>('REDIS_PASSWORD') }
+            : {}),
         },
         concurrency: 5,
       },
     );
   }
 
-  async processJob(data: TransactionalJobData): Promise<void> {
+  async processJob(data: TransactionalJobData, attempt = 1, maxAttempts = 1): Promise<void> {
     try {
       const { channel, result } = await this.channelRouter.sendMessage(data.payload);
 
@@ -50,22 +54,35 @@ export class TransactionalWorker implements OnModuleInit, OnModuleDestroy {
           .set({
             channelId: channel.id,
             status: 'sent',
+            errorMessage: null,
             responsePayload: { messageId: result.messageId, channelId: channel.id },
           })
           .where(eq(externalApiLogs.id, data.logId));
       });
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Gagal mengirim pesan transaksional';
+      const isFinalAttempt = attempt >= maxAttempts;
+
       this.logger.error(
-        { tenantId: data.payload.tenantId, logId: data.logId, errorMessage },
+        {
+          tenantId: data.payload.tenantId,
+          channelId: data.payload.preferredChannelId ?? null,
+          logId: data.logId,
+          attempt,
+          maxAttempts,
+          errorMessage,
+        },
         'External transactional delivery failed',
       );
+
       await this.databaseService.runInTenantTransaction(data.payload.tenantId, async (tx) => {
         await tx
           .update(externalApiLogs)
           .set({
-            status: 'failed',
-            errorMessage,
+            status: isFinalAttempt ? 'failed' : 'queued',
+            errorMessage: isFinalAttempt
+              ? errorMessage
+              : `Percobaan ${attempt}/${maxAttempts} gagal: ${errorMessage}`,
           })
           .where(eq(externalApiLogs.id, data.logId));
       });

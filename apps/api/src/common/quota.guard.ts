@@ -7,7 +7,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { eq, sql } from 'drizzle-orm';
+import { eq, isNull, sql } from 'drizzle-orm';
 import type { TenantQuotas } from '@crm/shared';
 import { DatabaseService } from '../database/database.service';
 import { tenants, waChannels, broadcastLogs, externalApiLogs } from '../database/schema';
@@ -80,7 +80,8 @@ export class QuotaGuard implements CanActivate {
       if (metric === 'maxChannels') {
         const res = await tx
           .select({ count: sql<number>`count(*)::int` })
-          .from(waChannels);
+          .from(waChannels)
+          .where(isNull(waChannels.deletedAt));
         return res[0]?.count ?? 0;
       }
 

@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto.service';
+import { ExternalApiModule } from '../external-api/external-api.module';
 import { ContactsController } from './contacts.controller';
 import { CommerceController } from './commerce.controller';
 import { CtwaPublicController } from './ctwa-public.controller';
@@ -16,6 +17,7 @@ import { UsersController } from './users.controller';
 import { WidgetPublicController } from './widget-public.controller';
 
 @Module({
+  imports: [ExternalApiModule],
   controllers: [
     DashboardController,
     ContactsController,

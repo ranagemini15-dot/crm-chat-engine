@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Get,
@@ -11,7 +12,12 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
-import { ExternalSendInvoiceDto, ExternalSendMessageDto } from './dto/external-api.dto';
+import {
+  ExternalCreateTicketDto,
+  ExternalSendInvoiceDto,
+  ExternalSendMessageDto,
+  ExternalSyncContactsDto,
+} from './dto/external-api.dto';
 import { ExternalApiService } from './external-api.service';
 import { type ExternalAuthRequest, NumberKeyAuthGuard } from './number-key-auth.guard';
 
@@ -20,6 +26,14 @@ import { type ExternalAuthRequest, NumberKeyAuthGuard } from './number-key-auth.
 @RequireQuota('monthlyExternalApiCalls')
 export class ExternalApiController {
   constructor(private readonly externalApiService: ExternalApiService) {}
+
+  private resolveIdempotencyKey(headerKey?: string, bodyKey?: string): string | undefined {
+    const key = headerKey?.trim() || bodyKey?.trim() || undefined;
+    if (key && key.length > 128) {
+      throw new BadRequestException('Idempotency-Key maksimal 128 karakter.');
+    }
+    return key;
+  }
 
   @Post('send-message')
   @HttpCode(HttpStatus.ACCEPTED)
@@ -31,7 +45,7 @@ export class ExternalApiController {
     return this.externalApiService.enqueueMessage({
       tenantId: req.tenantId!,
       channelId: req.externalChannelId,
-      idempotencyKey: headerIdempotencyKey?.trim() || dto.idempotency_key?.trim() || undefined,
+      idempotencyKey: this.resolveIdempotencyKey(headerIdempotencyKey, dto.idempotency_key),
       dto,
     });
   }
@@ -46,24 +60,14 @@ export class ExternalApiController {
     return this.externalApiService.enqueueInvoice({
       tenantId: req.tenantId!,
       channelId: req.externalChannelId,
-      idempotencyKey: headerIdempotencyKey?.trim() || dto.idempotency_key?.trim() || undefined,
+      idempotencyKey: this.resolveIdempotencyKey(headerIdempotencyKey, dto.idempotency_key),
       dto,
     });
   }
 
   @Post('tickets')
   @HttpCode(HttpStatus.CREATED)
-  createTicket(
-    @Req() req: ExternalAuthRequest,
-    @Body()
-    body: {
-      phone: string;
-      name?: string;
-      subject: string;
-      priority?: 'low' | 'normal' | 'high' | 'urgent';
-      description: string;
-    },
-  ) {
+  createTicket(@Req() req: ExternalAuthRequest, @Body() body: ExternalCreateTicketDto) {
     return this.externalApiService.createTicket({
       tenantId: req.tenantId!,
       channelId: req.externalChannelId,
@@ -84,27 +88,16 @@ export class ExternalApiController {
     return this.externalApiService.listContacts({
       tenantId: req.tenantId!,
       group: group?.trim() || undefined,
-      limit: limit ? Math.min(Number(limit) || 200, 1000) : 200,
+      limit: limit ? Math.min(Math.max(Number(limit) || 200, 1), 1000) : 200,
     });
   }
 
   @Post('contacts/sync')
   @HttpCode(HttpStatus.OK)
-  syncContactsFromApp(
-    @Req() req: ExternalAuthRequest,
-    @Body()
-    body: {
-      contacts: Array<{
-        phone: string;
-        name?: string;
-        email?: string;
-        tags?: string[];
-      }>;
-    },
-  ) {
+  syncContactsFromApp(@Req() req: ExternalAuthRequest, @Body() body: ExternalSyncContactsDto) {
     return this.externalApiService.syncContactsFromApp({
       tenantId: req.tenantId!,
-      contacts: Array.isArray(body.contacts) ? body.contacts : [],
+      contacts: body.contacts,
     });
   }
 }

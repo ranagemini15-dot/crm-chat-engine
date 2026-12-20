@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Bot, CheckCircle2, Database, RefreshCw, Save, Users, XCircle } from 'lucide-react';
 import { PasswordInput } from '@/components/PasswordInput';
+import { StatusBadge } from '@/components/shared';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 import type {
@@ -57,13 +58,38 @@ export function SysproIntegrationCard({
   const [erpTenantsList, setErpTenantsList] = useState<ErpTenantItem[]>([]);
   const [erpPartnersPreview, setErpPartnersPreview] = useState<ErpPartnerPreviewItem[]>([]);
   const [savingRecipientId, setSavingRecipientId] = useState<string | null>(null);
+  const [decidingDirectiveId, setDecidingDirectiveId] = useState<string | null>(null);
+
+  const handleDirectiveDecision = async (directiveId: string, botRole: string, decision: 'approve' | 'reject') => {
+    setDecidingDirectiveId(directiveId);
+    try {
+      await apiFetch(`/ai-advisor/bot-directives/${directiveId}/decision`, {
+        method: 'PATCH',
+        body: JSON.stringify({ decision }),
+      });
+      toast(
+        decision === 'approve'
+          ? `Arahan Bot ${botRole} diaktifkan.`
+          : `Arahan Bot ${botRole} ditolak.`,
+        decision === 'approve' ? 'success' : 'info',
+      );
+      await onReload();
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Gagal memperbarui keputusan arahan bot.',
+        'error',
+      );
+    } finally {
+      setDecidingDirectiveId(null);
+    }
+  };
 
   return (
     <div className="rounded-xl border border-border bg-card p-6 text-card-foreground shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-2">
       <div className="flex flex-col gap-3 border-b border-border pb-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h3 className="font-heading font-semibold text-foreground">
-            Konfigurasi Dual-Source, Tim Briefing &amp; Arahan 3 AI Bot
+            Integrasi SYSPRO ERP, Briefing Tim &amp; Arahan 3 AI Bot
           </h3>
           <p className="mt-0.5 text-xs text-muted-foreground">
             Hubungkan SYSPRO Web ERP, atur penerima Morning WhatsApp Briefing, dan kelola fokus taktis 24 jam bot.
@@ -96,24 +122,12 @@ export function SysproIntegrationCard({
         <div className="mt-4 space-y-4">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-medium text-muted-foreground">Status Sumber Data:</span>
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-semibold ${
-                erpHealth === 'UP'
-                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15'
-                  : 'bg-muted text-muted-foreground'
-              }`}
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  erpHealth === 'UP' ? 'bg-emerald-500' : 'bg-slate-400'
-                }`}
-              />
+            <StatusBadge tone={erpHealth === 'UP' ? 'emerald' : 'slate'}>
               SYSPRO ERP: {erpHealth === 'UP' ? 'Terhubung' : 'Mode CRM-Only / Belum Teruji'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 font-semibold text-emerald-700 ring-1 ring-emerald-600/15">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            </StatusBadge>
+            <StatusBadge tone="emerald">
               CRM Omnichannel (WA &amp; Telegram): Aktif
-            </span>
+            </StatusBadge>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -356,7 +370,12 @@ export function SysproIntegrationCard({
 
       {strategistTab === 'recipients' && (
         <div className="mt-4 overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          {recipients.length === 0 ? (
+            <p className="rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
+              Belum ada anggota tim yang terdaftar untuk menerima Morning WhatsApp Briefing. Tambahkan pengguna di menu Manajemen User terlebih dahulu.
+            </p>
+          ) : (
+            <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
                 <th className="py-2.5 pr-3">Nama User</th>
@@ -481,6 +500,7 @@ export function SysproIntegrationCard({
               ))}
             </tbody>
           </table>
+          )}
         </div>
       )}
 
@@ -504,51 +524,40 @@ export function SysproIntegrationCard({
                     <span className="font-bold uppercase text-foreground">
                       Bot {dir.botRole} &bull; {dir.directiveDate}
                     </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                    <StatusBadge
+                      tone={
                         dir.status === 'active'
-                          ? 'bg-emerald-50 text-emerald-700'
+                          ? 'emerald'
                           : dir.status === 'pending_approval'
-                            ? 'bg-amber-50 text-amber-700'
-                            : 'bg-rose-50 text-rose-700'
-                      }`}
+                            ? 'amber'
+                            : 'rose'
+                      }
+                      className="text-[10px]"
                     >
                       {dir.status === 'active'
                         ? 'Aktif (24 Jam)'
                         : dir.status === 'pending_approval'
                           ? 'Menunggu Persetujuan'
                           : 'Ditolak / Kedaluwarsa'}
-                    </span>
+                    </StatusBadge>
                   </div>
                   <p className="mt-2 text-foreground/90">{dir.directiveText}</p>
                   {dir.status === 'pending_approval' && (
                     <div className="mt-3 flex gap-2">
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiFetch(`/ai-advisor/bot-directives/${dir.id}/decision`, {
-                            method: 'PATCH',
-                            body: JSON.stringify({ decision: 'approve' }),
-                          });
-                          toast(`Arahan Bot ${dir.botRole} diaktifkan.`, 'success');
-                          await onReload();
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover"
+                        disabled={decidingDirectiveId === dir.id}
+                        onClick={() => void handleDirectiveDecision(dir.id, dir.botRole, 'approve')}
+                        className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                       >
                         <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} />
-                        Setujui &amp; Aktifkan
+                        {decidingDirectiveId === dir.id ? 'Memproses...' : 'Setujui & Aktifkan'}
                       </button>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await apiFetch(`/ai-advisor/bot-directives/${dir.id}/decision`, {
-                            method: 'PATCH',
-                            body: JSON.stringify({ decision: 'reject' }),
-                          });
-                          toast(`Arahan Bot ${dir.botRole} ditolak.`, 'info');
-                          await onReload();
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted"
+                        disabled={decidingDirectiveId === dir.id}
+                        onClick={() => void handleDirectiveDecision(dir.id, dir.botRole, 'reject')}
+                        className="inline-flex items-center gap-1 rounded-lg border border-border bg-background px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted disabled:opacity-50"
                       >
                         <XCircle className="h-3 w-3" strokeWidth={1.75} />
                         Tolak
@@ -584,21 +593,22 @@ export function SysproIntegrationCard({
                         {b.errorReason ? ` • ${b.errorReason}` : ''}
                       </div>
                     </div>
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
+                    <StatusBadge
+                      tone={
                         b.deliveryStatus === 'sent'
-                          ? 'bg-emerald-50 text-emerald-700'
+                          ? 'emerald'
                           : b.deliveryStatus === 'failed'
-                            ? 'bg-rose-50 text-rose-700'
-                            : 'bg-amber-50 text-amber-700'
-                      }`}
+                            ? 'rose'
+                            : 'amber'
+                      }
+                      className="text-[10px]"
                     >
                       {b.deliveryStatus === 'sent'
                         ? 'Terkirim'
                         : b.deliveryStatus === 'failed'
                           ? 'Gagal'
                           : 'Menunggu'}
-                    </span>
+                    </StatusBadge>
                   </div>
                 ))}
               </div>

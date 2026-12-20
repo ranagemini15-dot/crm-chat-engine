@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { eq } from 'drizzle-orm';
 import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
@@ -159,11 +159,18 @@ export class SysproErpClientService {
     const cleanUrl = input.baseUrl.trim().replace(/\/+$/, '');
     const cleanTenantCode = input.tenantCode.trim();
 
+    if (!/^https?:\/\/.+/i.test(cleanUrl)) {
+      throw new BadRequestException('URL Server SYSPRO harus diawali http:// atau https://.');
+    }
+    if (!cleanTenantCode) {
+      throw new BadRequestException('Kode Tenant SYSPRO wajib diisi.');
+    }
+
     await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx.select().from(tenantErpIntegrations).limit(1);
       if (!existing) {
         if (!input.apiKey?.trim()) {
-          throw new Error('API Key SYSPRO wajib diisi saat konfigurasi pertama kali.');
+          throw new BadRequestException('Kunci integrasi SYSPRO wajib diisi saat konfigurasi pertama kali.');
         }
         await tx.insert(tenantErpIntegrations).values({
           tenantId,

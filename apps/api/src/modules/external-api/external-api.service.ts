@@ -1,9 +1,15 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import {
+  BadRequestException,
+  Injectable,
+  NotFoundException,
+  OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import {
   ActiveHandler,
+  type CtaAction,
   MessageDirection,
   QUEUE_EXTERNAL_TRANSACTIONAL,
   RoutingPurpose,
@@ -39,9 +45,44 @@ export class ExternalApiService implements OnModuleDestroy {
         host: this.configService.get<string>('REDIS_HOST', 'localhost'),
         port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
         db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
-        ...(this.configService.get<string>('REDIS_PASSWORD') ? { password: this.configService.get<string>('REDIS_PASSWORD') } : {}),
+        ...(this.configService.get<string>('REDIS_PASSWORD')
+          ? { password: this.configService.get<string>('REDIS_PASSWORD') }
+          : {}),
       },
     });
+  }
+
+  private normalizePhone(raw: string): string {
+    let digits = String(raw ?? '').replace(/[^0-9]/g, '');
+    if (digits.startsWith('0')) {
+      digits = `62${digits.slice(1)}`;
+    }
+    if (digits.length < 9 || digits.length > 16) {
+      throw new BadRequestException(
+        'Nomor WhatsApp tujuan tidak valid (9–16 digit, misal 628123456789).',
+      );
+    }
+    return digits;
+  }
+
+  private sanitizePayloadForLog(payload: Record<string, unknown>): Record<string, unknown> {
+    const clean: Record<string, unknown> = { ...payload };
+    let hasBase64Media = false;
+
+    for (const key of ['mediaBase64', 'pdfBase64']) {
+      const val = clean[key];
+      if (typeof val === 'string' && val.length > 0) {
+        hasBase64Media = true;
+        const sizeKb = Math.max(1, Math.round((val.length * 3) / 4 / 1024));
+        clean[key] = `[base64 omitted, ${sizeKb} KB]`;
+      }
+    }
+
+    if (hasBase64Media) {
+      clean.hasBase64Media = true;
+    }
+
+    return clean;
   }
 
   async enqueueMessage(params: {
@@ -50,14 +91,25 @@ export class ExternalApiService implements OnModuleDestroy {
     idempotencyKey?: string;
     dto: ExternalSendMessageDto;
   }) {
+    const hasMessage = Boolean(params.dto.message?.trim());
+    const hasMediaUrl = Boolean(params.dto.mediaUrl?.trim());
+    const hasMediaBase64 = Boolean(params.dto.mediaBase64?.trim());
+    if (!hasMessage && !hasMediaUrl && !hasMediaBase64) {
+      throw new BadRequestException(
+        'Minimal salah satu dari message, mediaUrl, atau mediaBase64 wajib diisi.',
+      );
+    }
+
+    const phone = this.normalizePhone(params.dto.phone);
+
     const unified: UnifiedMessagePayload = {
       tenantId: params.tenantId,
       purpose: RoutingPurpose.EXTERNAL_TRANSACTIONAL,
-      recipientPhone: params.dto.phone,
+      recipientPhone: phone,
       preferredChannelId: params.channelId,
       text: params.dto.message,
       media:
-        params.dto.mediaUrl || params.dto.mediaBase64
+        hasMediaUrl || hasMediaBase64
           ? {
               url: params.dto.mediaUrl,
               base64: params.dto.mediaBase64,
@@ -70,12 +122,17 @@ export class ExternalApiService implements OnModuleDestroy {
       idempotencyKey: params.idempotencyKey,
     };
 
+    const sanitizedPayload = this.sanitizePayloadForLog({
+      ...(params.dto as unknown as Record<string, unknown>),
+      phone,
+    });
+
     return this.enqueueWithIdempotency({
       tenantId: params.tenantId,
       channelId: params.channelId,
       idempotencyKey: params.idempotencyKey,
       endpoint: '/api/v1/external/send-message',
-      requestPayload: params.dto as unknown as Record<string, unknown>,
+      requestPayload: sanitizedPayload,
       unifiedPayload: unified,
     });
   }
@@ -86,6 +143,7 @@ export class ExternalApiService implements OnModuleDestroy {
     idempotencyKey?: string;
     dto: ExternalSendInvoiceDto;
   }) {
+    const phone = this.normalizePhone(params.dto.phone);
     const text =
       params.dto.message ??
       `Berikut adalah Nota/Invoice *${params.dto.invoiceNumber}*. Terima kasih telah bertransaksi.`;
@@ -93,7 +151,7 @@ export class ExternalApiService implements OnModuleDestroy {
     const unified: UnifiedMessagePayload = {
       tenantId: params.tenantId,
       purpose: RoutingPurpose.EXTERNAL_TRANSACTIONAL,
-      recipientPhone: params.dto.phone,
+      recipientPhone: phone,
       preferredChannelId: params.channelId,
       text,
       media:
@@ -111,12 +169,17 @@ export class ExternalApiService implements OnModuleDestroy {
       metadata: { invoiceNumber: params.dto.invoiceNumber },
     };
 
+    const sanitizedPayload = this.sanitizePayloadForLog({
+      ...(params.dto as unknown as Record<string, unknown>),
+      phone,
+    });
+
     return this.enqueueWithIdempotency({
       tenantId: params.tenantId,
       channelId: params.channelId,
       idempotencyKey: params.idempotencyKey,
       endpoint: '/api/v1/external/send-invoice',
-      requestPayload: params.dto as unknown as Record<string, unknown>,
+      requestPayload: sanitizedPayload,
       unifiedPayload: unified,
     });
   }
@@ -129,10 +192,18 @@ export class ExternalApiService implements OnModuleDestroy {
     requestPayload: Record<string, unknown>;
     unifiedPayload: UnifiedMessagePayload;
   }) {
+    if (params.idempotencyKey && params.idempotencyKey.length > 128) {
+      throw new BadRequestException('Idempotency-Key maksimal 128 karakter.');
+    }
+
     const result = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
         if (params.idempotencyKey) {
+          await tx.execute(
+            sql`SELECT pg_advisory_xact_lock(hashtext(${`${params.tenantId}:${params.idempotencyKey}`}))`,
+          );
+
           const [existing] = await tx
             .select()
             .from(externalApiLogs)
@@ -187,6 +258,117 @@ export class ExternalApiService implements OnModuleDestroy {
     };
   }
 
+  async retryFailedLog(tenantId: string, logId: string) {
+    const unified = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [log] = await tx
+        .select()
+        .from(externalApiLogs)
+        .where(eq(externalApiLogs.id, logId))
+        .limit(1);
+
+      if (!log) {
+        throw new NotFoundException('Log pengiriman tidak ditemukan.');
+      }
+
+      if (
+        log.endpoint !== '/api/v1/external/send-message' &&
+        log.endpoint !== '/api/v1/external/send-invoice'
+      ) {
+        throw new BadRequestException('Hanya log pengiriman pesan/nota yang dapat dikirim ulang.');
+      }
+
+      if (log.status !== 'failed') {
+        throw new BadRequestException('Hanya log dengan status gagal yang dapat dikirim ulang.');
+      }
+
+      const payload = (log.requestPayload ?? {}) as Record<string, unknown>;
+      const hasBase64Media = Boolean(payload.hasBase64Media);
+      const pdfUrl = typeof payload.pdfUrl === 'string' ? payload.pdfUrl : undefined;
+      const mediaUrl = typeof payload.mediaUrl === 'string' ? payload.mediaUrl : undefined;
+      const messageText = typeof payload.message === 'string' ? payload.message : undefined;
+      const fileName = typeof payload.fileName === 'string' ? payload.fileName : undefined;
+      const mimeType = typeof payload.mimeType === 'string' ? payload.mimeType : undefined;
+      const invoiceNumber =
+        typeof payload.invoiceNumber === 'string' ? payload.invoiceNumber : undefined;
+      const ctas = Array.isArray(payload.ctas) ? (payload.ctas as CtaAction[]) : undefined;
+
+      if (hasBase64Media && !pdfUrl && !mediaUrl && !messageText) {
+        throw new BadRequestException(
+          'Log dengan lampiran Base64 tidak dapat dikirim ulang otomatis karena file asli tidak disimpan. Kirim ulang dari aplikasi POS/ERP Anda.',
+        );
+      }
+
+      const phone = this.normalizePhone(String(payload.phone ?? ''));
+
+      let reconstructed: UnifiedMessagePayload;
+      if (log.endpoint === '/api/v1/external/send-invoice') {
+        const text =
+          messageText ??
+          `Berikut adalah Nota/Invoice *${invoiceNumber ?? '-'}*. Terima kasih telah bertransaksi.`;
+        reconstructed = {
+          tenantId,
+          purpose: RoutingPurpose.EXTERNAL_TRANSACTIONAL,
+          recipientPhone: phone,
+          preferredChannelId: log.channelId ?? undefined,
+          text,
+          media: pdfUrl
+            ? {
+                url: pdfUrl,
+                mimeType: 'application/pdf',
+                fileName: fileName ?? `${invoiceNumber ?? 'invoice'}.pdf`,
+                caption: text,
+              }
+            : undefined,
+          ctas,
+          idempotencyKey: log.idempotencyKey ?? undefined,
+          metadata: invoiceNumber ? { invoiceNumber } : undefined,
+        };
+      } else {
+        reconstructed = {
+          tenantId,
+          purpose: RoutingPurpose.EXTERNAL_TRANSACTIONAL,
+          recipientPhone: phone,
+          preferredChannelId: log.channelId ?? undefined,
+          text: messageText,
+          media: mediaUrl
+            ? {
+                url: mediaUrl,
+                mimeType: mimeType ?? 'application/octet-stream',
+                fileName,
+                caption: messageText,
+              }
+            : undefined,
+          ctas,
+          idempotencyKey: log.idempotencyKey ?? undefined,
+        };
+      }
+
+      await tx
+        .update(externalApiLogs)
+        .set({
+          status: 'queued',
+          errorMessage: null,
+          responsePayload: { status: 'queued', retriedAt: new Date().toISOString() },
+        })
+        .where(eq(externalApiLogs.id, logId));
+
+      return reconstructed;
+    });
+
+    await this.transactionalQueue.add(
+      'external-transactional',
+      { logId, payload: unified },
+      {
+        removeOnComplete: 500,
+        removeOnFail: 1000,
+        attempts: 3,
+        backoff: { type: 'exponential', delay: 1000 },
+      },
+    );
+
+    return { ok: true, logId, status: 'queued' };
+  }
+
   async createTicket(params: {
     tenantId: string;
     channelId?: string;
@@ -196,19 +378,20 @@ export class ExternalApiService implements OnModuleDestroy {
     priority?: 'low' | 'normal' | 'high' | 'urgent';
     description: string;
   }) {
-    const cleanPhone = params.phone.replace(/[^0-9]/g, '');
+    const cleanPhone = this.normalizePhone(params.phone);
     const saved = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
       let targetChannelId = params.channelId;
       if (!targetChannelId) {
         const [firstChannel] = await tx
           .select({ id: waChannels.id })
           .from(waChannels)
+          .where(isNull(waChannels.deletedAt))
           .limit(1);
         targetChannelId = firstChannel?.id;
       }
 
       if (!targetChannelId) {
-        throw new Error('Belum ada saluran terdaftar untuk membuat tiket.');
+        throw new BadRequestException('Belum ada saluran WhatsApp aktif untuk membuat tiket.');
       }
 
       const [contact] = await tx
@@ -287,6 +470,11 @@ export class ExternalApiService implements OnModuleDestroy {
 
   async listContacts(params: { tenantId: string; group?: string; limit: number }) {
     const rows = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      const conditions = [isNull(contacts.deletedAt)];
+      if (params.group) {
+        conditions.push(sql`${params.group} = ANY(${contacts.tags})`);
+      }
+
       return tx
         .select({
           id: contacts.id,
@@ -299,14 +487,11 @@ export class ExternalApiService implements OnModuleDestroy {
           updatedAt: contacts.updatedAt,
         })
         .from(contacts)
+        .where(and(...conditions))
         .limit(params.limit);
     });
 
-    const filtered = params.group
-      ? rows.filter((c) => c.tags.includes(params.group!))
-      : rows;
-
-    return { ok: true, total: filtered.length, contacts: filtered };
+    return { ok: true, total: rows.length, contacts: rows };
   }
 
   async syncContactsFromApp(params: {
@@ -316,8 +501,11 @@ export class ExternalApiService implements OnModuleDestroy {
     let synced = 0;
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
       for (const item of params.contacts) {
-        const cleanPhone = String(item.phone ?? '').replace(/[^0-9]/g, '');
-        if (!cleanPhone || cleanPhone.length < 7) continue;
+        let cleanPhone = String(item.phone ?? '').replace(/[^0-9]/g, '');
+        if (cleanPhone.startsWith('0')) {
+          cleanPhone = `62${cleanPhone.slice(1)}`;
+        }
+        if (!cleanPhone || cleanPhone.length < 9 || cleanPhone.length > 16) continue;
         const cleanTags = Array.isArray(item.tags)
           ? item.tags.map((t) => String(t).trim()).filter(Boolean)
           : [];
@@ -325,7 +513,7 @@ export class ExternalApiService implements OnModuleDestroy {
         const [existing] = await tx
           .select({ id: contacts.id, tags: contacts.tags })
           .from(contacts)
-          .where(eq(contacts.phone, cleanPhone))
+          .where(and(eq(contacts.phone, cleanPhone), isNull(contacts.deletedAt)))
           .limit(1);
 
         if (existing) {

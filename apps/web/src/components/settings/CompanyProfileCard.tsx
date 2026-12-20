@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Building2, Save, Upload } from 'lucide-react';
+import { CopyableKeyChip } from '@/components/shared';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 import type { SettingsResponse } from './types';
@@ -10,12 +11,24 @@ interface CompanyProfileCardProps {
   shortId?: string;
   initialProfile?: SettingsResponse['companyProfile'];
   fallbackName?: string;
+  onSaved?: (res: SettingsResponse) => void;
+}
+
+interface ProfileSnapshot {
+  companyName: string;
+  logoUrl: string;
+  companyPhone: string;
+  companyWebsite: string;
+  companyAddress: string;
+  escalationWaPhone: string;
+  salesWaPhone: string;
 }
 
 export function CompanyProfileCard({
   shortId,
   initialProfile,
   fallbackName,
+  onSaved,
 }: CompanyProfileCardProps) {
   const { toast } = useUiFeedback();
   const [companyName, setCompanyName] = useState('');
@@ -25,25 +38,71 @@ export function CompanyProfileCard({
   const [companyAddress, setCompanyAddress] = useState('');
   const [escalationWaPhone, setEscalationWaPhone] = useState('');
   const [salesWaPhone, setSalesWaPhone] = useState('');
+  const [savedSnapshot, setSavedSnapshot] = useState<ProfileSnapshot | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    if (initialProfile) {
-      setCompanyName(initialProfile.name || fallbackName || '');
-      setLogoUrl(initialProfile.logoUrl || '');
-      setCompanyPhone(initialProfile.phone || '');
-      setCompanyWebsite(initialProfile.website || '');
-      setCompanyAddress(initialProfile.address || '');
-      setEscalationWaPhone(initialProfile.escalationWaPhone || '');
-      setSalesWaPhone(initialProfile.salesWaPhone || '');
-    } else if (fallbackName) {
-      setCompanyName(fallbackName);
-    }
+    const next: ProfileSnapshot = initialProfile
+      ? {
+          companyName: initialProfile.name || fallbackName || '',
+          logoUrl: initialProfile.logoUrl || '',
+          companyPhone: initialProfile.phone || '',
+          companyWebsite: initialProfile.website || '',
+          companyAddress: initialProfile.address || '',
+          escalationWaPhone: initialProfile.escalationWaPhone || '',
+          salesWaPhone: initialProfile.salesWaPhone || '',
+        }
+      : {
+          companyName: fallbackName || '',
+          logoUrl: '',
+          companyPhone: '',
+          companyWebsite: '',
+          companyAddress: '',
+          escalationWaPhone: '',
+          salesWaPhone: '',
+        };
+    setCompanyName(next.companyName);
+    setLogoUrl(next.logoUrl);
+    setCompanyPhone(next.companyPhone);
+    setCompanyWebsite(next.companyWebsite);
+    setCompanyAddress(next.companyAddress);
+    setEscalationWaPhone(next.escalationWaPhone);
+    setSalesWaPhone(next.salesWaPhone);
+    setSavedSnapshot(next);
   }, [initialProfile, fallbackName]);
+
+  const isUploadedDataUrl = logoUrl.startsWith('data:');
+
+  const hasUnsavedChanges = useMemo(() => {
+    if (!savedSnapshot) return false;
+    return (
+      companyName !== savedSnapshot.companyName ||
+      logoUrl !== savedSnapshot.logoUrl ||
+      companyPhone !== savedSnapshot.companyPhone ||
+      companyWebsite !== savedSnapshot.companyWebsite ||
+      companyAddress !== savedSnapshot.companyAddress ||
+      escalationWaPhone !== savedSnapshot.escalationWaPhone ||
+      salesWaPhone !== savedSnapshot.salesWaPhone
+    );
+  }, [
+    savedSnapshot,
+    companyName,
+    logoUrl,
+    companyPhone,
+    companyWebsite,
+    companyAddress,
+    escalationWaPhone,
+    salesWaPhone,
+  ]);
 
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    if (file.type === 'image/svg+xml' && file.size > 400 * 1024) {
+      toast('Ukuran file SVG maksimal 400KB.', 'error');
+      return;
+    }
     if (file.size > 2 * 1024 * 1024) {
       toast('Ukuran file logo maksimal 2MB.', 'error');
       return;
@@ -97,16 +156,37 @@ export function CompanyProfileCard({
         }),
       });
       if (res.companyProfile) {
+        let existingTenant: Record<string, unknown> = {};
+        try {
+          existingTenant = JSON.parse(localStorage.getItem('crm_tenant') || '{}') as Record<
+            string,
+            unknown
+          >;
+        } catch {
+          existingTenant = {};
+        }
         localStorage.setItem(
           'crm_tenant',
           JSON.stringify({
+            ...existingTenant,
             name: res.companyProfile.name,
             shortId: res.companyProfile.shortId,
             logoUrl: res.companyProfile.logoUrl || undefined,
+            timezone: res.timezone ?? existingTenant.timezone,
           }),
         );
         window.dispatchEvent(new Event('crm-tenant-updated'));
+        setSavedSnapshot({
+          companyName: res.companyProfile.name,
+          logoUrl: res.companyProfile.logoUrl || '',
+          companyPhone: res.companyProfile.phone || '',
+          companyWebsite: res.companyProfile.website || '',
+          companyAddress: res.companyProfile.address || '',
+          escalationWaPhone: res.companyProfile.escalationWaPhone || '',
+          salesWaPhone: res.companyProfile.salesWaPhone || '',
+        });
       }
+      onSaved?.(res);
       toast('Master Profil & Logo Perusahaan berhasil disimpan.', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menyimpan profil perusahaan.', 'error');
@@ -143,9 +223,12 @@ export function CompanyProfileCard({
           </div>
         </div>
         {shortId && (
-          <span className="rounded-lg bg-muted px-2.5 py-1 font-mono text-xs font-semibold text-foreground">
-            Kode Tenant: {shortId}
-          </span>
+          <CopyableKeyChip
+            value={shortId}
+            label="Kode Tenant"
+            masked={false}
+            onCopied={() => toast('Kode tenant disalin!', 'success')}
+          />
         )}
       </div>
 
@@ -172,6 +255,11 @@ export function CompanyProfileCard({
               className="hidden"
             />
           </label>
+          {isUploadedDataUrl && (
+            <p className="mt-1.5 text-[11px] font-medium text-muted-foreground">
+              Logo diunggah dari perangkat
+            </p>
+          )}
           {logoUrl && (
             <button
               type="button"
@@ -201,9 +289,13 @@ export function CompanyProfileCard({
               URL Logo (Opsional jika tidak upload)
             </label>
             <input
-              value={logoUrl}
+              value={isUploadedDataUrl ? '' : logoUrl}
               onChange={(e) => setLogoUrl(e.target.value)}
-              placeholder="https://perusahaan.com/logo.png"
+              placeholder={
+                isUploadedDataUrl
+                  ? 'Logo menggunakan file unggahan — tempel URL untuk mengganti'
+                  : 'https://perusahaan.com/logo.png'
+              }
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             />
           </div>
@@ -248,7 +340,7 @@ export function CompanyProfileCard({
               value={escalationWaPhone}
               onChange={(e) => setEscalationWaPhone(e.target.value)}
               placeholder="Misal: 628123456789 (dikirim notifikasi saat bot butuh keputusan manajemen)"
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             />
           </div>
           <div className="sm:col-span-2">
@@ -259,10 +351,16 @@ export function CompanyProfileCard({
               value={salesWaPhone}
               onChange={(e) => setSalesWaPhone(e.target.value)}
               placeholder="Misal: 628123456789 (diberikan bot jika pelanggan minta nomor sales langsung)"
-              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+              className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             />
           </div>
-          <div className="flex justify-end sm:col-span-2">
+          <div className="flex flex-wrap items-center justify-end gap-3 sm:col-span-2">
+            {hasUnsavedChanges && (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-600/15">
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                Perubahan belum disimpan
+              </span>
+            )}
             <button
               type="submit"
               disabled={saving}

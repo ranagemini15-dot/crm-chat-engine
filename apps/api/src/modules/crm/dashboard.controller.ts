@@ -1,5 +1,5 @@
 import { Controller, Get, Req, UseGuards } from '@nestjs/common';
-import { desc, eq, sql } from 'drizzle-orm';
+import { desc, eq, isNull, sql } from 'drizzle-orm';
 import { ChannelStatus } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -40,7 +40,8 @@ export class DashboardController {
           status: waChannels.status,
           numberKey: waChannels.numberKey,
         })
-        .from(waChannels);
+        .from(waChannels)
+        .where(isNull(waChannels.deletedAt));
 
       const connectedChannels = channels.filter(
         (c) => c.status === ChannelStatus.CONNECTED,
@@ -172,15 +173,16 @@ export class DashboardController {
     startOfMonth.setDate(1);
     startOfMonth.setHours(0, 0, 0, 0);
 
-    const monthKey = `${startOfMonth.getFullYear()}-${String(startOfMonth.getMonth() + 1).padStart(2, '0')}`;
+    const monthKey = new Date().toISOString().slice(0, 7);
     const aiTokensUsedRaw = await this.redisService.client.get(
-      `quota:ai_tokens:${tenantId}:${monthKey}`,
+      `ai_tokens:${tenantId}:${monthKey}`,
     );
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [chCount] = await tx
         .select({ count: sql<number>`count(*)::int` })
-        .from(waChannels);
+        .from(waChannels)
+        .where(isNull(waChannels.deletedAt));
       const [bcToday] = await tx
         .select({ count: sql<number>`count(*) filter (where created_at >= ${startOfDay})::int` })
         .from(broadcastLogs);
@@ -194,25 +196,25 @@ export class DashboardController {
             key: 'maxChannels',
             label: 'Nomor WhatsApp & Saluran',
             used: chCount?.count ?? 0,
-            limit: quotas.maxChannels ?? 3,
+            limit: quotas?.maxChannels ?? 3,
           },
           {
             key: 'dailyBroadcastLimit',
             label: 'Broadcast Hari Ini',
             used: bcToday?.count ?? 0,
-            limit: quotas.dailyBroadcastLimit ?? 1000,
+            limit: quotas?.dailyBroadcastLimit ?? 1000,
           },
           {
             key: 'monthlyAiTokens',
             label: 'Token AI Bulan Ini',
             used: Number(aiTokensUsedRaw ?? 0),
-            limit: quotas.monthlyAiTokens ?? 500000,
+            limit: quotas?.monthlyAiTokens ?? 500000,
           },
           {
             key: 'monthlyExternalApiCalls',
             label: 'API Eksternal Bulan Ini',
             used: extMonth?.count ?? 0,
-            limit: quotas.monthlyExternalApiCalls ?? 5000,
+            limit: quotas?.monthlyExternalApiCalls ?? 5000,
           },
         ],
       };

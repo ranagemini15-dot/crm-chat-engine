@@ -5,10 +5,11 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import type { RequestWithTenant } from '../../common/tenant-context.middleware';
 import { DatabaseService } from '../../database/database.service';
-import { tenants } from '../../database/schema';
+import { tenants, waChannels } from '../../database/schema';
+import { RedisService } from '../redis/redis.service';
 
 export interface ExternalAuthRequest extends RequestWithTenant {
   externalChannelId?: string;
@@ -16,7 +17,10 @@ export interface ExternalAuthRequest extends RequestWithTenant {
 
 @Injectable()
 export class NumberKeyAuthGuard implements CanActivate {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(
+    private readonly databaseService: DatabaseService,
+    private readonly redisService: RedisService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<ExternalAuthRequest>();
@@ -28,41 +32,98 @@ export class NumberKeyAuthGuard implements CanActivate {
     }
 
     if (numberKey) {
-      const result = await this.databaseService.db.execute<{
-        tenant_id: string;
-        channel_id: string;
-      }>(sql`SELECT tenant_id, channel_id FROM resolve_channel_by_number_key(${numberKey})`);
+      const nkHash = createHash('sha256').update(numberKey).digest('hex');
+      const cacheKey = `ext_auth:nk:${nkHash}`;
+      let resolved: { tenantId: string; channelId: string } | null = null;
 
-      const row = result.rows[0];
-      if (!row) {
-        throw new UnauthorizedException('X-Number-Key tidak valid.');
+      const cachedRaw = await this.redisService.client.get(cacheKey).catch(() => null);
+      if (cachedRaw) {
+        try {
+          const parsed = JSON.parse(cachedRaw) as { tenantId?: string; channelId?: string };
+          if (parsed.tenantId && parsed.channelId) {
+            resolved = { tenantId: parsed.tenantId, channelId: parsed.channelId };
+          }
+        } catch {
+          resolved = null;
+        }
       }
 
-      if (req.tenantId && req.tenantId !== row.tenant_id) {
+      if (!resolved) {
+        const result = await this.databaseService.db.execute<{
+          tenant_id: string;
+          channel_id: string;
+        }>(sql`SELECT tenant_id, channel_id FROM resolve_channel_by_number_key(${numberKey})`);
+
+        const row = result.rows[0];
+        if (!row) {
+          throw new UnauthorizedException('X-Number-Key tidak valid.');
+        }
+
+        const [tenant] = await this.databaseService.db
+          .select({ id: tenants.id, isActive: tenants.isActive })
+          .from(tenants)
+          .where(eq(tenants.id, row.tenant_id))
+          .limit(1);
+
+        if (!tenant || !tenant.isActive) {
+          throw new UnauthorizedException('Organisasi tidak aktif atau tidak ditemukan.');
+        }
+
+        const activeChannel = await this.databaseService.runInTenantTransaction(
+          row.tenant_id,
+          async (tx) => {
+            const [ch] = await tx
+              .select({ id: waChannels.id })
+              .from(waChannels)
+              .where(and(eq(waChannels.id, row.channel_id), isNull(waChannels.deletedAt)))
+              .limit(1);
+            return ch ?? null;
+          },
+        );
+
+        if (!activeChannel) {
+          throw new UnauthorizedException('X-Number-Key tidak valid atau saluran sudah dihapus.');
+        }
+
+        resolved = { tenantId: row.tenant_id, channelId: row.channel_id };
+        await this.redisService.client
+          .set(cacheKey, JSON.stringify(resolved), 'EX', 60)
+          .catch(() => null);
+      }
+
+      if (req.tenantId && req.tenantId !== resolved.tenantId) {
         throw new UnauthorizedException('X-Number-Key tidak sesuai dengan konteks tenant.');
       }
 
-      req.tenantId = row.tenant_id;
-      req.externalChannelId = row.channel_id;
+      req.tenantId = resolved.tenantId;
+      req.externalChannelId = resolved.channelId;
       return true;
     }
 
     const hash = createHash('sha256').update(apiKey!).digest('hex');
-    const [tenant] = await this.databaseService.db
-      .select({ id: tenants.id, isActive: tenants.isActive })
-      .from(tenants)
-      .where(eq(tenants.apiKeyHash, hash))
-      .limit(1);
+    const cacheKey = `ext_auth:ak:${hash}`;
+    let tenantId = await this.redisService.client.get(cacheKey).catch(() => null);
 
-    if (!tenant || !tenant.isActive) {
-      throw new UnauthorizedException('X-API-Key tidak valid atau tenant nonaktif.');
+    if (!tenantId) {
+      const [tenant] = await this.databaseService.db
+        .select({ id: tenants.id, isActive: tenants.isActive })
+        .from(tenants)
+        .where(eq(tenants.apiKeyHash, hash))
+        .limit(1);
+
+      if (!tenant || !tenant.isActive) {
+        throw new UnauthorizedException('X-API-Key tidak valid atau tenant nonaktif.');
+      }
+
+      tenantId = tenant.id;
+      await this.redisService.client.set(cacheKey, tenantId, 'EX', 60).catch(() => null);
     }
 
-    if (req.tenantId && req.tenantId !== tenant.id) {
+    if (req.tenantId && req.tenantId !== tenantId) {
       throw new UnauthorizedException('X-API-Key tidak sesuai dengan konteks tenant.');
     }
 
-    req.tenantId = tenant.id;
+    req.tenantId = tenantId;
     return true;
   }
 }
