@@ -17,6 +17,9 @@ export interface TenantItem {
   channelsCount: number;
   connectedChannelsCount: number;
   contactsCount: number;
+  planCode?: string | null;
+  featureFlags?: Record<string, boolean>;
+  logoUrl?: string | null;
 }
 
 export interface ChannelMonitorItem {

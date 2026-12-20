@@ -122,6 +122,9 @@ export class SuperAdminController {
         channels_count: number;
         connected_channels_count: number;
         contacts_count: number;
+        plan_code: string | null;
+        feature_flags: Record<string, boolean> | null;
+        logo_url: string | null;
       }>(sql`SELECT * FROM super_admin_list_tenants()`),
       this.databaseService.db.execute<{
         id: string;
@@ -186,6 +189,9 @@ export class SuperAdminController {
         channelsCount: t.channels_count,
         connectedChannelsCount: t.connected_channels_count,
         contactsCount: t.contacts_count,
+        planCode: t.plan_code ?? null,
+        featureFlags: t.feature_flags ?? {},
+        logoUrl: t.logo_url ?? null,
       })),
       channels: channels.map((c) => ({
         id: c.id,

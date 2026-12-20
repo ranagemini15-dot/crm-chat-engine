@@ -13,7 +13,7 @@ import {
   Smartphone,
   Users,
   X,
-  XCircle, ShieldCheck,
+  XCircle, ShieldCheck, SlidersHorizontal,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -21,6 +21,7 @@ import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 import { AuditLogsTab, type SuperAdminAuditLogItem } from './AuditLogsTab';
+import { FeatureFlagsTab } from './FeatureFlagsTab';
 
 import { TenantsTab } from './TenantsTab';
 import { UsersTab } from './UsersTab';
@@ -30,10 +31,37 @@ import type { TenantItem, GlobalUserItem, PlatformPlanItem, SuperAdminOverview }
 
 export default function SuperAdminPage() {
   const { confirmDialog, toast } = useUiFeedback();
-  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'audit'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit'>('tenants');
   const loadAuditLogs = async (limit: number): Promise<SuperAdminAuditLogItem[]> => {
     const res = await apiFetch<SuperAdminAuditLogItem[]>(`/super-admin/audit-logs?limit=${limit}`);
     return Array.isArray(res) ? res : [];
+  };
+  const updateTenantFlags = async (
+    tenantId: string,
+    flags: Record<string, boolean>,
+  ): Promise<Record<string, boolean>> => {
+    const res = await apiFetch<{ ok: boolean; featureFlags: Record<string, boolean> }>(
+      `/super-admin/tenants/${tenantId}/flags`,
+      {
+        method: 'PATCH',
+      body: JSON.stringify({ flags }),
+      },
+    );
+    const updated = res?.featureFlags ?? flags;
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            tenants: prev.tenants.map((t) =>
+              t.id === tenantId
+                ? { ...t, featureFlags: { ...(t.featureFlags ?? {}), ...updated } }
+                : t,
+            ),
+          }
+        : prev,
+    );
+    toast('Feature flag berhasil diperbarui.', 'success');
+    return updated;
   };
   const [data, setData] = useState<SuperAdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
@@ -463,6 +491,17 @@ export default function SuperAdminPage() {
               <ShieldCheck className="h-4 w-4" strokeWidth={1.75} />
               Audit Log
             </button>
+            <button
+              onClick={() => setTab('flags')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
+                tab === 'flags'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              <SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} />
+              Feature Flags
+            </button>
           </div>
 
           {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} />}
@@ -474,6 +513,7 @@ export default function SuperAdminPage() {
           {tab === 'channels' && <ChannelsTab data={data} />}
 
           {tab === 'audit' && <AuditLogsTab loadLogs={loadAuditLogs} />}
+          {tab === 'flags' && <FeatureFlagsTab tenants={data.tenants} onToggleFlag={updateTenantFlags} />}
         </div>
       )}
 
