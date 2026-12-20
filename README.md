@@ -31,7 +31,7 @@ Platform ini dirancang dengan dua prinsip utama:
 | :--- | :--- |
 | **WhatsApp Gateway** | Evolution API v2.4+ (Docker: Baileys + Official Cloud API) |
 | **Backend Core & API** | NestJS (Node.js / TypeScript) + Prisma / Drizzle ORM |
-| **Queue & Worker** | Redis + BullMQ (`inbound-realtime`, `outbound-transactional`, `outbound-broadcast`) |
+| **Queue & Worker** | Redis + BullMQ (`inbound-realtime`, `outbound-transactional`, `outbound-broadcast`, `workflow-executions`) |
 | **Database & AI Vector** | PostgreSQL 16 + `pgvector` (Row-Level Security) |
 | **Media Storage** | MinIO (Self-hosted S3) / Cloudflare R2 (penyimpanan nota PDF, katalog, gambar) |
 | **AI & Bot Orchestrator** | Gemini API (`gemini-2.5-flash`) + Function Calling / RAG |
@@ -73,5 +73,7 @@ crm-chat-engine-broadcast/
 
 ## 5. Dokumentasi & Buku Panduan Pengguna (Manual Book)
 
-* **Buku Panduan Lengkap:** Lihat [docs/USER_MANUAL.md](docs/USER_MANUAL.md) untuk panduan operasional lengkap (Dashboard, Hybrid WA, Omnichannel Web Chat & Telegram, Live Chat & Ticketing, Broadcast, Click-to-WhatsApp Ads, WhatsApp Flows, Automasi Workflow, Laporan SLA & Agent Scorecard, Commerce & Loyalty, Bot Studio, Integrasi ERP/POS, dan Pengaturan).
+* **Buku Panduan Lengkap:** Lihat [docs/USER_MANUAL.md](docs/USER_MANUAL.md) untuk panduan operasional lengkap (Dashboard, Hybrid WA, Omnichannel Web Chat & Telegram, Live Chat & Ticketing, Broadcast, Click-to-WhatsApp Ads, WhatsApp Flows, Automasi Workflow & Follow-Up Otomatis, Laporan SLA & Agent Scorecard, Commerce & Loyalty, Bot Studio, Integrasi ERP/POS, dan Pengaturan).
+* **Manual Teknis Automasi Workflow & Follow-Up:** Lihat [docs/WORKFLOWS_FOLLOWUP_MANUAL.md](docs/WORKFLOWS_FOLLOWUP_MANUAL.md) untuk arsitektur penjadwalan persisten Docker-ready, anti-ban terpusat, Smart Exit, Quiet Hours, validasi graf/anti-loop, dan referensi API.
+* **Manual Teknis Laporan & SLA:** Lihat [docs/REPORTS_SLA_MANUAL.md](docs/REPORTS_SLA_MANUAL.md) untuk detail perhitungan SLA jam kerja, Agent Scorecard, export anti-OOM, dan RBAC.
 * **Bantuan Dalam Aplikasi (`F1`):** Di dashboard web, tekan tombol **`F1`** kapan saja (atau klik **Bantuan F1** di topbar / menu **Buku Panduan** `/help`) untuk membuka panduan kontekstual sesuai halaman aktif.

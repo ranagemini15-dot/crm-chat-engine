@@ -172,16 +172,87 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'workflows',
     route: '/workflows',
-    title: 'Automasi Workflow (Trigger → Action)',
+    title: 'Automasi Workflow & Follow-Up Otomatis',
     category: 'AI & Otomatisasi',
     summary:
-      'Buat aturan otomatisasi lintas tim & sistem berdasarkan pemicu pesan masuk, kata kunci, lead CTWA, atau pengisian Flow.',
-    steps: [
-      'Klik + Buat Workflow Baru.',
-      'Pilih Pemicu (Trigger): Pesan Masuk, Kata Kunci Tertentu, Lead CTWA, atau Selesai Mengisi Flow.',
-      'Tambahkan Aksi Otomatis: Tambah Tag Kontak, Ubah Prioritas Tiket, Buat Deal Pipeline, Kirim Pesan WA, atau Panggil Webhook Eksternal.',
-      'Aktifkan sakelar workflow dan pantau riwayatnya di tombol Lihat Log Eksekusi.',
+      'Bangun alur follow-up otomatis dengan jeda waktu persisten (aman saat Docker restart), jam pengiriman aman (Quiet Hours), auto-stop real-time saat pelanggan membalas/bayar/Opt-Out, antrean anti-ban terpusat bersama Broadcast, validasi graf anti-loop, serta analitik konversi per workflow.',
+    highlights: [
+      { label: 'Jeda Persisten', value: 'DB + BullMQ', note: 'Jadwal tidak hilang saat restart' },
+      { label: 'Anti-Ban Terpusat', value: '1 Antrean WA', note: 'Berbagi kuota & jeda dengan Broadcast' },
+      { label: 'Opt-Out / STOP', value: 'Wajib Otomatis', note: 'Berhenti seketika tanpa perlu dicentang' },
+      { label: 'Validasi Graf', value: 'Anti-Loop DFS', note: 'Cegah cabang kosong & siklus loop' },
     ],
+    steps: [
+      'Klik + Buat Workflow Baru di kanan atas halaman /workflows.',
+      'Pilih Pemicu (Trigger) sesuai kebutuhan: No-Reply Timeout, WhatsApp Flow Dikirim (nfm_reply), Keranjang Ditinggalkan (abandoned_cart), Lead Iklan CTWA, Kata Kunci/Regex, Kontak & Tag, Pesanan Dibuat/Lunas, Terjadwal, atau Webhook Eksternal.',
+      'Atur Aturan Berhenti Otomatis (Goal / Exit Conditions): centang berhenti saat pelanggan membalas chat di Inbox, pesanan sudah dibayar lunas, diambil alih Admin/CS, atau menerima tag tertentu. Perlindungan Opt-Out / STOP otomatis selalu aktif.',
+      'Susun Langkah Alur Kerja (maksimal 25 langkah utama): kombinasikan Jeda Waktu (Delay persisten), Percabangan (Jika/Maka), Kirim Pesan/Template WA, Tag, Update Field Kontak, Buat Deal, Poin Loyalty, Assign Agen, atau Webhook ERP terenkripsi.',
+      'Aktifkan Jam Pengiriman Aman (Quiet Hours) agar pesan yang jatuh tempo di malam hari atau hari libur otomatis ditahan dan dikirim saat jam operasional buka.',
+      'Klik Cek Loop & Validasi Graf sebelum menyimpan untuk memastikan tidak ada cabang kosong, pesan kosong, atau siklus loop antar-workflow.',
+      'Gunakan tombol Audit & Analitik pada kartu workflow untuk meninjau Conversion Rate (%), Funnel per Langkah, status tiap langkah per kontak (termasuk pencarian nama/nomor HP), serta membatalkan sisa jadwal follow-up bila diperlukan.',
+    ],
+    sections: [
+      {
+        title: 'Pemicu Utama & Variabel Pesan Otomatis',
+        table: {
+          headers: ['Pemicu (Trigger)', 'Kapan Berjalan', 'Contoh Variabel Pesan'],
+          rows: [
+            ['No-Reply Timeout', 'Pelanggan belum membalas pesan terakhir selama durasi tertentu (0,5–168 jam)', '{{name}}, {{phone}}'],
+            ['WhatsApp Flow Dikirim (nfm_reply)', 'Pelanggan selesai mengisi formulir Flow (bisa difilter per Flow tertentu)', '{{flow_name}}, {{answer.nama}}, {{name}}'],
+            ['Keranjang / Order Ditinggalkan', 'Pesanan belum dibayar melewati waktu pengingat Commerce (bisa filter nominal min.)', '{{order_code}}, {{total}}, {{payment_url}}'],
+            ['Lead Iklan CTWA', 'Calon pembeli masuk dari tautan iklan Click-to-WhatsApp', '{{campaign_name}}, {{name}}'],
+            ['Kata Kunci / Regex / Tag / Order Lunas', 'Terjadi secara real-time saat event chat, tag, atau pelunasan Commerce/SYSPRO masuk', '{{name}}, {{order_code}}, {{tier}}'],
+            ['Webhook Eksternal', 'Dipicu aplikasi ERP/POS lewat POST /api/v1/workflows/hooks/:id dengan header X-Webhook-Token', '{{name}}, {{phone}}'],
+          ],
+        },
+      },
+      {
+        title: 'Memahami Status Jadwal & Langkah di Audit Log',
+        table: {
+          headers: ['Badge Status', 'Arti Bahasa Mudah', 'Tindakan yang Diperlukan'],
+          rows: [
+            ['Jeda Follow-Up', 'Sedang menunggu timer jeda langkah Delay (tersimpan persisten di DB)', 'Tidak perlu tindakan; lanjut otomatis saat waktunya'],
+            ['Ditahan Quiet Hours', 'Pesan jatuh tempo di luar jam kerja/hari libur sehingga ditunda sampai buka', 'Tidak perlu tindakan; dikirim otomatis saat toko buka'],
+            ['Antre Jeda Aman', 'Sedang berbagi slot pacing anti-ban bersama kampanye Broadcast di nomor WA yang sama', 'Tidak perlu tindakan; nomor WA tetap aman dari blokir'],
+            ['Kuota Harian Penuh', 'Batas harian aman nomor pengirim tercapai; otomatis ditunda ke jam buka besok', 'Opsional: tambah/gunakan nomor WA lain bila trafik tinggi'],
+            ['Berhenti Otomatis', 'Goal tercapai (balas chat / bayar lunas / handover) atau kontak Opt-Out/STOP', 'Bagus — sistem mencegah spam lanjutan'],
+            ['Gagal', 'Pengiriman WA atau Webhook ERP gagal (alasan error ditampilkan di detail langkah)', 'Periksa koneksi nomor WA atau URL webhook tujuan'],
+          ],
+        },
+      },
+    ],
+    dos: [
+      'Selalu aktifkan aturan Berhenti Otomatis (balas chat / bayar lunas) dan Quiet Hours pada sequence follow-up berjeda.',
+      'Gunakan tombol Cek Loop & Validasi Graf sebelum mengaktifkan workflow kompleks yang saling memodifikasi tag.',
+      'Gunakan header X-Webhook-Token (bukan query string URL) saat memanggil webhook trigger dari ERP/POS.',
+    ],
+    donts: [
+      'Jangan membuat workflow tag_added yang langsung menambahkan tag yang sama karena akan memicu loop tak terbatas (otomatis ditolak validator).',
+      'Jangan menonaktifkan Quiet Hours untuk promo malam hari agar kenyamanan pelanggan dan reputasi nomor WA tetap terjaga.',
+      'Jangan memasukkan URL IP lokal/internal Docker pada aksi Webhook ERP (otomatis diblokir oleh SSRF Guard).',
+    ],
+    troubleshooting: [
+      {
+        issue: 'Pesan follow-up tidak langsung terkirim padahal waktu Delay sudah lewat',
+        cause: 'Pesan sedang ditahan oleh Quiet Hours (di luar jam operasional/hari libur) atau mengantre slot Jeda Pengiriman Aman bersama Broadcast.',
+        fix: 'Buka Audit & Analitik → tab Eksekusi per Kontak → Lihat Langkah untuk melihat badge alasan tunggu dan jadwal kirim otomatis berikutnya.',
+      },
+      {
+        issue: 'Simpan workflow ditolak dengan pesan siklus loop / cabang kosong',
+        cause: 'Ada node percabangan Jika/Maka tanpa aksi di kedua cabang, isi pesan WA kosong, atau rantai antar-workflow berputar tanpa henti.',
+        fix: 'Baca daftar error berwarna merah di bagian atas form editor, lengkapi cabang/pesan yang kosong, atau ubah tag pemicu agar tidak saling memanggil.',
+      },
+      {
+        issue: 'Pelanggan sudah bayar atau membalas tapi saya khawatir follow-up masih berjalan',
+        cause: 'Pastikan checkbox Berhenti Otomatis (on_contact_reply / on_order_paid) diaktifkan pada workflow tersebut.',
+        fix: 'Edit workflow dan aktifkan aturan Berhenti Otomatis terkait. Untuk menghentikan jadwal tertentu secara manual, klik Batalkan pada tab Eksekusi per Kontak.',
+      },
+    ],
+    tips: [
+      'Saat workflow Keranjang Ditinggalkan (abandoned_cart) aktif, sistem otomatis menonaktifkan pengingat bawaan Commerce agar pelanggan tidak menerima pesan ganda.',
+      'Panduan teknis lengkap (migrasi 0037, OutboundThrottleService, SSRF Guard, dan referensi API) tersedia di docs/WORKFLOWS_FOLLOWUP_MANUAL.md.',
+    ],
+    actionLink: { label: 'Buka Automasi Workflow', href: '/workflows' },
   },
   {
     id: 'reports',

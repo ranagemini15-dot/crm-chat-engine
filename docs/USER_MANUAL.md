@@ -178,7 +178,15 @@ Buka menu **Integrasi ERP / POS** (`/integrations`):
   * **Pusat Export Laporan Anti-OOM:** Klik **`Export Laporan`** untuk **Unduh Cepat (CSV Streaming UTF-8 BOM)** atau proses latar belakang via worker untuk **Excel (`.xlsx` multi-sheet)**, **PDF Ringkas**, maupun **CSV Besar** (tersedia selama 24 jam di riwayat export).
   * **Hak Akses (RBAC):** **Pemilik / Admin** melihat seluruh tim & analisa bisnis, **Supervisor** melihat timnya sendiri, dan **Agen CS** hanya melihat Scorecard & SLA pribadinya.
   * Dokumentasi teknis & API lengkap tersedia di [REPORTS_SLA_MANUAL.md](REPORTS_SLA_MANUAL.md).
-* **Automasi Workflow (`/workflows`):** Membuat alur otomatis **Trigger → Action** (misal: kata kunci komplain otomatis memberi tag, menaikkan prioritas tiket ke `urgent`, membuat deal, mengirim pesan WA, atau memanggil Webhook eksternal).
+* **Automasi Workflow & Follow-Up Otomatis (`/workflows`):**
+  * **Trigger Lengkap:** Mendukung **No-Reply Timeout** (follow-up otomatis saat pelanggan diam), **WhatsApp Flow Submitted (`nfm_reply`)** dengan filter flow spesifik & variabel jawaban (`{{flow_name}}`, `{{answer.nama}}`), **Keranjang / Order Ditinggalkan (`abandoned_cart`)**, **Lead Iklan CTWA**, **Pesan Masuk / Kata Kunci / Regex**, **Kontak & Tag**, **Order Dibuat/Lunas**, **Loyalty**, **Terjadwal**, dan **Webhook Eksternal**.
+  * **Jeda Persisten Docker-Ready:** Seluruh langkah jeda (`Delay`) dan antrean kirim disimpan persisten di database + BullMQ (bukan `setTimeout` di memori) sehingga jadwal tidak hilang saat server/container restart dan bebas pengiriman ganda (*idempotency* + *atomic claiming*).
+  * **Quiet Hours (Jam Pengiriman Aman):** Menahan pesan otomatis yang jatuh tempo di luar jam operasional atau hari libur toko dan mengirimkannya otomatis saat jam kerja buka (mengikuti jam toko atau khusus per workflow).
+  * **Auto-Stop Real-Time (Goal / Exit Conditions):** Menghentikan sisa follow-up seketika saat pelanggan membalas chat di Inbox, melunasi pembayaran Commerce/SYSPRO, diambil alih Admin, menerima tag tertentu, atau meminta berhenti (**Opt-Out / `STOP`** aktif otomatis & wajib).
+  * **Anti-Ban Terpusat Bersama Broadcast:** Seluruh pesan follow-up melewati antrean *rate-limit* & batas harian aman yang sama dengan modul Broadcasts agar nomor WhatsApp terhindar dari risiko blokir.
+  * **Validasi Graf & Anti-Loop Sebelum Publish:** Klik **`Cek Loop & Validasi Graf`** di modal editor untuk mencegah cabang kosong, pesan kosong, maupun loop berputar antar-workflow.
+  * **Audit & Analitik Konversi:** Buka **`Audit & Analitik`** pada kartu workflow untuk memantau **Conversion Rate (%)**, **Funnel per Langkah**, pencarian kontak, status granular (*Terjadwal*, *Ditahan Quiet Hours*, *Antre Jeda Aman*, *Terkirim*, *Berhenti Otomatis*, *Dilewati*, *Gagal*), dan tombol batalkan jadwal per kontak.
+  * Dokumentasi teknis & API lengkap tersedia di [WORKFLOWS_FOLLOWUP_MANUAL.md](WORKFLOWS_FOLLOWUP_MANUAL.md).
 
 
 ---
