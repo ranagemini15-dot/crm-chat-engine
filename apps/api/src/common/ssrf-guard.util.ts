@@ -34,6 +34,10 @@ const DEFAULT_PRIVATE_HOSTNAMES = new Set([
   'gateway.docker.internal',
 ]);
 
+const BLOCKED_PORTS = new Set([
+  22, 23, 25, 110, 143, 445, 2375, 2376, 3306, 5432, 6379, 9000, 9200, 11211, 27017,
+]);
+
 function getAllowedHostsFromEnv(): Set<string> {
   const raw = process.env.SSRF_ALLOWED_HOSTS ?? '';
   return new Set(
@@ -47,7 +51,18 @@ function getAllowedHostsFromEnv(): Set<string> {
 function normalizeIp(ip: string): string {
   const trimmed = ip.trim().toLowerCase();
   if (trimmed.startsWith('::ffff:')) {
-    return trimmed.slice(7);
+    const rest = trimmed.slice(7);
+    if (rest.includes('.')) {
+      return rest;
+    }
+    // Convert hex IPv4-mapped IPv6 (e.g. ::ffff:7f00:1) to dotted IPv4
+    const hexParts = rest.split(':');
+    if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/i.test(p))) {
+      const hi = parseInt(hexParts[0], 16);
+      const lo = parseInt(hexParts[1], 16);
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+    return rest;
   }
   return trimmed;
 }
@@ -70,8 +85,9 @@ function isHardBlockedIp(rawIp: string): boolean {
     if (a === 0) return true;
     return false;
   }
-  // IPv6 link-local (fe80::/10) or unspecified (::)
+  // IPv6 link-local (fe80::/10), unspecified (::), or NAT64 prefix (64:ff9b::/96)
   if (ip === '::' || /^fe[89ab][0-9a-f]:/i.test(ip)) return true;
+  if (/^64:ff9b:/i.test(ip)) return true;
   return false;
 }
 
@@ -102,10 +118,10 @@ export interface SsrfValidationOptions {
   allowEnvWhitelist?: boolean;
 }
 
-export async function assertSafeOutboundUrl(
+export async function resolveAndAssertSafeOutboundUrl(
   rawUrl: string,
   options?: SsrfValidationOptions,
-): Promise<URL> {
+): Promise<{ url: URL; resolvedIps: string[] }> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl.trim());
@@ -115,6 +131,10 @@ export async function assertSafeOutboundUrl(
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Hanya protokol http:// dan https:// yang diizinkan.');
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new Error('Kredensial di dalam URL tidak diizinkan.');
   }
 
   const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
@@ -130,6 +150,13 @@ export async function assertSafeOutboundUrl(
   const allowedHosts = allowEnvWhitelist ? getAllowedHostsFromEnv() : new Set<string>();
   const isWhitelisted = allowedHosts.has(host);
 
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!isWhitelisted && Number.isInteger(portNum) && BLOCKED_PORTS.has(portNum)) {
+      throw new Error(`Akses ke port infrastruktur sensitif (${portNum}) diblokir oleh SSRF Guard.`);
+    }
+  }
+
   if (!isWhitelisted) {
     if (
       DEFAULT_PRIVATE_HOSTNAMES.has(host) ||
@@ -138,6 +165,11 @@ export async function assertSafeOutboundUrl(
       host.endsWith('.localhost')
     ) {
       throw new Error(`Akses ke host lokal/internal (${host}) diblokir oleh SSRF Guard.`);
+    }
+    if (!isIP(host) && !host.includes('.')) {
+      throw new Error(
+        `Akses ke hostname internal tanpa domain (${host}) diblokir oleh SSRF Guard.`,
+      );
     }
   }
 
@@ -168,13 +200,51 @@ export async function assertSafeOutboundUrl(
     }
   }
 
-  return parsed;
+  return { url: parsed, resolvedIps };
+}
+
+export async function assertSafeOutboundUrl(
+  rawUrl: string,
+  options?: SsrfValidationOptions,
+): Promise<URL> {
+  const { url } = await resolveAndAssertSafeOutboundUrl(rawUrl, options);
+  return url;
 }
 
 export interface SafeFetchOptions extends RequestInit {
   timeoutMs?: number;
   maxRedirects?: number;
   allowEnvWhitelist?: boolean;
+  maxResponseBytes?: number;
+}
+
+export async function readBoundedResponseText(
+  res: Response,
+  maxBytes = 65_536,
+): Promise<string> {
+  if (!res.body) return '';
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          const allowed = value.byteLength - (total - maxBytes);
+          if (allowed > 0) chunks.push(value.subarray(0, allowed));
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
 }
 
 export async function safeOutboundFetch(
@@ -185,13 +255,27 @@ export async function safeOutboundFetch(
     timeoutMs = 10_000,
     maxRedirects = 3,
     allowEnvWhitelist = true,
+    maxResponseBytes: _maxResponseBytes,
     ...fetchInit
   } = options;
 
   let currentUrl = rawUrl;
   let currentInit: RequestInit = { ...fetchInit };
   for (let hop = 0; hop <= maxRedirects; hop++) {
-    const validated = await assertSafeOutboundUrl(currentUrl, { allowEnvWhitelist });
+    const { url: validated, resolvedIps } = await resolveAndAssertSafeOutboundUrl(currentUrl, {
+      allowEnvWhitelist,
+    });
+    // Re-check DNS immediately before fetch to narrow DNS rebinding windows
+    if (!isIP(validated.hostname.replace(/^\[|\]$/g, ''))) {
+      const { resolvedIps: secondCheck } = await resolveAndAssertSafeOutboundUrl(currentUrl, {
+        allowEnvWhitelist,
+      });
+      const initialSet = new Set(resolvedIps);
+      const changedToUnknown = secondCheck.some((ip) => !initialSet.has(ip));
+      if (changedToUnknown) {
+        throw new Error('Resolusi DNS berubah secara tidak aman sebelum koneksi (anti-rebinding).');
+      }
+    }
     const res = await fetch(validated.toString(), {
       ...currentInit,
       redirect: 'manual',

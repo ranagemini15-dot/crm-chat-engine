@@ -1,16 +1,17 @@
 import { randomUUID } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { and, desc, eq, lte, ne } from 'drizzle-orm';
+import { and, desc, eq, lte, ne, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { ActiveHandler, MessageDirection, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, conversations, messages, tenants } from '../../database/schema';
+import { contacts, conversations, messages, tenants, waChannels } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import { OutboundThrottleService } from '../messaging/outbound-throttle.service';
 import { RedisService } from '../redis/redis.service';
 import { BotSessionService } from './bot-session.service';
-import { adjustToBusinessHours } from './business-hours.util';
+import { adjustToBusinessHours, isWithinBusinessHours } from './business-hours.util';
 import { LlmProviderAdapter } from './llm-provider.adapter';
 
 const CRON_LOCK_KEY = 'cron_lock:follow_up_scheduler';
@@ -23,7 +24,10 @@ end
 `;
 
 @Injectable()
-export class FollowUpSchedulerService {
+export class FollowUpSchedulerService implements OnModuleDestroy {
+  private shuttingDown = false;
+  private activeRunPromise: Promise<void> | null = null;
+
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly channelRouter: ChannelRouterService,
@@ -32,12 +36,32 @@ export class FollowUpSchedulerService {
     private readonly redisService: RedisService,
     private readonly botSessionService: BotSessionService,
     private readonly logger: PinoLogger,
+    @Optional() private readonly outboundThrottle?: OutboundThrottleService,
   ) {
     this.logger.setContext(FollowUpSchedulerService.name);
   }
 
+  async onModuleDestroy(): Promise<void> {
+    this.shuttingDown = true;
+    if (this.activeRunPromise) {
+      await Promise.race([
+        this.activeRunPromise.catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 10_000)),
+      ]);
+    }
+  }
+
   @Cron(CronExpression.EVERY_MINUTE)
   async processDueFollowUps(): Promise<void> {
+    if (this.shuttingDown || this.activeRunPromise) return;
+    const task = this.runDueFollowUpsCycle().finally(() => {
+      this.activeRunPromise = null;
+    });
+    this.activeRunPromise = task;
+    await task;
+  }
+
+  private async runDueFollowUpsCycle(): Promise<void> {
     const lockToken = randomUUID();
     try {
       const acquired = await this.redisService.client.set(
@@ -51,7 +75,7 @@ export class FollowUpSchedulerService {
         return;
       }
     } catch {
-      // Fail-open bila Redis sementara bermasalah
+      // Fail-open bila Redis sementara bermasalah; DB SKIP LOCKED menjaga atomicity
     }
 
     try {
@@ -72,96 +96,236 @@ export class FollowUpSchedulerService {
         .where(eq(tenants.isActive, true));
 
       const now = new Date();
+      const staleCutoff = new Date(now.getTime() - 5 * 60_000);
 
       for (const tenant of activeTenants) {
+        if (this.shuttingDown) break;
         const tz = tenant.timezone || 'Asia/Jakarta';
-        const startHour = tenant.businessHours?.startHour ?? 8;
-        const endHour = tenant.businessHours?.endHour ?? 20;
-        const nextAllowed = adjustToBusinessHours(now, tz, startHour, endHour);
-        const isOutsideBusinessHours = nextAllowed.getTime() > now.getTime() + 60_000;
+        const bh = (tenant.businessHours ?? {}) as {
+          startHour?: number;
+          endHour?: number;
+          workDays?: number[];
+        };
+        const startHour = bh.startHour ?? 8;
+        const endHour = bh.endHour ?? 20;
+        const workDays = Array.isArray(bh.workDays) ? bh.workDays : undefined;
+        const isOutsideBusinessHours = !isWithinBusinessHours(now, tz, startHour, endHour, workDays);
+        const nextAllowed = isOutsideBusinessHours
+          ? adjustToBusinessHours(now, tz, startHour, endHour, workDays)
+          : now;
         const quotas = (tenant.quotas as unknown as Record<string, unknown> | undefined) ?? {};
 
+        // 1. Recover follow-ups stuck in 'processing' after a container restart/crash
         await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
-          const dueList = await tx
+          await tx
+            .update(conversations)
+            .set({ followUpStatus: 'pending', updatedAt: now })
+            .where(
+              and(
+                eq(conversations.followUpStatus, 'processing'),
+                lte(conversations.updatedAt, staleCutoff),
+              ),
+            );
+        });
+
+        // 2. Atomically claim due follow-ups with FOR UPDATE SKIP LOCKED (short transaction!)
+        const claimed = await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
+          const rows = await tx.execute(sql`
+            WITH picked AS (
+              SELECT c.id
+              FROM conversations c
+              WHERE c.follow_up_status = 'pending'
+                AND c.follow_up_due_at <= ${now}
+                AND c.active_handler <> ${ActiveHandler.HUMAN}
+              ORDER BY c.follow_up_due_at ASC
+              LIMIT 20
+              FOR UPDATE SKIP LOCKED
+            )
+            UPDATE conversations c
+            SET follow_up_status = 'processing',
+                updated_at = ${now}
+            FROM picked
+            WHERE c.id = picked.id
+            RETURNING c.id
+          `);
+          const ids = (rows.rows as Array<{ id: string }>).map((r) => r.id);
+          if (!ids.length) return [];
+
+          return tx
             .select({
               id: conversations.id,
+              contactId: conversations.contactId,
               channelId: conversations.channelId,
               activeHandler: conversations.activeHandler,
               buyingIntentTopic: conversations.buyingIntentTopic,
+              followUpDueAt: conversations.followUpDueAt,
               contactName: contacts.name,
               contactPhone: contacts.phone,
+              contactIsActive: contacts.isActive,
+              contactDeletedAt: contacts.deletedAt,
+              contactOptIn: contacts.optInBroadcast,
+              contactOptOutAt: contacts.optOutAt,
+              contactTags: contacts.tags,
             })
             .from(conversations)
             .innerJoin(contacts, eq(conversations.contactId, contacts.id))
-            .where(
-              and(
-                eq(conversations.followUpStatus, 'pending'),
-                lte(conversations.followUpDueAt, now),
-                ne(conversations.activeHandler, ActiveHandler.HUMAN),
-              ),
-            )
-            .limit(20);
+            .where(sql`${conversations.id} = ANY(${sql.param(ids)}::uuid[])`);
+        });
 
-          for (const conv of dueList) {
-            if (isOutsideBusinessHours) {
+        // 3. Process claimed follow-ups outside DB transaction (safe for LLM/WA latency)
+        for (const conv of claimed) {
+          if (this.shuttingDown) {
+            // Release back to pending so next worker picks it up cleanly
+            await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
               await tx
                 .update(conversations)
-                .set({ followUpDueAt: nextAllowed, updatedAt: new Date() })
+                .set({ followUpStatus: 'pending', updatedAt: new Date() })
                 .where(eq(conversations.id, conv.id));
-              continue;
-            }
-            const customerName = conv.contactName ? `kak ${conv.contactName}` : 'kak';
-            const topic = conv.buyingIntentTopic || 'produk yang tadi ditanyakan';
+            });
+            continue;
+          }
 
-            let followUpText = `Halo ${customerName}, izin follow-up sebentar ya. Tadi kakak sempat menanyakan soal "${topic}". Apakah jadi kami bantu siapkan atau ada detail lain yang ingin ditanyakan?`;
+          // Compliance guard: Opt-Out / Inactive / Blacklist
+          const blocked = this.outboundThrottle
+            ? this.outboundThrottle.isContactBlockedForOutbound({
+                isActive: conv.contactIsActive,
+                deletedAt: conv.contactDeletedAt,
+                optInBroadcast: conv.contactOptIn,
+                optOutAt: conv.contactOptOutAt,
+                tags: conv.contactTags,
+              })
+            : {
+                blocked:
+                  !conv.contactIsActive ||
+                  conv.contactDeletedAt !== null ||
+                  !conv.contactOptIn ||
+                  conv.contactOptOutAt !== null,
+              };
 
-            try {
-              const llm = await this.llmAdapter.generate({
+          if (blocked.blocked) {
+            await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
+              await tx
+                .update(conversations)
+                .set({ followUpStatus: 'cancelled', followUpDueAt: null, updatedAt: new Date() })
+                .where(eq(conversations.id, conv.id));
+            });
+            continue;
+          }
+
+          // Quiet Hours / Business Hours Window
+          if (isOutsideBusinessHours) {
+            await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
+              await tx
+                .update(conversations)
+                .set({
+                  followUpStatus: 'pending',
+                  followUpDueAt: nextAllowed,
+                  updatedAt: new Date(),
+                })
+                .where(eq(conversations.id, conv.id));
+            });
+            continue;
+          }
+
+          // Centralized Anti-Ban Throttle
+          if (this.outboundThrottle && conv.channelId) {
+            const [chRow] = await this.databaseService.runInTenantTransaction(tenant.id, async (tx) =>
+              tx.select().from(waChannels).where(eq(waChannels.id, conv.channelId)).limit(1),
+            );
+            if (chRow) {
+              const slot = await this.outboundThrottle.reserveChannelSlot({
                 tenantId: tenant.id,
-                modelName: 'gemini-3.5-flash-lite',
-                systemPrompt:
-                  'Anda adalah staf CS/Sales yang sangat ramah dan manusiawi. Buat 1 pesan follow-up singkat (maksimal 2-3 kalimat) yang hangat, tidak memaksa, dan menanyakan kelanjutan minat transaksi pelanggan.',
-                userMessage: `Nama pelanggan: ${customerName}. Topik terakhir yang diminati 4 jam lalu: "${topic}".`,
+                channelId: chRow.id,
+                engineType: chRow.engineType,
+                warmupDailyLimit: chRow.warmupDailyLimit,
+                delayConfig: chRow.delayConfig,
+                contactId: conv.contactId,
+                contactCapPer5Min: 3,
               });
-              if (llm.text) {
-                followUpText = llm.text;
+              if (!slot.allowed || slot.waitMs > 1_500) {
+                const deferAt = slot.quotaExceeded
+                  ? adjustToBusinessHours(new Date(Date.now() + 24 * 60 * 60_000), tz, startHour, endHour, workDays)
+                  : slot.nextSlotAt;
+                await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
+                  await tx
+                    .update(conversations)
+                    .set({
+                      followUpStatus: 'pending',
+                      followUpDueAt: deferAt,
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(conversations.id, conv.id));
+                });
+                continue;
               }
-            } catch {
-              // Keep natural Indonesian template fallback
+            }
+          }
+
+          const customerName = conv.contactName ? `kak ${conv.contactName}` : 'kak';
+          const topic = conv.buyingIntentTopic || 'produk yang tadi ditanyakan';
+          let followUpText = `Halo ${customerName}, izin follow-up sebentar ya. Tadi kakak sempat menanyakan soal "${topic}". Apakah jadi kami bantu siapkan atau ada detail lain yang ingin ditanyakan?`;
+
+          try {
+            const llm = await this.llmAdapter.generate({
+              tenantId: tenant.id,
+              modelName: 'gemini-3.5-flash-lite',
+              systemPrompt:
+                'Anda adalah staf CS/Sales yang sangat ramah dan manusiawi. Buat 1 pesan follow-up singkat (maksimal 2-3 kalimat) yang hangat, tidak memaksa, dan menanyakan kelanjutan minat transaksi pelanggan.',
+              userMessage: `Nama pelanggan: ${customerName}. Topik terakhir yang diminati: "${topic}".`,
+            });
+            if (llm.text) {
+              followUpText = llm.text;
+            }
+          } catch {
+            // Keep natural Indonesian template fallback
+          }
+
+          const dueStamp = conv.followUpDueAt ? conv.followUpDueAt.toISOString() : 'nodue';
+          try {
+            const sent = await this.channelRouter.sendMessage({
+              tenantId: tenant.id,
+              purpose: RoutingPurpose.SALES_CONVERSATION,
+              recipientPhone: conv.contactPhone,
+              preferredChannelId: conv.channelId,
+              text: followUpText,
+              idempotencyKey: `conv_fu:${conv.id}:${dueStamp}`,
+            });
+
+            if (this.outboundThrottle && sent?.channel?.id) {
+              await this.outboundThrottle.recordChannelSend(
+                tenant.id,
+                sent.channel.id,
+                conv.contactId,
+              );
             }
 
-            try {
-              await this.channelRouter.sendMessage({
-                tenantId: tenant.id,
-                purpose: RoutingPurpose.SALES_CONVERSATION,
-                recipientPhone: conv.contactPhone,
-                preferredChannelId: conv.channelId,
-                text: followUpText,
-              });
-            } catch {
-              // Channel might be offline; still mark processed to avoid loop
-            }
+            const savedMsg = await this.databaseService.runInTenantTransaction(
+              tenant.id,
+              async (tx) => {
+                const [msg] = await tx
+                  .insert(messages)
+                  .values({
+                    tenantId: tenant.id,
+                    conversationId: conv.id,
+                    channelId: conv.channelId,
+                    direction: MessageDirection.OUTBOUND,
+                    senderType: conv.activeHandler,
+                    content: followUpText,
+                  })
+                  .returning();
 
-            const [savedMsg] = await tx
-              .insert(messages)
-              .values({
-                tenantId: tenant.id,
-                conversationId: conv.id,
-                channelId: conv.channelId,
-                direction: MessageDirection.OUTBOUND,
-                senderType: conv.activeHandler,
-                content: followUpText,
-              })
-              .returning();
+                await tx
+                  .update(conversations)
+                  .set({
+                    followUpStatus: 'sent',
+                    lastMessageAt: new Date(),
+                    updatedAt: new Date(),
+                  })
+                  .where(eq(conversations.id, conv.id));
 
-            await tx
-              .update(conversations)
-              .set({
-                followUpStatus: 'sent',
-                lastMessageAt: new Date(),
-                updatedAt: new Date(),
-              })
-              .where(eq(conversations.id, conv.id));
+                return msg;
+              },
+            );
 
             this.inboxGateway.emitToTenant(tenant.id, 'message:new', {
               conversationId: conv.id,
@@ -170,10 +334,28 @@ export class FollowUpSchedulerService {
 
             this.logger.info(
               { tenantId: tenant.id, conversationId: conv.id },
-              'Sent automated human-like 4h buying-intent follow-up',
+              'Sent automated human-like buying-intent follow-up',
+            );
+          } catch (sendErr) {
+            await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
+              await tx
+                .update(conversations)
+                .set({
+                  followUpStatus: 'failed',
+                  updatedAt: new Date(),
+                })
+                .where(eq(conversations.id, conv.id));
+            });
+            this.logger.warn(
+              {
+                tenantId: tenant.id,
+                conversationId: conv.id,
+                error: sendErr instanceof Error ? sendErr.message : 'send_failed',
+              },
+              'Failed to send automated follow-up; marked failed (no fake inbox message saved)',
             );
           }
-        });
+        }
 
         await this.autoResumeIdleHumanConversations(tenant.id, quotas, now);
 

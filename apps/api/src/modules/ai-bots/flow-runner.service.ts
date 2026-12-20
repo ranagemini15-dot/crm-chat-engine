@@ -1,6 +1,8 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
+import { buildFlowToken, parseFlowToken } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
 import { safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { DatabaseService } from '../../database/database.service';
@@ -20,7 +22,13 @@ import { HandoverService } from './handover.service';
 export interface FlowHandleResult {
   handled: boolean;
   replyText?: string;
+  flowId?: string;
   flowName?: string;
+  submissionId?: string;
+  dealId?: string | null;
+  answers?: Record<string, string>;
+  source?: 'conversational' | 'native_nfm';
+  duplicate?: boolean;
   completed?: boolean;
   handedOver?: boolean;
   handoverReason?: string;
@@ -30,6 +38,7 @@ export interface FlowHandleResult {
     headerText: string;
     bodyText: string;
     ctaText: string;
+    flowToken?: string;
   };
   interactiveButtons?: {
     bodyText: string;
@@ -96,6 +105,8 @@ export class FlowRunnerService {
     engineType?: string;
     forcedFlowId?: string | null;
     nfmResponseJson?: Record<string, unknown>;
+    nfmFlowToken?: string;
+    externalMessageId?: string;
     channelId?: string;
     phone?: string;
     botRole?: string;
@@ -276,8 +287,27 @@ export class FlowRunnerService {
       matchedFlow.mode === 'native_cloud_flow' &&
       matchedFlow.metaFlowId
     ) {
+      const flowToken = buildFlowToken(
+        matchedFlow.id,
+        params.conversationId ?? params.contactId,
+        randomBytes(4).toString('hex'),
+      );
+      await this.redisService.client
+        .set(
+          `wa_flow_token:${params.tenantId}:${flowToken}`,
+          JSON.stringify({
+            flowId: matchedFlow.id,
+            conversationId: params.conversationId,
+            contactId: params.contactId,
+          }),
+          'EX',
+          7 * 86_400,
+        )
+        .catch(() => null);
+
       return {
         handled: true,
+        flowId: matchedFlow.id,
         flowName: matchedFlow.name,
         nativeFlow: {
           metaFlowId: matchedFlow.metaFlowId,
@@ -286,6 +316,7 @@ export class FlowRunnerService {
             matchedFlow.description ||
             `Silakan lengkapi ${matchedFlow.name} melalui tombol di bawah ini ya Kak.`,
           ctaText: 'Isi Formulir',
+          flowToken,
         },
       };
     }
@@ -314,6 +345,7 @@ export class FlowRunnerService {
       channelId?: string;
       phone?: string;
       botRole?: string;
+      externalMessageId?: string;
     };
     flow: typeof waFlows.$inferSelect;
     startIndex: number;
@@ -414,20 +446,28 @@ export class FlowRunnerService {
       .del(this.getLegacyStateKey(params.tenantId, params.contactId))
       .catch(() => null);
 
-    const completionText = await this.finalizeSubmission({
+    const finalized = await this.finalizeSubmission({
       tenantId: params.tenantId,
       flow,
       contactId: params.contactId,
       conversationId: params.conversationId,
       contactName: params.contactName,
       answers,
+      waMessageId: params.externalMessageId,
+      source: 'conversational',
     });
 
     return {
       handled: true,
+      flowId: flow.id,
       flowName: flow.name,
-      completed: true,
-      replyText: completionText,
+      submissionId: finalized.submissionId,
+      dealId: finalized.dealId,
+      answers,
+      source: 'conversational',
+      duplicate: finalized.duplicate,
+      completed: !finalized.duplicate,
+      replyText: finalized.duplicate ? undefined : finalized.replyText,
     };
   }
 
@@ -635,8 +675,27 @@ export class FlowRunnerService {
       matchedFlow.mode === 'native_cloud_flow' &&
       matchedFlow.metaFlowId
     ) {
+      const flowToken = buildFlowToken(
+        matchedFlow.id,
+        params.conversationId ?? params.contactId,
+        randomBytes(4).toString('hex'),
+      );
+      await this.redisService.client
+        .set(
+          `wa_flow_token:${params.tenantId}:${flowToken}`,
+          JSON.stringify({
+            flowId: matchedFlow.id,
+            conversationId: params.conversationId,
+            contactId: params.contactId,
+          }),
+          'EX',
+          7 * 86_400,
+        )
+        .catch(() => null);
+
       return {
         handled: true,
+        flowId: matchedFlow.id,
         flowName: matchedFlow.name,
         nativeFlow: {
           metaFlowId: matchedFlow.metaFlowId,
@@ -645,6 +704,7 @@ export class FlowRunnerService {
             matchedFlow.description ||
             `Silakan lengkapi ${matchedFlow.name} melalui tombol di bawah ini ya Kak.`,
           ctaText: 'Isi Formulir',
+          flowToken,
         },
       };
     }
@@ -755,16 +815,51 @@ export class FlowRunnerService {
       contactId: string;
       conversationId: string;
       contactName?: string | null;
+      nfmFlowToken?: string;
+      externalMessageId?: string;
     },
     nfmData: Record<string, unknown>,
   ): Promise<FlowHandleResult> {
+    const rawToken =
+      params.nfmFlowToken ||
+      (typeof nfmData.flow_token === 'string' ? nfmData.flow_token : undefined);
+
+    let resolvedFlowId: string | null = parseFlowToken(rawToken)?.flowId ?? null;
+    if (!resolvedFlowId && rawToken) {
+      const cached = await this.redisService.client
+        .get(`wa_flow_token:${params.tenantId}:${rawToken}`)
+        .catch(() => null);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached) as { flowId?: string };
+          if (parsed.flowId) resolvedFlowId = parsed.flowId;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
     const flow = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      const [row] = await tx
+      if (resolvedFlowId) {
+        const [byId] = await tx
+          .select()
+          .from(waFlows)
+          .where(and(eq(waFlows.id, resolvedFlowId), isNull(waFlows.deletedAt)))
+          .limit(1);
+        if (byId) return byId;
+      }
+      const [fallback] = await tx
         .select()
         .from(waFlows)
-        .where(and(eq(waFlows.isActive, true), eq(waFlows.mode, 'native_cloud_flow'), isNull(waFlows.deletedAt)))
+        .where(
+          and(
+            eq(waFlows.isActive, true),
+            eq(waFlows.mode, 'native_cloud_flow'),
+            isNull(waFlows.deletedAt),
+          ),
+        )
         .limit(1);
-      return row;
+      return fallback;
     });
 
     if (!flow) {
@@ -772,20 +867,29 @@ export class FlowRunnerService {
     }
 
     const stringAnswers = this.toStringAnswers(nfmData);
-    const completionText = await this.finalizeSubmission({
+    const finalized = await this.finalizeSubmission({
       tenantId: params.tenantId,
       flow,
       contactId: params.contactId,
       conversationId: params.conversationId,
       contactName: params.contactName,
       answers: stringAnswers,
+      waMessageId: params.externalMessageId,
+      flowToken: rawToken,
+      source: 'native_nfm',
     });
 
     return {
       handled: true,
+      flowId: flow.id,
       flowName: flow.name,
-      completed: true,
-      replyText: completionText,
+      submissionId: finalized.submissionId,
+      dealId: finalized.dealId,
+      answers: stringAnswers,
+      source: 'native_nfm',
+      duplicate: finalized.duplicate,
+      completed: !finalized.duplicate,
+      replyText: finalized.duplicate ? undefined : finalized.replyText,
     };
   }
 
@@ -796,8 +900,39 @@ export class FlowRunnerService {
     conversationId: string;
     contactName?: string | null;
     answers: Record<string, string>;
-  }): Promise<string> {
+    waMessageId?: string;
+    flowToken?: string;
+    source?: 'conversational' | 'native_nfm';
+  }): Promise<{
+    replyText: string;
+    submissionId?: string;
+    dealId: string | null;
+    duplicate: boolean;
+  }> {
     return this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      const cleanWaMsgId = params.waMessageId?.trim() || null;
+
+      // 1. Idempotency check before creating duplicate submission / deal / order
+      if (cleanWaMsgId) {
+        const [existingSub] = await tx
+          .select({ id: waFlowSubmissions.id, dealId: waFlowSubmissions.dealId })
+          .from(waFlowSubmissions)
+          .where(eq(waFlowSubmissions.waMessageId, cleanWaMsgId))
+          .limit(1);
+        if (existingSub) {
+          this.logger.info(
+            { tenantId: params.tenantId, flowId: params.flow.id, waMessageId: cleanWaMsgId },
+            'Skipped duplicate WhatsApp Flow submission (idempotent)',
+          );
+          return {
+            replyText: '',
+            submissionId: existingSub.id,
+            dealId: existingSub.dealId ?? null,
+            duplicate: true,
+          };
+        }
+      }
+
       let createdDealId: string | null = null;
       const displayName =
         params.answers.nama ||
@@ -825,15 +960,21 @@ export class FlowRunnerService {
         createdDealId = deal?.id ?? null;
       }
 
-      await tx.insert(waFlowSubmissions).values({
-        tenantId: params.tenantId,
-        flowId: params.flow.id,
-        contactId: params.contactId,
-        conversationId: params.conversationId,
-        answers: params.answers,
-        dealId: createdDealId,
-        status: 'completed',
-      });
+      const [insertedSub] = await tx
+        .insert(waFlowSubmissions)
+        .values({
+          tenantId: params.tenantId,
+          flowId: params.flow.id,
+          contactId: params.contactId,
+          conversationId: params.conversationId,
+          answers: params.answers,
+          dealId: createdDealId,
+          status: 'completed',
+          waMessageId: cleanWaMsgId,
+          flowToken: params.flowToken?.trim() || null,
+          source: params.source ?? 'conversational',
+        })
+        .returning({ id: waFlowSubmissions.id });
 
       await tx
         .update(waFlows)
@@ -869,19 +1010,26 @@ export class FlowRunnerService {
         const parsedQty = Math.max(1, Number(String(qtyEntry?.[1] ?? '1').replace(/\D/g, '')) || 1);
         const orderCode = `ORD-${Date.now().toString().slice(-6)}`;
         const summaryNotes = answerEntries.map(([k, v]) => `${k}: ${v}`).join(' | ');
+        const orderIdemKey = cleanWaMsgId
+          ? `flow_ord_${cleanWaMsgId}`.slice(0, 120)
+          : `flow_ord_${insertedSub.id}`.slice(0, 120);
 
-        await tx.insert(commerceOrders).values({
-          tenantId: params.tenantId,
-          orderCode,
-          contactId: params.contactId,
-          customerName: displayName,
-          customerPhone: contactRow.phone,
-          items: [{ name: itemName, qty: parsedQty, price: 0 }],
-          totalAmount: 0,
-          paymentStatus: 'unpaid',
-          orderStatus: 'pending',
-          notes: `Dari WhatsApp Flow "${params.flow.name}": ${summaryNotes}`,
-        });
+        await tx
+          .insert(commerceOrders)
+          .values({
+            tenantId: params.tenantId,
+            orderCode,
+            idempotencyKey: orderIdemKey,
+            contactId: params.contactId,
+            customerName: displayName,
+            customerPhone: contactRow.phone,
+            items: [{ name: itemName, qty: parsedQty, price: 0 }],
+            totalAmount: 0,
+            paymentStatus: 'unpaid',
+            orderStatus: 'pending',
+            notes: `Dari WhatsApp Flow "${params.flow.name}": ${summaryNotes}`,
+          })
+          .onConflictDoNothing();
       }
 
       if (contactRow) {
@@ -900,13 +1048,19 @@ export class FlowRunnerService {
               ...(contactRow.metadata ?? {}),
               lastFlowId: params.flow.id,
               lastFlowAnswers: params.answers,
+              lastFlowSubmissionId: insertedSub.id,
             },
             updatedAt: new Date(),
           })
           .where(eq(contacts.id, params.contactId));
       }
 
-      return this.interpolateVars(params.flow.completionMessage, params.answers, displayName);
+      return {
+        replyText: this.interpolateVars(params.flow.completionMessage, params.answers, displayName),
+        submissionId: insertedSub.id,
+        dealId: createdDealId,
+        duplicate: false,
+      };
     });
   }
 

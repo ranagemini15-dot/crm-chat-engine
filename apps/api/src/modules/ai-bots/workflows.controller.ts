@@ -13,7 +13,7 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { CryptoService } from '../../common/crypto.service';
 import { assertSafeOutboundUrl } from '../../common/ssrf-guard.util';
@@ -23,12 +23,12 @@ import {
   automationWorkflowLogs,
   automationWorkflows,
   contacts,
-  workflowExecutions,
   type WorkflowActionStep,
 } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { WorkflowEngineService } from './workflow-engine.service';
+import { validateWorkflowDefinition } from './workflow-validator.util';
 
 const actionTypeEnum = z.enum([
   'add_tag',
@@ -57,14 +57,23 @@ const actionSchema: z.ZodType<WorkflowActionStep, z.ZodTypeDef, unknown> = z.laz
 );
 
 const exitConditionSchema = z.object({
-  type: z.enum(['on_contact_reply', 'on_order_paid', 'on_tag_added', 'on_handover']),
+  type: z.enum(['on_contact_reply', 'on_order_paid', 'on_tag_added', 'on_handover', 'on_opt_out']),
   tag: z.string().max(80).optional(),
+});
+
+const quietHoursSchema = z.object({
+  enabled: z.boolean().optional(),
+  useTenantHours: z.boolean().optional(),
+  startHour: z.number().int().min(0).max(23).optional(),
+  endHour: z.number().int().min(0).max(23).optional(),
+  workDays: z.array(z.number().int().min(0).max(6)).max(7).optional(),
 });
 
 const settingsSchema = z.object({
   allowReEntry: z.boolean().optional(),
   reEntryCooldownMinutes: z.number().int().min(0).max(43200).optional(),
   maxExecutionsPerContact: z.number().int().min(1).max(1000).optional(),
+  quietHours: quietHoursSchema.optional(),
 });
 
 const webhookSecretsSchema = z.object({
@@ -89,6 +98,8 @@ const workflowSchema = z.object({
     'tag_removed',
     'order_created',
     'order_paid',
+    'abandoned_cart',
+    'no_reply_timeout',
     'loyalty_tier_upgraded',
     'scheduled',
     'webhook_trigger',
@@ -127,7 +138,19 @@ export class WorkflowsController {
       webhookTokenHash?: string | null;
       encryptedWebhookToken?: string | null;
     },
-  >(row: T, extra?: { activeWaitingCount?: number }) {
+  >(
+    row: T,
+    extra?: {
+      activeWaitingCount?: number;
+      stats?: {
+        totalEnrolled: number;
+        activeWaiting: number;
+        goalExitedCount: number;
+        failedCount: number;
+        conversionRatePct: number;
+      };
+    },
+  ) {
     const {
       encryptedSecrets,
       webhookTokenHash,
@@ -170,6 +193,7 @@ export class WorkflowsController {
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
+    const batchStats = await this.workflowEngine.getBatchWorkflowStats(req.tenantId!);
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const rows = await tx
         .select()
@@ -177,25 +201,63 @@ export class WorkflowsController {
         .where(isNull(automationWorkflows.deletedAt))
         .orderBy(desc(automationWorkflows.createdAt));
 
-      let waitingCounts = new Map<string, number>();
-      try {
-        const counts = await tx
-          .select({
-            workflowId: workflowExecutions.workflowId,
-            cnt: sql<number>`count(*)::int`,
-          })
-          .from(workflowExecutions)
-          .where(inArray(workflowExecutions.status, ['queued', 'waiting', 'running']))
-          .groupBy(workflowExecutions.workflowId);
-        waitingCounts = new Map(counts.map((c) => [c.workflowId, Number(c.cnt ?? 0)]));
-      } catch {
-        // Backward-safe if migration 0034 not yet applied
-      }
-
-      return rows.map((r) =>
-        this.sanitizeWorkflow(r, { activeWaitingCount: waitingCounts.get(r.id) ?? 0 }),
-      );
+      return rows.map((r) => {
+        const s = batchStats.get(r.id) ?? {
+          totalEnrolled: 0,
+          activeWaiting: 0,
+          goalExitedCount: 0,
+          failedCount: 0,
+          conversionRatePct: 0,
+        };
+        return this.sanitizeWorkflow(r, {
+          activeWaitingCount: s.activeWaiting,
+          stats: s,
+        });
+      });
     });
+  }
+
+  @Post('validate')
+  async validateWorkflow(@Req() req: AuthenticatedRequest, @Body() body: unknown) {
+    const partialSchema = workflowSchema
+      .partial()
+      .extend({
+        id: z.string().uuid().optional(),
+        triggerType: workflowSchema.shape.triggerType,
+        actions: z.array(actionSchema).max(25).default([]),
+      });
+    const parsed = partialSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+
+    const activeOthers = await this.databaseService.runInTenantTransaction(
+      req.tenantId!,
+      async (tx) =>
+        tx
+          .select({
+            id: automationWorkflows.id,
+            name: automationWorkflows.name,
+            triggerType: automationWorkflows.triggerType,
+            triggerConfig: automationWorkflows.triggerConfig,
+            actions: automationWorkflows.actions,
+          })
+          .from(automationWorkflows)
+          .where(and(eq(automationWorkflows.isActive, true), isNull(automationWorkflows.deletedAt))),
+    );
+
+    return validateWorkflowDefinition(
+      {
+        id: parsed.data.id,
+        name: parsed.data.name,
+        triggerType: parsed.data.triggerType,
+        triggerConfig: parsed.data.triggerConfig ?? {},
+        actions: parsed.data.actions ?? [],
+        exitConditions: parsed.data.exitConditions ?? [],
+        settings: parsed.data.settings ?? {},
+      },
+      activeOthers,
+    );
   }
 
   @Get(':id')
@@ -222,6 +284,37 @@ export class WorkflowsController {
 
     const d = parsed.data;
     await this.validateWebhookActionsRecursive(d.actions);
+
+    if (d.isActive) {
+      const activeOthers = await this.databaseService.runInTenantTransaction(
+        req.tenantId!,
+        async (tx) =>
+          tx
+            .select({
+              id: automationWorkflows.id,
+              name: automationWorkflows.name,
+              triggerType: automationWorkflows.triggerType,
+              triggerConfig: automationWorkflows.triggerConfig,
+              actions: automationWorkflows.actions,
+            })
+            .from(automationWorkflows)
+            .where(and(eq(automationWorkflows.isActive, true), isNull(automationWorkflows.deletedAt))),
+      );
+      const graphCheck = validateWorkflowDefinition(
+        {
+          name: d.name,
+          triggerType: d.triggerType,
+          triggerConfig: d.triggerConfig,
+          actions: d.actions,
+          exitConditions: d.exitConditions,
+          settings: d.settings,
+        },
+        activeOthers,
+      );
+      if (!graphCheck.valid) {
+        throw new BadRequestException(graphCheck.errors.map((e) => e.message).join(' '));
+      }
+    }
     const encryptedSecrets =
       d.webhookSecrets &&
       (d.webhookSecrets.authHeaderValue?.trim() ||
@@ -296,6 +389,35 @@ export class WorkflowsController {
         .limit(1);
       if (!existing) {
         throw new NotFoundException('Workflow tidak ditemukan.');
+      }
+
+      const nextIsActive = rest.isActive ?? existing.isActive;
+      if (nextIsActive) {
+        const activeOthers = await tx
+          .select({
+            id: automationWorkflows.id,
+            name: automationWorkflows.name,
+            triggerType: automationWorkflows.triggerType,
+            triggerConfig: automationWorkflows.triggerConfig,
+            actions: automationWorkflows.actions,
+          })
+          .from(automationWorkflows)
+          .where(and(eq(automationWorkflows.isActive, true), isNull(automationWorkflows.deletedAt)));
+        const graphCheck = validateWorkflowDefinition(
+          {
+            id: existing.id,
+            name: rest.name ?? existing.name,
+            triggerType: rest.triggerType ?? existing.triggerType,
+            triggerConfig: rest.triggerConfig ?? existing.triggerConfig,
+            actions: rest.actions ?? existing.actions,
+            exitConditions: rest.exitConditions ?? existing.exitConditions,
+            settings: rest.settings ?? existing.settings,
+          },
+          activeOthers,
+        );
+        if (!graphCheck.valid) {
+          throw new BadRequestException(graphCheck.errors.map((e) => e.message).join(' '));
+        }
       }
 
       let generatedWebhookToken: string | null = null;
@@ -465,6 +587,11 @@ export class WorkflowsController {
         .orderBy(desc(automationWorkflowLogs.createdAt))
         .limit(50);
     });
+  }
+
+  @Get(':id/analytics')
+  async analytics(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.workflowEngine.getWorkflowAnalytics(req.tenantId!, id);
   }
 
   @Get(':id/executions')

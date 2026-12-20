@@ -1832,6 +1832,19 @@ export class ContactsController {
       });
 
       return { updated };
+    }).then((res) => {
+      if (this.workflowEngine && !dto.optInBroadcast && res.updated > 0) {
+        for (const cid of dto.contactIds) {
+          void this.workflowEngine
+            .handleExitEvent({
+              tenantId,
+              contactId: cid,
+              eventType: 'opt_out',
+            })
+            .catch(() => undefined);
+        }
+      }
+      return res;
     });
   }
 
@@ -3022,8 +3035,17 @@ export class ContactsController {
         },
       });
 
-      return { updated, prevTags: existing.tags ?? [], nextTags };
-    }).then(({ updated, prevTags, nextTags }) => {
+      return { updated, prevTags: existing.tags ?? [], nextTags, optInChanged, nextOptIn: updated.optInBroadcast };
+    }).then(({ updated, prevTags, nextTags, optInChanged, nextOptIn }) => {
+      if (this.workflowEngine && optInChanged && nextOptIn === false) {
+        void this.workflowEngine
+          .handleExitEvent({
+            tenantId,
+            contactId: updated.id,
+            eventType: 'opt_out',
+          })
+          .catch(() => undefined);
+      }
       if (this.workflowEngine && dto.tags !== undefined) {
         const addedTags = nextTags.filter((t) => !prevTags.includes(t));
         const removedTags = prevTags.filter((t) => !nextTags.includes(t));
@@ -3109,14 +3131,26 @@ export class ContactsController {
         return updated;
       });
 
+    let updated: Awaited<ReturnType<typeof runToggle>>;
     try {
-      return await runToggle(false);
+      updated = await runToggle(false);
     } catch (err) {
       if (this.isMissingSchemaError(err)) {
-        return runToggle(true);
+        updated = await runToggle(true);
+      } else {
+        throw err;
       }
-      throw err;
     }
+    if (this.workflowEngine && updated && updated.optInBroadcast === false) {
+      void this.workflowEngine
+        .handleExitEvent({
+          tenantId,
+          contactId: updated.id,
+          eventType: 'opt_out',
+        })
+        .catch(() => undefined);
+    }
+    return updated;
   }
 
   @Delete(':id')

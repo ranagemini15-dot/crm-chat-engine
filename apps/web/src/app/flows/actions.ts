@@ -1,7 +1,14 @@
 'use server';
 
 import { cookies } from 'next/headers';
-import type { FlowSubmission, WaFlow } from './types';
+import type {
+  FlowStep,
+  FlowSubmission,
+  MetaFlowConfig,
+  MetaFlowValidationResult,
+  PaginatedFlowSubmissions,
+  WaFlow,
+} from './types';
 
 const TOKEN_COOKIE = 'crm_access_token';
 const TENANT_COOKIE = 'crm_tenant_id';
@@ -127,4 +134,93 @@ export async function deleteFlowAction(id: string) {
 
 export async function listFlowSubmissionsAction(id: string) {
   return serverApiFetch<FlowSubmission[]>(`/flows/${encodeURIComponent(id)}/submissions`);
+}
+
+export async function listFlowSubmissionsPaginatedAction(
+  id: string,
+  params: { cursor?: string | null; limit?: number; q?: string; source?: string },
+) {
+  const qs = new URLSearchParams({ paginated: '1', limit: String(params.limit ?? 25) });
+  if (params.cursor) qs.set('cursor', params.cursor);
+  if (params.q?.trim()) qs.set('q', params.q.trim());
+  if (params.source && params.source !== 'all') qs.set('source', params.source);
+  return serverApiFetch<PaginatedFlowSubmissions>(
+    `/flows/${encodeURIComponent(id)}/submissions?${qs.toString()}`,
+  );
+}
+
+// ===== Meta Flows Config & Lifecycle Server Actions =====
+
+export async function getMetaFlowConfigAction() {
+  return serverApiFetch<MetaFlowConfig>('/flows/meta-config');
+}
+
+export async function updateMetaFlowConfigAction(payload: Record<string, unknown>) {
+  return serverApiFetch<MetaFlowConfig>('/flows/meta-config', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function generateMetaFlowKeysAction() {
+  return serverApiFetch<MetaFlowConfig>('/flows/meta-config/generate-keys', {
+    method: 'POST',
+  });
+}
+
+export async function uploadMetaPublicKeyAction() {
+  return serverApiFetch<{ ok: boolean; uploadedAt: string }>(
+    '/flows/meta-config/upload-public-key',
+    { method: 'POST' },
+  );
+}
+
+export async function testMetaFlowPingAction() {
+  return serverApiFetch<{ ok: boolean; latencyMs: number; status: string; message: string }>(
+    '/flows/meta-config/test-ping',
+    { method: 'POST' },
+  );
+}
+
+export async function validateFlowJsonAction(payload: {
+  flowJson?: unknown;
+  generateFromSteps?: boolean;
+  flowName?: string;
+  steps?: FlowStep[];
+}) {
+  return serverApiFetch<{
+    flowJson: Record<string, unknown>;
+    validation: MetaFlowValidationResult;
+  }>('/flows/validate-json', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function syncFlowToMetaAction(id: string, publicEndpointBaseUrl?: string) {
+  return serverApiFetch<{ flow: WaFlow; validation: MetaFlowValidationResult }>(
+    `/flows/${encodeURIComponent(id)}/meta/sync`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ publicEndpointBaseUrl }),
+    },
+  );
+}
+
+export async function publishMetaFlowAction(id: string) {
+  return serverApiFetch<WaFlow>(`/flows/${encodeURIComponent(id)}/meta/publish`, {
+    method: 'POST',
+  });
+}
+
+export async function deprecateMetaFlowAction(id: string) {
+  return serverApiFetch<WaFlow>(`/flows/${encodeURIComponent(id)}/meta/deprecate`, {
+    method: 'POST',
+  });
+}
+
+export async function refreshMetaFlowStatusAction(id: string) {
+  return serverApiFetch<WaFlow>(`/flows/${encodeURIComponent(id)}/meta/refresh-status`, {
+    method: 'POST',
+  });
 }

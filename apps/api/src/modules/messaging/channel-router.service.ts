@@ -147,21 +147,96 @@ export class ChannelRouterService {
     );
 
     const cleanPhone = payload.recipientPhone.replace(/[^0-9]/g, '');
+    const idemKeyRaw = payload.idempotencyKey?.trim();
+    const idemRedisKey = idemKeyRaw ? `wa:idem:${payload.tenantId}:${idemKeyRaw}` : null;
+    let claimedIdem = false;
 
-    if (channel.engineType === EngineType.WHATSAPP_CLOUD) {
-      const result = await this.sendViaCloudApi(channel, cleanPhone, payload);
-      await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
-      return { channel, result };
+    if (idemRedisKey) {
+      try {
+        const claimed = await this.redisService.client.set(
+          idemRedisKey,
+          'processing',
+          'EX',
+          86400,
+          'NX',
+        );
+        if (claimed !== 'OK') {
+          const existingRaw = await this.redisService.client.get(idemRedisKey);
+          let messageId: string | undefined;
+          if (existingRaw && existingRaw !== 'processing') {
+            try {
+              const parsed = JSON.parse(existingRaw) as { messageId?: string | null };
+              if (parsed.messageId) messageId = parsed.messageId;
+            } catch {
+              // ignore malformed cached entry
+            }
+          }
+          this.logger.info(
+            { tenantId: payload.tenantId, channelId: channel.id, idempotencyKey: idemKeyRaw },
+            'Skipping duplicate outbound WhatsApp send (idempotency lock active)',
+          );
+          return {
+            channel,
+            result: {
+              messageId: messageId ?? '',
+              raw: { deduplicated: true },
+            } as EvolutionSendResult,
+          };
+        }
+        claimedIdem = true;
+      } catch {
+        // Fail open when Redis temporarily unavailable
+        claimedIdem = false;
+      }
     }
 
-    const result = await this.sendViaBaileys(channel, cleanPhone, payload);
-    await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
-    const today = new Date().toISOString().slice(0, 10);
-    const warmupKey = `wa_warmup:${payload.tenantId}:${channel.id}:${today}`;
-    await this.redisService.client.incr(warmupKey);
-    await this.redisService.client.expire(warmupKey, 172800);
+    try {
+      if (channel.engineType === EngineType.WHATSAPP_CLOUD) {
+        const result = await this.sendViaCloudApi(channel, cleanPhone, payload);
+        if (idemRedisKey && claimedIdem) {
+          await this.redisService.client
+            .set(
+              idemRedisKey,
+              JSON.stringify({
+                messageId: result.messageId ?? null,
+                sentAt: new Date().toISOString(),
+              }),
+              'EX',
+              86400,
+            )
+            .catch(() => undefined);
+        }
+        await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
+        return { channel, result };
+      }
 
-    return { channel, result };
+      const result = await this.sendViaBaileys(channel, cleanPhone, payload);
+      if (idemRedisKey && claimedIdem) {
+        await this.redisService.client
+          .set(
+            idemRedisKey,
+            JSON.stringify({
+              messageId: result.messageId ?? null,
+              sentAt: new Date().toISOString(),
+            }),
+            'EX',
+            86400,
+          )
+          .catch(() => undefined);
+      }
+      await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
+      const today = new Date().toISOString().slice(0, 10);
+      const warmupKey = `wa_warmup:${payload.tenantId}:${channel.id}:${today}`;
+      await this.redisService.client.incr(warmupKey);
+      await this.redisService.client.expire(warmupKey, 172800);
+
+      return { channel, result };
+    } catch (err) {
+      if (idemRedisKey && claimedIdem) {
+        await this.redisService.client.del(idemRedisKey).catch(() => undefined);
+      }
+      throw err;
+    }
   }
 
   private async markSystemOutbound(
@@ -221,7 +296,7 @@ export class ChannelRouterService {
       const mediatype = this.resolveMediaType(payload.media.mimeType);
       await this.evolutionClient.sendMedia(channel.instanceName, phone, {
         mediatype,
-        media: payload.media.url ?? payload.media.base64 ?? '',
+        media: this.resolveEvolutionMediaValue(payload.media.url, payload.media.base64),
         mimetype: payload.media.mimeType,
         caption: '',
         fileName: payload.media.fileName,
@@ -253,7 +328,7 @@ export class ChannelRouterService {
       const mediatype = this.resolveMediaType(payload.media.mimeType);
       return this.evolutionClient.sendMedia(channel.instanceName, phone, {
         mediatype,
-        media: payload.media.url ?? payload.media.base64 ?? '',
+        media: this.resolveEvolutionMediaValue(payload.media.url, payload.media.base64),
         mimetype: payload.media.mimeType,
         caption: payload.media.caption ?? payload.text,
         fileName: payload.media.fileName,
@@ -286,7 +361,7 @@ export class ChannelRouterService {
       const mediatype = this.resolveMediaType(payload.media.mimeType);
       return this.evolutionClient.sendMedia(channel.instanceName, phone, {
         mediatype,
-        media: payload.media.url ?? payload.media.base64 ?? '',
+        media: this.resolveEvolutionMediaValue(payload.media.url, payload.media.base64),
         mimetype: payload.media.mimeType,
         caption: transformed.text || payload.media.caption,
         fileName: payload.media.fileName,
@@ -300,6 +375,12 @@ export class ChannelRouterService {
     return this.evolutionClient.sendText(channel.instanceName, phone, transformed.text, {
       linkPreview: transformed.linkPreview,
     });
+  }
+
+  private resolveEvolutionMediaValue(url?: string, base64?: string): string {
+    if (url?.trim()) return url.trim();
+    if (!base64?.trim()) return '';
+    return base64.trim().replace(/^data:[^;]+;base64,/i, '');
   }
 
   private resolveMediaType(mimeType: string): 'image' | 'video' | 'audio' | 'document' {

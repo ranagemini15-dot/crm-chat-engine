@@ -6,8 +6,13 @@ import { AppModule } from './app.module';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
-  app.useBodyParser('json', { limit: '2mb' });
-  app.useBodyParser('urlencoded', { extended: true, limit: '2mb' });
+  app.useBodyParser('json', {
+    limit: '15mb',
+    verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
+      req.rawBody = Buffer.from(buf);
+    },
+  });
+  app.useBodyParser('urlencoded', { extended: true, limit: '15mb' });
   app.enableCors({ origin: true, credentials: true });
   app.useLogger(app.get(Logger));
   app.setGlobalPrefix('api/v1', {

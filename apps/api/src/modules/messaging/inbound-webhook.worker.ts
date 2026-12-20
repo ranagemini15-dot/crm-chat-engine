@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import {
   extractCtwaReferralFromWebhook,
+  extractNfmReplyFromWebhook,
   QUEUE_INBOUND_REALTIME,
   RoutingPurpose,
   type InboundQueueJob,
@@ -241,7 +242,7 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
           }
         }
 
-        const nfmResponseJson = this.extractNfmFlowResponse(job.payload.data);
+        const parsedNfm = extractNfmReplyFromWebhook(job.payload.data);
         try {
           await this.botOrchestrator.handleInboundMessage({
             tenantId: job.tenantId,
@@ -250,7 +251,8 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
             text: inboundSelection,
             actionId: resolvedActionId,
             referral,
-            nfmResponseJson,
+            nfmResponseJson: parsedNfm?.responseJson,
+            nfmFlowToken: parsedNfm?.flowToken,
             externalMessageId: waMessageId,
           });
         } catch (err) {
@@ -344,9 +346,7 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
       return firstVote[0];
     }
 
-    const interactive = message.interactiveResponseMessage as Record<string, unknown> | undefined;
-    const nativeFlow = interactive?.nativeFlowResponseMessage as Record<string, unknown> | undefined;
-    if (typeof nativeFlow?.paramsJson === 'string') {
+    if (extractNfmReplyFromWebhook(data)) {
       return '[WhatsApp Flow Submitted]';
     }
 
@@ -365,20 +365,6 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
 
   private extractCtwaReferral(data: Record<string, unknown>) {
     return extractCtwaReferralFromWebhook(data);
-  }
-
-  private extractNfmFlowResponse(data: Record<string, unknown>): Record<string, unknown> | undefined {
-    const message = data.message as Record<string, unknown> | undefined;
-    const interactive = message?.interactiveResponseMessage as Record<string, unknown> | undefined;
-    const nativeFlow = interactive?.nativeFlowResponseMessage as Record<string, unknown> | undefined;
-    if (typeof nativeFlow?.paramsJson === 'string') {
-      try {
-        return JSON.parse(nativeFlow.paramsJson) as Record<string, unknown>;
-      } catch {
-        return undefined;
-      }
-    }
-    return undefined;
   }
 
   private async forwardWebhookAsync(url: string, job: InboundQueueJob): Promise<void> {

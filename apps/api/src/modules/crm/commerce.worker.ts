@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Inject, Injectable, OnModuleDestroy, OnModuleInit, Optional, forwardRef } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Worker } from 'bullmq';
@@ -11,7 +11,9 @@ import {
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { commerceOrders, commercePaymentConfigs, tenants } from '../../database/schema';
+import { WorkflowEngineService } from '../ai-bots/workflow-engine.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import { OutboundThrottleService } from '../messaging/outbound-throttle.service';
 import { RedisService } from '../redis/redis.service';
 import {
   CommerceService,
@@ -30,6 +32,10 @@ export class CommerceWorker implements OnModuleInit, OnModuleDestroy {
     private readonly channelRouter: ChannelRouterService,
     private readonly redisService: RedisService,
     private readonly logger: PinoLogger,
+    @Optional()
+    @Inject(forwardRef(() => WorkflowEngineService))
+    private readonly workflowEngine?: WorkflowEngineService,
+    @Optional() private readonly outboundThrottle?: OutboundThrottleService,
   ) {
     this.logger.setContext(CommerceWorker.name);
   }
@@ -157,21 +163,55 @@ export class CommerceWorker implements OnModuleInit, OnModuleDestroy {
           );
           if (claimed.length === 0) continue;
 
-          const text = formatAbandonedCartWhatsAppText({
-            orderCode: order.orderCode,
-            customerName: order.customerName,
-            totalAmount: order.totalAmount,
-            paymentUrl: order.paymentUrl,
-          });
-          await this.channelRouter
-            .sendMessage({
-              tenantId,
-              recipientPhone: order.customerPhone,
-              purpose: RoutingPurpose.SALES_CONVERSATION,
-              preferredChannelId: order.channelId ?? undefined,
-              text,
-            })
-            .catch(() => undefined);
+          // If tenant has active abandoned_cart automation workflow(s), let WorkflowEngine own the sequence
+          let handledByWorkflow = false;
+          if (this.workflowEngine && order.contactId) {
+            try {
+              const wfRes = await this.workflowEngine.evaluateAndRun({
+                tenantId,
+                triggerType: 'abandoned_cart',
+                contactId: order.contactId,
+                channelId: order.channelId ?? undefined,
+                phone: order.customerPhone,
+                contactName: order.customerName,
+                triggerPayload: {
+                  orderId: order.id,
+                  orderCode: order.orderCode,
+                  totalAmount: order.totalAmount,
+                  paymentUrl: order.paymentUrl ?? '',
+                },
+              });
+              handledByWorkflow = wfRes.matchedCount > 0;
+            } catch {
+              handledByWorkflow = false;
+            }
+          }
+
+          if (!handledByWorkflow) {
+            const text = formatAbandonedCartWhatsAppText({
+              orderCode: order.orderCode,
+              customerName: order.customerName,
+              totalAmount: order.totalAmount,
+              paymentUrl: order.paymentUrl,
+            });
+            const sent = await this.channelRouter
+              .sendMessage({
+                tenantId,
+                recipientPhone: order.customerPhone,
+                purpose: RoutingPurpose.SALES_CONVERSATION,
+                preferredChannelId: order.channelId ?? undefined,
+                text,
+                idempotencyKey: `abandoned_order:${order.id}`,
+              })
+              .catch(() => null);
+            if (this.outboundThrottle && sent?.channel?.id) {
+              await this.outboundThrottle.recordChannelSend(
+                tenantId,
+                sent.channel.id,
+                order.contactId,
+              );
+            }
+          }
         }
       }
 

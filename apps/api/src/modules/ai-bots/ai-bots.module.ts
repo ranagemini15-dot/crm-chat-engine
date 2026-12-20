@@ -10,6 +10,8 @@ import { FollowUpSchedulerService } from './follow-up-scheduler.service';
 import { HandoverService } from './handover.service';
 import { IntentRulesController } from './intent-rules.controller';
 import { LlmProviderAdapter } from './llm-provider.adapter';
+import { MetaFlowExchangeController } from './meta-flow-exchange.controller';
+import { MetaFlowsGraphService } from './meta-flows-graph.service';
 import { ProductDbConnectorService } from './product-db-connector.service';
 import { ProductDbController } from './product-db.controller';
 import { WorkflowEngineService } from './workflow-engine.service';
@@ -25,6 +27,7 @@ import { WorkflowsController } from './workflows.controller';
     BotMediaController,
     BotsController,
     FlowsController,
+    MetaFlowExchangeController,
     WorkflowsController,
     WorkflowHooksPublicController,
   ],
@@ -34,6 +37,7 @@ import { WorkflowsController } from './workflows.controller';
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
+    MetaFlowsGraphService,
     WorkflowEngineService,
     WorkflowExecutionWorker,
     BotOrchestratorService,
@@ -46,6 +50,7 @@ import { WorkflowsController } from './workflows.controller';
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
+    MetaFlowsGraphService,
     WorkflowEngineService,
     BotOrchestratorService,
   ],

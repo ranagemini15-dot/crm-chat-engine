@@ -335,6 +335,8 @@ export default function IntegrationsPage() {
               <IntegrationTesterCard
                 selectedKey={selectedKey}
                 selectedChannelName={selectedChannel?.name}
+                selectedChannelEngine={selectedChannel?.engineType}
+                selectedChannelStatus={selectedChannel?.status}
                 onSent={() => fetchLogs(statusFilter, searchQuery)}
               />
             )}

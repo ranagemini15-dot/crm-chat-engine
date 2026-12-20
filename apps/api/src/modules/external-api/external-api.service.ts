@@ -86,6 +86,49 @@ export class ExternalApiService implements OnModuleDestroy {
     return clean;
   }
 
+  private inferMimeFromPath(target?: string): string | undefined {
+    if (!target) return undefined;
+    const clean = target.split('?')[0].split('#')[0].toLowerCase();
+    if (clean.endsWith('.pdf')) return 'application/pdf';
+    if (clean.endsWith('.png')) return 'image/png';
+    if (clean.endsWith('.jpg') || clean.endsWith('.jpeg')) return 'image/jpeg';
+    if (clean.endsWith('.webp')) return 'image/webp';
+    if (clean.endsWith('.gif')) return 'image/gif';
+    if (clean.endsWith('.mp4')) return 'video/mp4';
+    if (clean.endsWith('.mp3')) return 'audio/mpeg';
+    if (clean.endsWith('.ogg')) return 'audio/ogg';
+    return undefined;
+  }
+
+  private normalizeBase64AndMime(params: {
+    rawBase64?: string;
+    explicitMime?: string;
+    fileName?: string;
+    mediaUrl?: string;
+    fallbackMime?: string;
+  }): { base64?: string; mimeType: string } {
+    let base64 = params.rawBase64?.trim();
+    let detectedMime: string | undefined;
+
+    if (base64) {
+      const dataUrlMatch = /^data:([^;]+);base64,([\s\S]+)$/i.exec(base64);
+      if (dataUrlMatch) {
+        detectedMime = dataUrlMatch[1].trim().toLowerCase();
+        base64 = dataUrlMatch[2].trim();
+      }
+    }
+
+    const mimeType =
+      params.explicitMime?.trim() ||
+      detectedMime ||
+      this.inferMimeFromPath(params.fileName) ||
+      this.inferMimeFromPath(params.mediaUrl) ||
+      params.fallbackMime ||
+      'application/octet-stream';
+
+    return { base64, mimeType };
+  }
+
   async enqueueMessage(params: {
     tenantId: string;
     channelId?: string;
@@ -102,6 +145,12 @@ export class ExternalApiService implements OnModuleDestroy {
     }
 
     const phone = this.normalizePhone(params.dto.phone);
+    const normalizedMedia = this.normalizeBase64AndMime({
+      rawBase64: params.dto.mediaBase64,
+      explicitMime: params.dto.mimeType,
+      fileName: params.dto.fileName,
+      mediaUrl: params.dto.mediaUrl,
+    });
 
     const unified: UnifiedMessagePayload = {
       tenantId: params.tenantId,
@@ -113,8 +162,8 @@ export class ExternalApiService implements OnModuleDestroy {
         hasMediaUrl || hasMediaBase64
           ? {
               url: params.dto.mediaUrl,
-              base64: params.dto.mediaBase64,
-              mimeType: params.dto.mimeType ?? 'application/octet-stream',
+              base64: normalizedMedia.base64,
+              mimeType: normalizedMedia.mimeType,
               fileName: params.dto.fileName,
               caption: params.dto.message,
             }
@@ -149,6 +198,14 @@ export class ExternalApiService implements OnModuleDestroy {
       params.dto.message ??
       `Berikut adalah Nota/Invoice *${params.dto.invoiceNumber}*. Terima kasih telah bertransaksi.`;
 
+    const normalizedPdf = this.normalizeBase64AndMime({
+      rawBase64: params.dto.pdfBase64,
+      explicitMime: 'application/pdf',
+      fileName: params.dto.fileName ?? `${params.dto.invoiceNumber}.pdf`,
+      mediaUrl: params.dto.pdfUrl,
+      fallbackMime: 'application/pdf',
+    });
+
     const unified: UnifiedMessagePayload = {
       tenantId: params.tenantId,
       purpose: RoutingPurpose.EXTERNAL_TRANSACTIONAL,
@@ -159,8 +216,8 @@ export class ExternalApiService implements OnModuleDestroy {
         params.dto.pdfUrl || params.dto.pdfBase64
           ? {
               url: params.dto.pdfUrl,
-              base64: params.dto.pdfBase64,
-              mimeType: 'application/pdf',
+              base64: normalizedPdf.base64,
+              mimeType: normalizedPdf.mimeType,
               fileName: params.dto.fileName ?? `${params.dto.invoiceNumber}.pdf`,
               caption: text,
             }

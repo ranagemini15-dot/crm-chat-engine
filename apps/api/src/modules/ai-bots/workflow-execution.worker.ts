@@ -10,6 +10,8 @@ import { DatabaseService } from '../../database/database.service';
 import {
   automationWorkflows,
   contacts,
+  conversations,
+  messages,
   tenants,
   workflowExecutions,
 } from '../../database/schema';
@@ -62,6 +64,7 @@ function getWibClock(date: Date): { hour: number; dayOfWeek: number; ymd: string
 export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
   private worker?: Worker<WorkflowResumeJobPayload>;
   private shuttingDown = false;
+  private activeSweepPromise: Promise<void> | null = null;
   private readonly workerId = `wf-worker-${process.pid}-${randomUUID().slice(0, 6)}`;
 
   constructor(
@@ -113,8 +116,16 @@ export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async sweepDueAndStuckExecutions(): Promise<void> {
-    if (this.shuttingDown) return;
+    if (this.shuttingDown || this.activeSweepPromise) return;
 
+    const task = this.runSweepCycle().finally(() => {
+      this.activeSweepPromise = null;
+    });
+    this.activeSweepPromise = task;
+    await task;
+  }
+
+  private async runSweepCycle(): Promise<void> {
     const lockToken = randomUUID();
     try {
       const acquired = await this.redisService.client.set(
@@ -140,6 +151,7 @@ export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
         if (this.shuttingDown) break;
         await this.recoverAndDispatchTenant(tenant.id, now);
         await this.runScheduledTriggersForTenant(tenant.id, now);
+        await this.runNoReplyTimeoutTriggersForTenant(tenant.id, now);
       }
     } catch (err) {
       this.logger.warn(
@@ -197,7 +209,7 @@ export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
           );
       });
 
-      // 2. Sweep execution waiting/queued yang sudah jatuh tempo (source of truth = PostgreSQL)
+      // 2. Dispatch due waiting/queued executions to BullMQ worker pool (non-blocking sweeper)
       const dueList = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
         return tx
           .select({ id: workflowExecutions.id })
@@ -208,12 +220,19 @@ export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
               sql`(${workflowExecutions.scheduledAt} IS NULL OR ${workflowExecutions.scheduledAt} <= ${now})`,
             ),
           )
-          .limit(50);
+          .limit(100);
       });
 
+      const sweepBucket = Math.floor(now.getTime() / 60_000);
       for (const item of dueList) {
         if (this.shuttingDown) break;
-        await this.workflowEngine.processExecutionById(tenantId, item.id, this.workerId);
+        await this.workflowEngine.enqueueExecutionResume(
+          tenantId,
+          item.id,
+          `sweep_${sweepBucket}`,
+          now,
+          'sweep',
+        );
       }
     } catch (err) {
       // Abaikan bila tabel belum dimigrasikan pada environment tertentu
@@ -311,8 +330,128 @@ export class WorkflowExecutionWorker implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private async runNoReplyTimeoutTriggersForTenant(tenantId: string, now: Date): Promise<void> {
+    try {
+      const noReplyWorkflows = await this.databaseService.runInTenantTransaction(
+        tenantId,
+        async (tx) => {
+          return tx
+            .select()
+            .from(automationWorkflows)
+            .where(
+              and(
+                eq(automationWorkflows.isActive, true),
+                isNull(automationWorkflows.deletedAt),
+                eq(automationWorkflows.triggerType, 'no_reply_timeout'),
+              ),
+            );
+        },
+      );
+
+      if (noReplyWorkflows.length === 0) return;
+
+      for (const wf of noReplyWorkflows) {
+        if (this.shuttingDown) break;
+        const cfg = (wf.triggerConfig ?? {}) as Record<string, unknown>;
+        const rawMinutes =
+          cfg.timeoutMinutes !== undefined
+            ? Number(cfg.timeoutMinutes)
+            : Number(cfg.timeoutHours ?? 4) * 60;
+        const timeoutMinutes = Math.min(Math.max(Number.isFinite(rawMinutes) ? rawMinutes : 240, 15), 10_080);
+        const cutoff = new Date(now.getTime() - timeoutMinutes * 60_000);
+        const maxLookback = new Date(now.getTime() - Math.min(timeoutMinutes * 4, 7 * 24 * 60) * 60_000);
+
+        const candidates = await this.databaseService.runInTenantTransaction(
+          tenantId,
+          async (tx) => {
+            return tx
+              .select({
+                conversationId: conversations.id,
+                contactId: conversations.contactId,
+                channelId: conversations.channelId,
+                lastMessageAt: conversations.lastMessageAt,
+                contactName: contacts.name,
+                contactPhone: contacts.phone,
+                optInBroadcast: contacts.optInBroadcast,
+                optOutAt: contacts.optOutAt,
+              })
+              .from(conversations)
+              .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+              .where(
+                and(
+                  sql`${conversations.ticketStatus} <> 'resolved'`,
+                  lte(conversations.lastMessageAt, cutoff),
+                  sql`${conversations.lastMessageAt} >= ${maxLookback}`,
+                  eq(contacts.isActive, true),
+                  isNull(contacts.deletedAt),
+                  eq(contacts.optInBroadcast, true),
+                  isNull(contacts.optOutAt),
+                ),
+              )
+              .limit(30);
+          },
+        );
+
+        for (const conv of candidates) {
+          if (this.shuttingDown) break;
+          const [lastMsg] = await this.databaseService.runInTenantTransaction(
+            tenantId,
+            async (tx) => {
+              return tx
+                .select({ id: messages.id, direction: messages.direction, createdAt: messages.createdAt })
+                .from(messages)
+                .where(eq(messages.conversationId, conv.conversationId))
+                .orderBy(sql`${messages.createdAt} DESC`)
+                .limit(1);
+            },
+          );
+
+          if (!lastMsg || lastMsg.direction !== 'outbound') continue;
+
+          const dedupKey = `wf_noreply:${tenantId}:${wf.id}:${conv.conversationId}:${lastMsg.id}`;
+          const firstTrigger = await this.redisService.client
+            .set(dedupKey, '1', 'EX', 86400 * 7, 'NX')
+            .catch(() => null);
+          if (firstTrigger !== 'OK') continue;
+
+          const silentMinutes = Math.max(
+            timeoutMinutes,
+            Math.floor((now.getTime() - (conv.lastMessageAt?.getTime() ?? now.getTime())) / 60_000),
+          );
+
+          await this.workflowEngine.emitEvent({
+            tenantId,
+            triggerType: 'no_reply_timeout',
+            workflowIdFilter: wf.id,
+            contactId: conv.contactId,
+            conversationId: conv.conversationId,
+            channelId: conv.channelId,
+            phone: conv.contactPhone,
+            contactName: conv.contactName,
+            triggerPayload: {
+              lastOutboundMessageId: lastMsg.id,
+              silentMinutes,
+              timeoutMinutes,
+            },
+          });
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (!msg.includes('does not exist')) {
+        this.logger.warn({ tenantId, error: msg }, 'No-reply timeout workflow runner error');
+      }
+    }
+  }
+
   async onModuleDestroy(): Promise<void> {
     this.shuttingDown = true;
+    if (this.activeSweepPromise) {
+      await Promise.race([
+        this.activeSweepPromise.catch(() => undefined),
+        new Promise((resolve) => setTimeout(resolve, 10_000)),
+      ]);
+    }
     if (this.worker) {
       this.logger.info({ workerId: this.workerId }, 'Gracefully shutting down WorkflowExecutionWorker...');
       await this.worker.close().catch(() => undefined);

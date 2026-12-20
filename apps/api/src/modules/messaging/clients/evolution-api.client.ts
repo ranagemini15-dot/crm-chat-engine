@@ -212,6 +212,8 @@ export class EvolutionApiClient {
       headerText: string;
       bodyText: string;
       ctaText: string;
+      flowToken?: string;
+      flowActionPayload?: Record<string, unknown>;
     },
   ): Promise<EvolutionSendResult> {
     const raw = await this.request<Record<string, unknown>>(
@@ -227,6 +229,8 @@ export class EvolutionApiClient {
             displayText: flow.ctaText,
             flowId: flow.metaFlowId,
             flowAction: 'navigate',
+            ...(flow.flowToken ? { flowToken: flow.flowToken } : {}),
+            ...(flow.flowActionPayload ? { flowActionPayload: flow.flowActionPayload } : {}),
           },
         ],
       },

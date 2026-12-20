@@ -12,6 +12,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { and, eq, isNull, sql } from 'drizzle-orm';
+import { PinoLogger } from 'nestjs-pino';
 import { z } from 'zod';
 import { normalizePhoneE164 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
@@ -45,7 +46,10 @@ export class WorkflowHooksPublicController {
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
     private readonly workflowEngine: WorkflowEngineService,
-  ) {}
+    private readonly logger: PinoLogger,
+  ) {
+    this.logger.setContext(WorkflowHooksPublicController.name);
+  }
 
   @Post(':workflowId')
   @HttpCode(202)
@@ -91,9 +95,20 @@ export class WorkflowHooksPublicController {
     const bearer = authHeader?.toLowerCase().startsWith('bearer ')
       ? authHeader.slice(7).trim()
       : '';
-    const candidateToken = (headerToken || bearer || queryToken || '').trim();
+    const headerCandidate = (headerToken || bearer || '').trim();
+    const allowQueryToken = process.env.ALLOW_WEBHOOK_QUERY_TOKEN !== 'false';
+    const queryCandidate = allowQueryToken ? (queryToken || '').trim() : '';
+
+    if (!headerCandidate && queryCandidate) {
+      this.logger.warn(
+        { workflowId, tenantId: row.tenant_id },
+        'Deprecated query-string webhook token used; migrate caller to X-Webhook-Token header',
+      );
+    }
+
+    const candidateToken = headerCandidate || queryCandidate;
     if (!candidateToken || !safeEqualHex(sha256Hex(candidateToken), row.webhook_token_hash)) {
-      throw new UnauthorizedException('Token webhook tidak valid.');
+      throw new UnauthorizedException('Token webhook tidak valid. Gunakan header X-Webhook-Token.');
     }
 
     const parsed = hookPayloadSchema.safeParse(body);

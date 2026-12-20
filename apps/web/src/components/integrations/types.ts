@@ -3,6 +3,7 @@ export interface ChannelKeyItem {
   name: string;
   numberKey: string;
   phoneNumber?: string | null;
+  engineType?: string;
   status?: string;
 }
 

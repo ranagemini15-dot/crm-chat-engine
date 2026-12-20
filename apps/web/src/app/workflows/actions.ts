@@ -3,9 +3,12 @@
 import { cookies } from 'next/headers';
 import type {
   AutomationWorkflow,
+  WaFlowOption,
+  WorkflowAnalytics,
   WorkflowExecutionItem,
   WorkflowExecutionStepItem,
   WorkflowLog,
+  WorkflowValidationResult,
 } from './types';
 
 const TOKEN_COOKIE = 'crm_access_token';
@@ -165,4 +168,36 @@ export async function cancelWorkflowExecutionAction(workflowId: string, executio
     `/workflows/${encodeURIComponent(workflowId)}/executions/${encodeURIComponent(executionId)}/cancel`,
     { method: 'POST' },
   );
+}
+
+export async function validateWorkflowAction(payload: Record<string, unknown>) {
+  return serverApiFetch<WorkflowValidationResult>('/workflows/validate', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function getWorkflowAnalyticsAction(id: string) {
+  return serverApiFetch<WorkflowAnalytics>(`/workflows/${encodeURIComponent(id)}/analytics`);
+}
+
+export async function listWaFlowsForWorkflowAction(): Promise<ServerActionResult<WaFlowOption[]>> {
+  const res = await serverApiFetch<unknown>('/flows');
+  if (!res.ok) return res;
+  const raw = res.data;
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { data?: unknown }).data)
+      ? (raw as { data: unknown[] }).data
+      : raw && typeof raw === 'object' && Array.isArray((raw as { items?: unknown }).items)
+        ? (raw as { items: unknown[] }).items
+        : [];
+  const options: WaFlowOption[] = list
+    .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === 'object' && 'id' in f))
+    .map((f) => ({
+      id: String(f.id),
+      name: String(f.name ?? f.title ?? 'Flow tanpa nama'),
+      isActive: typeof f.isActive === 'boolean' ? f.isActive : undefined,
+    }));
+  return { ok: true, data: options };
 }

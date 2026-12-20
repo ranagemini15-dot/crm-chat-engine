@@ -62,45 +62,103 @@ export function isWithinBusinessHours(
   return localHour >= startHour || localHour < endHour;
 }
 
+function getLocalClockParts(targetDate: Date, timeZone = 'Asia/Jakarta'): {
+  localDay: number;
+  localHour: number;
+  localMinute: number;
+} {
+  const safeTz = timeZone || 'Asia/Jakarta';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(targetDate);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(targetDate);
+  }
+
+  const weekdayStr = parts.find((p) => p.type === 'weekday')?.value ?? '';
+  const dayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  return {
+    localDay: dayMap[weekdayStr] ?? targetDate.getUTCDay(),
+    localHour: rawHour === 24 ? 0 : rawHour,
+    localMinute: Number(parts.find((p) => p.type === 'minute')?.value ?? 0),
+  };
+}
+
 /**
- * Ensures a scheduled follow-up timestamp falls within business hours (default 08:00 - 20:00).
- * If >= 20:00, shifts to next day 08:30 local time. If < 08:00, shifts to same day 08:30 local time.
+ * Ensures a scheduled follow-up timestamp falls within business hours (default 08:00 - 20:00)
+ * and optional workDays (0=Sun..6=Sat). Safely falls back to Asia/Jakarta if timeZone is invalid.
  */
 export function adjustToBusinessHours(
   targetDate: Date,
   timeZone = 'Asia/Jakarta',
   startHour = 8,
   endHour = 20,
+  workDays?: number[],
 ): Date {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(targetDate);
-
-  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-  const localHour = get('hour') === 24 ? 0 : get('hour');
-  const localMinute = get('minute');
-
-  if (localHour >= startHour && localHour < endHour) {
+  const hasWorkDays = Array.isArray(workDays) && workDays.length > 0;
+  if (startHour === endHour && !hasWorkDays) {
     return targetDate;
   }
 
-  const result = new Date(targetDate.getTime());
-  if (localHour >= endHour) {
-    const hoursToMidnight = 24 - localHour;
-    const deltaMinutes = hoursToMidnight * 60 - localMinute + startHour * 60 + 30;
-    result.setTime(result.getTime() + deltaMinutes * 60 * 1000);
-    return result;
+  if (isWithinBusinessHours(targetDate, timeZone, startHour, endHour, workDays)) {
+    return targetDate;
   }
 
-  const deltaMinutes = (startHour - localHour) * 60 - localMinute + 30;
-  result.setTime(result.getTime() + deltaMinutes * 60 * 1000);
-  return result;
+  const safeStart = Math.min(Math.max(Math.floor(startHour), 0), 23);
+  const safeEnd = Math.min(Math.max(Math.floor(endHour), 0), 23);
+  const candidate = new Date(targetDate.getTime());
+
+  // Shift forward up to 8 days to find the next valid opening window
+  for (let i = 0; i < 8; i++) {
+    const { localDay, localHour, localMinute } = getLocalClockParts(candidate, timeZone);
+    const dayValid = !hasWorkDays || workDays!.includes(localDay);
+
+    if (dayValid) {
+      if (isWithinBusinessHours(candidate, timeZone, safeStart, safeEnd, workDays)) {
+        return candidate;
+      }
+      if (safeStart < safeEnd && localHour < safeStart) {
+        const deltaMin = (safeStart - localHour) * 60 - localMinute + 5;
+        candidate.setTime(candidate.getTime() + deltaMin * 60 * 1000);
+        if (isWithinBusinessHours(candidate, timeZone, safeStart, safeEnd, workDays)) {
+          return candidate;
+        }
+      } else if (safeStart > safeEnd && localHour >= safeEnd && localHour < safeStart) {
+        const deltaMin = (safeStart - localHour) * 60 - localMinute + 5;
+        candidate.setTime(candidate.getTime() + deltaMin * 60 * 1000);
+        if (isWithinBusinessHours(candidate, timeZone, safeStart, safeEnd, workDays)) {
+          return candidate;
+        }
+      }
+    }
+
+    // Move to next local day at safeStart:05
+    const minutesUntilNextStart = (24 - localHour) * 60 - localMinute + safeStart * 60 + 5;
+    candidate.setTime(candidate.getTime() + Math.max(minutesUntilNextStart, 60) * 60 * 1000);
+  }
+
+  return targetDate;
 }
 
 export function analyzeCustomerBehavior(text: string): CustomerBehaviorAnalysis {

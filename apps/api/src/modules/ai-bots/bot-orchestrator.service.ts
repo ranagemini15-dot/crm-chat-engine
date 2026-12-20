@@ -205,6 +205,7 @@ export class BotOrchestratorService {
     externalMessageId?: string;
     referral?: CtwaReferralPayload;
     nfmResponseJson?: Record<string, unknown>;
+    nfmFlowToken?: string;
   }): Promise<{ handledBy: string; skippedLlm: boolean; replyText?: string }> {
     const cleanPhone = normalizeInboundIdentifier(params.phone);
 
@@ -354,6 +355,17 @@ export class BotOrchestratorService {
         .where(eq(contacts.id, contact.id));
     });
 
+    // Global Real-Time Exit: stop any active follow-up sequences immediately upon ANY customer reply
+    // (must run BEFORE human-handover, opt-out, OOO, first_greeting, or CTWA early returns)
+    void this.workflowEngine
+      .handleExitEvent({
+        tenantId: params.tenantId,
+        contactId: contact.id,
+        conversationId: conversation.id,
+        eventType: 'contact_replied',
+      })
+      .catch(() => undefined);
+
     if (
       activeHandler === ActiveHandler.HUMAN ||
       conversation.activeHandler === ActiveHandler.HUMAN
@@ -444,7 +456,22 @@ export class BotOrchestratorService {
           targetId: contact.id,
           metadata: { source: 'whatsapp_keyword', keyword: upperText },
         });
+
+        await tx
+          .update(conversations)
+          .set({ followUpStatus: 'none', followUpDueAt: null, updatedAt: now })
+          .where(eq(conversations.id, conversation.id));
       });
+
+      // Global Mandatory Opt-Out Exit across ALL active workflow executions
+      void this.workflowEngine
+        .handleExitEvent({
+          tenantId: params.tenantId,
+          contactId: contact.id,
+          conversationId: conversation.id,
+          eventType: 'opt_out',
+        })
+        .catch(() => undefined);
 
       const confirmText =
         'Baik, nomor Anda telah kami keluarkan dari daftar pesan promo. Ketik START kapan saja jika ingin berlangganan kembali.';
@@ -732,19 +759,32 @@ export class BotOrchestratorService {
     }
 
     // Evaluate Operational Automation Workflows sequentially so assign_agent immediately stops the bot
-    void this.workflowEngine
-      .handleExitEvent({
-        tenantId: params.tenantId,
-        contactId: contact.id,
-        conversationId: conversation.id,
-        eventType: 'contact_replied',
-      })
-      .catch(() => undefined);
-
     try {
-      const wfPrimary = await this.workflowEngine.evaluateAndRun({
+      if (ctwaResult) {
+        const wfCtwa = await this.workflowEngine.evaluateAndRun({
+          tenantId: params.tenantId,
+          triggerType: 'ctwa_lead',
+          contactId: contact.id,
+          conversationId: conversation.id,
+          channelId: params.channelId,
+          phone: cleanPhone,
+          text: params.text,
+          contactName: contact.name,
+          triggerPayload: {
+            campaignName: ctwaResult.campaignName ?? null,
+            flowId: ctwaResult.flowId ?? null,
+            adSource: params.referral?.sourceType ?? 'ctwa',
+            sourceId: params.referral?.sourceId ?? null,
+          },
+        });
+        if (wfCtwa.handedOver) {
+          return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+        }
+      }
+
+      const wfKeyword = await this.workflowEngine.evaluateAndRun({
         tenantId: params.tenantId,
-        triggerType: ctwaResult ? 'ctwa_lead' : 'keyword_match',
+        triggerType: 'keyword_match',
         contactId: contact.id,
         conversationId: conversation.id,
         channelId: params.channelId,
@@ -752,7 +792,7 @@ export class BotOrchestratorService {
         text: params.text,
         contactName: contact.name,
       });
-      if (wfPrimary.handedOver) {
+      if (wfKeyword.handedOver) {
         return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
       }
 
@@ -796,6 +836,8 @@ export class BotOrchestratorService {
       engineType: channelRow?.engineType,
       forcedFlowId: ctwaResult?.flowId ?? null,
       nfmResponseJson: params.nfmResponseJson,
+      nfmFlowToken: params.nfmFlowToken,
+      externalMessageId: params.externalMessageId,
       channelId: params.channelId,
       phone: cleanPhone,
       botRole: conversation.activeHandler,
@@ -803,6 +845,34 @@ export class BotOrchestratorService {
     });
 
     if (flowResult.handled) {
+      if (flowResult.duplicate) {
+        return { handledBy: 'wa_flow', skippedLlm: true };
+      }
+
+      // Always trigger flow_completed workflows (including nfm_reply without replyText or with handover)
+      if (flowResult.completed) {
+        void this.workflowEngine.evaluateAndRun({
+          tenantId: params.tenantId,
+          triggerType: 'flow_completed',
+          contactId: contact.id,
+          conversationId: conversation.id,
+          channelId: params.channelId,
+          phone: cleanPhone,
+          text: params.text,
+          contactName: contact.name,
+          triggerPayload: {
+            event: 'whatsapp_flow_submitted',
+            flowId: flowResult.flowId ?? null,
+            flowName: flowResult.flowName ?? null,
+            submissionId: flowResult.submissionId ?? null,
+            dealId: flowResult.dealId ?? null,
+            source: flowResult.source ?? 'conversational',
+            answers: flowResult.answers ?? {},
+            waMessageId: params.externalMessageId ?? null,
+          },
+        });
+      }
+
       if (flowResult.nativeFlow && channelRow?.instanceName) {
         if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
           return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
@@ -860,18 +930,6 @@ export class BotOrchestratorService {
       }
 
       if (flowResult.replyText) {
-        if (flowResult.completed) {
-          void this.workflowEngine.evaluateAndRun({
-            tenantId: params.tenantId,
-            triggerType: 'flow_completed',
-            contactId: contact.id,
-            conversationId: conversation.id,
-            channelId: params.channelId,
-            phone: cleanPhone,
-            text: params.text,
-            contactName: contact.name,
-          });
-        }
         // Try native interactive Buttons when available (Cloud API native, Baileys automatic fallback via ChannelRouterService)
         if (
           flowResult.interactiveButtons &&

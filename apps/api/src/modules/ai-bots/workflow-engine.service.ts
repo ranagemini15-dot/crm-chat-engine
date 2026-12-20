@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { Inject, Injectable, Optional, forwardRef, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
@@ -9,7 +9,7 @@ import {
   RoutingPurpose,
 } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
-import { safeOutboundFetch } from '../../common/ssrf-guard.util';
+import { readBoundedResponseText, safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { DatabaseService } from '../../database/database.service';
 import {
   automationWorkflowLogs,
@@ -20,6 +20,7 @@ import {
   messages,
   salesDeals,
   tenants,
+  waChannels,
   workflowExecutions,
   workflowExecutionSteps,
   type WorkflowActionStep,
@@ -28,6 +29,10 @@ import {
 } from '../../database/schema';
 import { LoyaltyService } from '../crm/loyalty.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import {
+  OUTBOUND_BLACKLIST_TAGS,
+  OutboundThrottleService,
+} from '../messaging/outbound-throttle.service';
 import { RedisService } from '../redis/redis.service';
 import { adjustToBusinessHours, isWithinBusinessHours } from './business-hours.util';
 import { HandoverService } from './handover.service';
@@ -45,6 +50,8 @@ export type WorkflowTriggerType =
   | 'tag_removed'
   | 'order_created'
   | 'order_paid'
+  | 'abandoned_cart'
+  | 'no_reply_timeout'
   | 'loyalty_tier_upgraded'
   | 'scheduled'
   | 'webhook_trigger';
@@ -53,7 +60,8 @@ export type WorkflowExitEventType =
   | 'contact_replied'
   | 'order_paid'
   | 'tag_added'
-  | 'handover';
+  | 'handover'
+  | 'opt_out';
 
 export interface NormalizedWorkflowStep extends WorkflowActionStep {
   stepId: string;
@@ -144,6 +152,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
     @Optional()
     @Inject(forwardRef(() => LoyaltyService))
     private readonly loyaltyService?: LoyaltyService,
+    @Optional() private readonly outboundThrottle?: OutboundThrottleService,
   ) {
     this.logger.setContext(WorkflowEngineService.name);
   }
@@ -287,6 +296,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
       tag?: string;
       newTier?: string;
       workflowIdFilter?: string;
+      triggerPayload?: Record<string, unknown>;
     },
   ): boolean {
     if (wf.triggerType !== triggerType) return false;
@@ -316,6 +326,21 @@ export class WorkflowEngineService implements OnModuleDestroy {
       const targetTier = String(cfg.targetTier ?? '').trim().toLowerCase();
       if (!targetTier) return true;
       return String(params.newTier ?? '').trim().toLowerCase() === targetTier;
+    }
+
+    if (triggerType === 'flow_completed') {
+      const targetFlowId = String(cfg.flowId ?? '').trim();
+      if (!targetFlowId) return true;
+      return String(params.triggerPayload?.flowId ?? '').trim() === targetFlowId;
+    }
+
+    if (triggerType === 'abandoned_cart') {
+      const minOrderAmount = Number(cfg.minOrderAmount ?? 0);
+      if (Number.isFinite(minOrderAmount) && minOrderAmount > 0) {
+        const orderAmount = Number(params.triggerPayload?.totalAmount ?? 0);
+        return orderAmount >= minOrderAmount;
+      }
+      return true;
     }
 
     return true;
@@ -379,6 +404,17 @@ export class WorkflowEngineService implements OnModuleDestroy {
           { tenantId: params.tenantId, workflowId: wf.id, visited },
           'Workflow cycle detected and skipped (anti-loop protection)',
         );
+        await this.databaseService
+          .runInTenantTransaction(params.tenantId, async (tx) => {
+            await tx.insert(automationWorkflowLogs).values({
+              tenantId: params.tenantId,
+              workflowId: wf.id,
+              contactId: params.contactId,
+              status: 'skipped',
+              summary: 'Dilewati oleh proteksi anti-loop (siklus antar-workflow terdeteksi).',
+            });
+          })
+          .catch(() => undefined);
         continue;
       }
 
@@ -439,50 +475,6 @@ export class WorkflowEngineService implements OnModuleDestroy {
     }
   }
 
-  private async canEnrollContact(
-    wf: typeof automationWorkflows.$inferSelect,
-    tenantId: string,
-    contactId: string,
-    settings: WorkflowSettings,
-  ): Promise<boolean> {
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const allowReEntry = settings.allowReEntry === true;
-      if (!allowReEntry) {
-        const [active] = await tx
-          .select({ id: workflowExecutions.id })
-          .from(workflowExecutions)
-          .where(
-            and(
-              eq(workflowExecutions.workflowId, wf.id),
-              eq(workflowExecutions.contactId, contactId),
-              inArray(workflowExecutions.status, ['queued', 'running', 'waiting']),
-            ),
-          )
-          .limit(1);
-        if (active) return false;
-      }
-
-      const cooldownMin = Number(settings.reEntryCooldownMinutes ?? 0);
-      if (Number.isFinite(cooldownMin) && cooldownMin > 0) {
-        const cutoff = new Date(Date.now() - cooldownMin * 60_000);
-        const [recent] = await tx
-          .select({ id: workflowExecutions.id })
-          .from(workflowExecutions)
-          .where(
-            and(
-              eq(workflowExecutions.workflowId, wf.id),
-              eq(workflowExecutions.contactId, contactId),
-              sql`${workflowExecutions.startedAt} >= ${cutoff}`,
-            ),
-          )
-          .limit(1);
-        if (recent) return false;
-      }
-
-      return true;
-    });
-  }
-
   private async enrollAndRunWorkflow(
     wf: typeof automationWorkflows.$inferSelect,
     params: {
@@ -500,11 +492,6 @@ export class WorkflowEngineService implements OnModuleDestroy {
     },
   ): Promise<{ executionId: string | null; handedOver: boolean }> {
     const settings = (wf.settings ?? {}) as WorkflowSettings;
-    const allowed = await this.canEnrollContact(wf, params.tenantId, params.contactId, settings);
-    if (!allowed) {
-      return { executionId: null, handedOver: false };
-    }
-
     const steps = normalizeWorkflowSteps(wf.actions);
     const contextData: Record<string, unknown> = {
       contactName: params.contactName ?? '',
@@ -513,9 +500,61 @@ export class WorkflowEngineService implements OnModuleDestroy {
       ...(params.triggerPayload ?? {}),
     };
 
+    // Atomic check-and-insert under PostgreSQL advisory transaction lock (prevents parallel double enrollment)
     const execution = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtext(${`${params.tenantId}:${wf.id}:${params.contactId}`}))`,
+        );
+
+        const allowReEntry = settings.allowReEntry === true;
+        if (!allowReEntry) {
+          const [active] = await tx
+            .select({ id: workflowExecutions.id })
+            .from(workflowExecutions)
+            .where(
+              and(
+                eq(workflowExecutions.workflowId, wf.id),
+                eq(workflowExecutions.contactId, params.contactId),
+                inArray(workflowExecutions.status, ['queued', 'running', 'waiting']),
+              ),
+            )
+            .limit(1);
+          if (active) return null;
+        }
+
+        const cooldownMin = Number(settings.reEntryCooldownMinutes ?? 0);
+        if (Number.isFinite(cooldownMin) && cooldownMin > 0) {
+          const cutoff = new Date(Date.now() - cooldownMin * 60_000);
+          const [recent] = await tx
+            .select({ id: workflowExecutions.id })
+            .from(workflowExecutions)
+            .where(
+              and(
+                eq(workflowExecutions.workflowId, wf.id),
+                eq(workflowExecutions.contactId, params.contactId),
+                sql`${workflowExecutions.startedAt} >= ${cutoff}`,
+              ),
+            )
+            .limit(1);
+          if (recent) return null;
+        }
+
+        const maxExec = Number(settings.maxExecutionsPerContact ?? 0);
+        if (Number.isFinite(maxExec) && maxExec > 0) {
+          const [cntRow] = await tx
+            .select({ cnt: sql<number>`count(*)::int` })
+            .from(workflowExecutions)
+            .where(
+              and(
+                eq(workflowExecutions.workflowId, wf.id),
+                eq(workflowExecutions.contactId, params.contactId),
+              ),
+            );
+          if (Number(cntRow?.cnt ?? 0) >= maxExec) return null;
+        }
+
         const [created] = await tx
           .insert(workflowExecutions)
           .values({
@@ -540,6 +579,10 @@ export class WorkflowEngineService implements OnModuleDestroy {
         return created;
       },
     );
+
+    if (!execution) {
+      return { executionId: null, handedOver: false };
+    }
 
     const outcome = await this.runRemainingSteps(wf, execution, steps);
     return { executionId: execution.id, handedOver: outcome.handedOver };
@@ -614,6 +657,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
     timezone: string;
     startHour: number;
     endHour: number;
+    workDays?: number[];
     quotas: Record<string, unknown>;
   }> {
     const [row] = await this.databaseService.db
@@ -625,11 +669,40 @@ export class WorkflowEngineService implements OnModuleDestroy {
       .from(tenants)
       .where(eq(tenants.id, tenantId))
       .limit(1);
+    const bh = (row?.businessHours ?? {}) as {
+      startHour?: number;
+      endHour?: number;
+      workDays?: number[];
+    };
     return {
       timezone: row?.timezone || 'Asia/Jakarta',
-      startHour: row?.businessHours?.startHour ?? 8,
-      endHour: row?.businessHours?.endHour ?? 20,
+      startHour: bh.startHour ?? 8,
+      endHour: bh.endHour ?? 20,
+      workDays: Array.isArray(bh.workDays) ? bh.workDays : undefined,
       quotas: ((row?.quotas ?? {}) as unknown as Record<string, unknown>),
+    };
+  }
+
+  private resolveEffectiveBusinessHours(
+    wf: typeof automationWorkflows.$inferSelect,
+    tenantInfo: { timezone: string; startHour: number; endHour: number; workDays?: number[] },
+  ): { timezone: string; startHour: number; endHour: number; workDays?: number[]; enabled: boolean } {
+    const qh = ((wf.settings ?? {}) as WorkflowSettings).quietHours;
+    if (qh && qh.enabled === false) {
+      return { ...tenantInfo, enabled: false };
+    }
+    if (qh && qh.useTenantHours === false) {
+      return {
+        timezone: tenantInfo.timezone,
+        startHour: typeof qh.startHour === 'number' ? qh.startHour : tenantInfo.startHour,
+        endHour: typeof qh.endHour === 'number' ? qh.endHour : tenantInfo.endHour,
+        workDays: Array.isArray(qh.workDays) && qh.workDays.length > 0 ? qh.workDays : tenantInfo.workDays,
+        enabled: true,
+      };
+    }
+    return {
+      ...tenantInfo,
+      enabled: Boolean(qh?.enabled),
     };
   }
 
@@ -641,9 +714,37 @@ export class WorkflowEngineService implements OnModuleDestroy {
     const conditions = (Array.isArray(wf.exitConditions)
       ? wf.exitConditions
       : []) as WorkflowExitCondition[];
-    if (conditions.length === 0) return null;
+    const hasExplicitOptOut = conditions.some((c) => c.type === 'on_opt_out');
+    const remainingActions = (Array.isArray(execution.currentStepPath)
+      ? execution.currentStepPath
+      : []) as Array<{ type?: string }>;
+    const hasRemainingWa = remainingActions.some((a) => a.type === 'send_whatsapp');
+
+    if (conditions.length === 0 && !hasRemainingWa) return null;
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      // Global Mandatory Opt-Out check for any workflow with explicit on_opt_out or pending WA sends
+      if (hasExplicitOptOut || hasRemainingWa) {
+        const [ct] = await tx
+          .select({
+            optInBroadcast: contacts.optInBroadcast,
+            optOutAt: contacts.optOutAt,
+            isActive: contacts.isActive,
+            tags: contacts.tags,
+          })
+          .from(contacts)
+          .where(eq(contacts.id, execution.contactId))
+          .limit(1);
+        if (ct) {
+          const isBlacklisted = (ct.tags ?? []).some((t) =>
+            OUTBOUND_BLACKLIST_TAGS.has(String(t ?? '').trim().toLowerCase()),
+          );
+          if (ct.isActive === false || ct.optInBroadcast === false || ct.optOutAt !== null || isBlacklisted) {
+            return 'Berhenti otomatis: kontak telah berhenti berlangganan (Opt-Out).';
+          }
+        }
+      }
+
       for (const cond of conditions) {
         if (cond.type === 'on_contact_reply') {
           const [reply] = await tx
@@ -873,6 +974,8 @@ export class WorkflowEngineService implements OnModuleDestroy {
       stepType: string;
       stepLabel?: string | null;
       status: 'waiting' | 'running' | 'executed' | 'skipped' | 'failed' | 'exited';
+      waitReason?: string | null;
+      providerMessageId?: string | null;
       scheduledAt?: Date | null;
       executedAt?: Date | null;
       durationMs?: number | null;
@@ -882,39 +985,73 @@ export class WorkflowEngineService implements OnModuleDestroy {
     },
   ): Promise<void> {
     const idempotencyKey = `wf:${data.executionId}:${data.stepId}`;
-    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      await tx
-        .insert(workflowExecutionSteps)
-        .values({
-          tenantId,
-          executionId: data.executionId,
-          workflowId: data.workflowId,
-          contactId: data.contactId,
-          stepId: data.stepId,
-          stepType: data.stepType,
-          stepLabel: data.stepLabel ?? data.stepType,
-          idempotencyKey,
-          status: data.status,
-          scheduledAt: data.scheduledAt ?? null,
-          executedAt: data.executedAt ?? null,
-          durationMs: data.durationMs ?? null,
-          inputSummary: data.inputSummary ?? {},
-          outputSummary: data.outputSummary ?? {},
-          errorMessage: data.errorMessage ?? null,
-        })
-        .onConflictDoUpdate({
-          target: [workflowExecutionSteps.tenantId, workflowExecutionSteps.idempotencyKey],
-          set: {
-            status: data.status,
-            scheduledAt: data.scheduledAt ?? null,
-            executedAt: data.executedAt ?? null,
-            durationMs: data.durationMs ?? null,
-            outputSummary: data.outputSummary ?? {},
-            errorMessage: data.errorMessage ?? null,
-            updatedAt: new Date(),
-          },
+    const baseValues = {
+      tenantId,
+      executionId: data.executionId,
+      workflowId: data.workflowId,
+      contactId: data.contactId,
+      stepId: data.stepId,
+      stepType: data.stepType,
+      stepLabel: data.stepLabel ?? data.stepType,
+      idempotencyKey,
+      status: data.status,
+      scheduledAt: data.scheduledAt ?? null,
+      executedAt: data.executedAt ?? null,
+      durationMs: data.durationMs ?? null,
+      inputSummary: data.inputSummary ?? {},
+      outputSummary: data.outputSummary ?? {},
+      errorMessage: data.errorMessage ?? null,
+    };
+
+    try {
+      await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        await tx
+          .insert(workflowExecutionSteps)
+          .values({
+            ...baseValues,
+            waitReason: data.waitReason ?? null,
+            providerMessageId: data.providerMessageId ?? null,
+          })
+          .onConflictDoUpdate({
+            target: [workflowExecutionSteps.tenantId, workflowExecutionSteps.idempotencyKey],
+            set: {
+              status: data.status,
+              waitReason: data.waitReason ?? null,
+              providerMessageId: data.providerMessageId ?? null,
+              scheduledAt: data.scheduledAt ?? null,
+              executedAt: data.executedAt ?? null,
+              durationMs: data.durationMs ?? null,
+              outputSummary: data.outputSummary ?? {},
+              errorMessage: data.errorMessage ?? null,
+              updatedAt: new Date(),
+            },
+          });
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('wait_reason') || msg.includes('provider_message_id')) {
+        // Fallback aman bila migration 0037 belum dijalankan di DB tertentu
+        await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+          await tx
+            .insert(workflowExecutionSteps)
+            .values(baseValues)
+            .onConflictDoUpdate({
+              target: [workflowExecutionSteps.tenantId, workflowExecutionSteps.idempotencyKey],
+              set: {
+                status: data.status,
+                scheduledAt: data.scheduledAt ?? null,
+                executedAt: data.executedAt ?? null,
+                durationMs: data.durationMs ?? null,
+                outputSummary: data.outputSummary ?? {},
+                errorMessage: data.errorMessage ?? null,
+                updatedAt: new Date(),
+              },
+            });
         });
-    });
+        return;
+      }
+      throw err;
+    }
   }
 
   private async getExistingStepStatus(
@@ -967,6 +1104,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
     const queue = [...initialQueue];
     const tenantId = execution.tenantId;
     const tenantInfo = await this.getTenantScheduleInfo(tenantId);
+    const effectiveBh = this.resolveEffectiveBusinessHours(wf, tenantInfo);
     const notes: string[] = [];
     let hasError = false;
     let handedOver = false;
@@ -991,7 +1129,21 @@ export class WorkflowEngineService implements OnModuleDestroy {
       order_code: String(ctxData.orderCode ?? execution.triggerPayload?.orderCode ?? ''),
       total: String(ctxData.totalAmount ?? execution.triggerPayload?.totalAmount ?? ''),
       tier: String(contactRow?.loyaltyTier ?? ''),
+      flow_name: String(ctxData.flowName ?? execution.triggerPayload?.flowName ?? ''),
+      campaign_name: String(ctxData.campaignName ?? execution.triggerPayload?.campaignName ?? ''),
+      payment_url: String(ctxData.paymentUrl ?? execution.triggerPayload?.paymentUrl ?? ''),
     };
+    const rawAnswers =
+      execution.triggerPayload?.answers && typeof execution.triggerPayload.answers === 'object'
+        ? (execution.triggerPayload.answers as Record<string, unknown>)
+        : {};
+    for (const [ak, av] of Object.entries(rawAnswers)) {
+      if (ak && av !== undefined && av !== null) {
+        const safeVal = typeof av === 'object' ? JSON.stringify(av) : String(av);
+        templateVars[`answer.${ak}`] = safeVal;
+        templateVars[`answers.${ak}`] = safeVal;
+      }
+    }
 
     while (queue.length > 0) {
       if (executedStepsCount >= MAX_TOTAL_STEPS_PER_EXECUTION) {
@@ -1057,9 +1209,10 @@ export class WorkflowEngineService implements OnModuleDestroy {
         if (step.config?.respectBusinessHours === true) {
           scheduledAt = adjustToBusinessHours(
             scheduledAt,
-            tenantInfo.timezone,
-            tenantInfo.startHour,
-            tenantInfo.endHour,
+            effectiveBh.timezone,
+            effectiveBh.startHour,
+            effectiveBh.endHour,
+            effectiveBh.workDays,
           );
         }
 
@@ -1072,6 +1225,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
           stepType: 'delay',
           stepLabel: step.label || 'Jeda Waktu',
           status: 'waiting',
+          waitReason: 'delay',
           scheduledAt,
           inputSummary: {
             durationValue: step.config?.durationValue,
@@ -1501,6 +1655,15 @@ export class WorkflowEngineService implements OnModuleDestroy {
           const msgRaw = String(cfg.message ?? '').trim();
           const templateName = String(cfg.templateName ?? '').trim();
 
+          const blockedCheck = this.outboundThrottle
+            ? this.outboundThrottle.isContactBlockedForOutbound(contactRow)
+            : contactRow &&
+                (!contactRow.isActive ||
+                  contactRow.optInBroadcast === false ||
+                  contactRow.optOutAt !== null)
+              ? { blocked: true, reason: 'Kontak tidak aktif atau telah berhenti berlangganan (opt-out)' }
+              : { blocked: false };
+
           if (!phone) {
             await this.upsertStepStatus(tenantId, {
               executionId: execution.id,
@@ -1512,11 +1675,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
               executedAt: new Date(),
               outputSummary: { reason: 'Kontak tidak memiliki nomor WhatsApp' },
             });
-          } else if (
-            !bypassOptOut &&
-            contactRow &&
-            (!contactRow.isActive || contactRow.optInBroadcast === false || contactRow.optOutAt !== null)
-          ) {
+          } else if (!bypassOptOut && blockedCheck.blocked) {
             await this.upsertStepStatus(tenantId, {
               executionId: execution.id,
               workflowId: wf.id,
@@ -1527,48 +1686,272 @@ export class WorkflowEngineService implements OnModuleDestroy {
               executedAt: new Date(),
               durationMs: Date.now() - stepStartMs,
               outputSummary: {
-                reason: 'Kontak tidak aktif atau telah berhenti berlangganan (opt-out)',
+                reason:
+                  blockedCheck.reason ||
+                  'Kontak tidak aktif atau telah berhenti berlangganan (opt-out)',
               },
             });
             notes.push('Pesan WA dilewati (opt-out/nonaktif)');
           } else {
-            // Check rate limit; if temporarily full, reschedule persistently +60s
-            const rl = await this.checkWhatsappRateLimits(
-              tenantId,
-              execution.channelId,
-              execution.contactId,
-            );
-            if (!rl.allowed) {
-              const retryAt = new Date(Date.now() + 60_000);
-              const parkedSteps = [step, ...queue];
-              await this.upsertStepStatus(tenantId, {
-                executionId: execution.id,
-                workflowId: wf.id,
-                contactId: execution.contactId,
-                stepId,
-                stepType: 'send_whatsapp',
-                status: 'waiting',
-                scheduledAt: retryAt,
-                outputSummary: { reason: rl.reason },
-              });
-              await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-                await tx
-                  .update(workflowExecutions)
-                  .set({
+            // 1. Quiet Hours / Business Hours Window check (persistent park until opening time)
+            const respectQuietHours =
+              cfg.respectBusinessHours === true ||
+              (cfg.respectBusinessHours !== false && effectiveBh.enabled);
+            if (respectQuietHours) {
+              const now = new Date();
+              if (
+                !isWithinBusinessHours(
+                  now,
+                  effectiveBh.timezone,
+                  effectiveBh.startHour,
+                  effectiveBh.endHour,
+                  effectiveBh.workDays,
+                )
+              ) {
+                const nextOpenAt = adjustToBusinessHours(
+                  now,
+                  effectiveBh.timezone,
+                  effectiveBh.startHour,
+                  effectiveBh.endHour,
+                  effectiveBh.workDays,
+                );
+                const parkedSteps = [step, ...queue];
+                await this.upsertStepStatus(tenantId, {
+                  executionId: execution.id,
+                  workflowId: wf.id,
+                  contactId: execution.contactId,
+                  stepId,
+                  stepType: 'send_whatsapp',
+                  status: 'waiting',
+                  waitReason: 'quiet_hours',
+                  scheduledAt: nextOpenAt,
+                  outputSummary: {
+                    reason: 'Ditahan di luar jam operasional (Quiet Hours), dikirim otomatis saat buka.',
+                  },
+                });
+                await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                  await tx
+                    .update(workflowExecutions)
+                    .set({
+                      status: 'waiting',
+                      currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                      scheduledAt: nextOpenAt,
+                      lockedAt: null,
+                      lockedBy: null,
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(workflowExecutions.id, execution.id));
+                });
+                await this.enqueueExecutionResume(
+                  tenantId,
+                  execution.id,
+                  stepId,
+                  nextOpenAt,
+                  'delay',
+                );
+                return { status: 'waiting', handedOver };
+              }
+            }
+
+            // 2. Centralized anti-ban throttling (shares pacing queue & daily warmup quota with Broadcasts)
+            let channelIdForThrottle = execution.channelId;
+            if (this.outboundThrottle) {
+              let chRow: typeof waChannels.$inferSelect | null = null;
+              if (channelIdForThrottle) {
+                chRow = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                  const [c] = await tx
+                    .select()
+                    .from(waChannels)
+                    .where(eq(waChannels.id, channelIdForThrottle!))
+                    .limit(1);
+                  return c ?? null;
+                });
+              }
+              if (chRow) {
+                const slot = await this.outboundThrottle.reserveChannelSlot({
+                  tenantId,
+                  channelId: chRow.id,
+                  engineType: chRow.engineType,
+                  warmupDailyLimit: chRow.warmupDailyLimit,
+                  delayConfig: chRow.delayConfig,
+                  contactId: execution.contactId,
+                  contactCapPer5Min: CONTACT_RL_MAX_PER_5MIN,
+                });
+
+                if (!slot.allowed && slot.quotaExceeded) {
+                  const tomorrow = new Date(Date.now() + 24 * 60 * 60_000);
+                  const nextOpenTomorrow = adjustToBusinessHours(
+                    tomorrow,
+                    effectiveBh.timezone,
+                    effectiveBh.startHour,
+                    effectiveBh.endHour,
+                    effectiveBh.workDays,
+                  );
+                  const parkedSteps = [step, ...queue];
+                  await this.upsertStepStatus(tenantId, {
+                    executionId: execution.id,
+                    workflowId: wf.id,
+                    contactId: execution.contactId,
+                    stepId,
+                    stepType: 'send_whatsapp',
                     status: 'waiting',
-                    currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                    waitReason: 'daily_quota',
+                    scheduledAt: nextOpenTomorrow,
+                    outputSummary: { reason: slot.reason },
+                  });
+                  await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                    await tx
+                      .update(workflowExecutions)
+                      .set({
+                        status: 'waiting',
+                        currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                        scheduledAt: nextOpenTomorrow,
+                        lockedAt: null,
+                        lockedBy: null,
+                        updatedAt: new Date(),
+                      })
+                      .where(eq(workflowExecutions.id, execution.id));
+                  });
+                  await this.enqueueExecutionResume(
+                    tenantId,
+                    execution.id,
+                    stepId,
+                    nextOpenTomorrow,
+                    'rate_limit',
+                  );
+                  return { status: 'waiting', handedOver };
+                }
+
+                if (!slot.allowed || slot.waitMs > 1_500) {
+                  const retryAt = slot.nextSlotAt;
+                  const parkedSteps = [step, ...queue];
+                  await this.upsertStepStatus(tenantId, {
+                    executionId: execution.id,
+                    workflowId: wf.id,
+                    contactId: execution.contactId,
+                    stepId,
+                    stepType: 'send_whatsapp',
+                    status: 'waiting',
+                    waitReason: 'rate_limit',
                     scheduledAt: retryAt,
-                    lockedAt: null,
-                    lockedBy: null,
-                    updatedAt: new Date(),
-                  })
-                  .where(eq(workflowExecutions.id, execution.id));
-              });
-              await this.enqueueExecutionResume(tenantId, execution.id, stepId, retryAt, 'rate_limit');
-              return { status: 'waiting', handedOver };
+                    outputSummary: {
+                      reason:
+                        slot.reason ||
+                        'Antre jeda pengiriman aman terpusat (anti-ban bersama Broadcast).',
+                    },
+                  });
+                  await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                    await tx
+                      .update(workflowExecutions)
+                      .set({
+                        status: 'waiting',
+                        currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                        scheduledAt: retryAt,
+                        lockedAt: null,
+                        lockedBy: null,
+                        updatedAt: new Date(),
+                      })
+                      .where(eq(workflowExecutions.id, execution.id));
+                  });
+                  await this.enqueueExecutionResume(
+                    tenantId,
+                    execution.id,
+                    stepId,
+                    retryAt,
+                    'rate_limit',
+                  );
+                  return { status: 'waiting', handedOver };
+                }
+              } else {
+                const rl = await this.checkWhatsappRateLimits(
+                  tenantId,
+                  execution.channelId,
+                  execution.contactId,
+                );
+                if (!rl.allowed) {
+                  const retryAt = new Date(Date.now() + 60_000);
+                  const parkedSteps = [step, ...queue];
+                  await this.upsertStepStatus(tenantId, {
+                    executionId: execution.id,
+                    workflowId: wf.id,
+                    contactId: execution.contactId,
+                    stepId,
+                    stepType: 'send_whatsapp',
+                    status: 'waiting',
+                    waitReason: 'rate_limit',
+                    scheduledAt: retryAt,
+                    outputSummary: { reason: rl.reason },
+                  });
+                  await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                    await tx
+                      .update(workflowExecutions)
+                      .set({
+                        status: 'waiting',
+                        currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                        scheduledAt: retryAt,
+                        lockedAt: null,
+                        lockedBy: null,
+                        updatedAt: new Date(),
+                      })
+                      .where(eq(workflowExecutions.id, execution.id));
+                  });
+                  await this.enqueueExecutionResume(
+                    tenantId,
+                    execution.id,
+                    stepId,
+                    retryAt,
+                    'rate_limit',
+                  );
+                  return { status: 'waiting', handedOver };
+                }
+              }
+            } else {
+              const rl = await this.checkWhatsappRateLimits(
+                tenantId,
+                execution.channelId,
+                execution.contactId,
+              );
+              if (!rl.allowed) {
+                const retryAt = new Date(Date.now() + 60_000);
+                const parkedSteps = [step, ...queue];
+                await this.upsertStepStatus(tenantId, {
+                  executionId: execution.id,
+                  workflowId: wf.id,
+                  contactId: execution.contactId,
+                  stepId,
+                  stepType: 'send_whatsapp',
+                  status: 'waiting',
+                  waitReason: 'rate_limit',
+                  scheduledAt: retryAt,
+                  outputSummary: { reason: rl.reason },
+                });
+                await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+                  await tx
+                    .update(workflowExecutions)
+                    .set({
+                      status: 'waiting',
+                      currentStepPath: parkedSteps as unknown as Array<Record<string, unknown>>,
+                      scheduledAt: retryAt,
+                      lockedAt: null,
+                      lockedBy: null,
+                      updatedAt: new Date(),
+                    })
+                    .where(eq(workflowExecutions.id, execution.id));
+                });
+                await this.enqueueExecutionResume(
+                  tenantId,
+                  execution.id,
+                  stepId,
+                  retryAt,
+                  'rate_limit',
+                );
+                return { status: 'waiting', handedOver };
+              }
             }
 
             const renderedText = interpolateTemplate(msgRaw, templateVars);
+            let sentProviderMessageId: string | null = null;
+            let sentChannelId: string | null = channelIdForThrottle;
             if (sendMode === 'template' && templateName) {
               const templateVarsArr = Array.isArray(cfg.templateVariables)
                 ? cfg.templateVariables.map((v) => interpolateTemplate(String(v ?? ''), templateVars))
@@ -1578,7 +1961,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
                     .filter(Boolean)
                     .map((v) => interpolateTemplate(v, templateVars));
 
-              await this.channelRouter.sendMessage({
+              const sendOut = await this.channelRouter.sendMessage({
                 tenantId,
                 purpose: RoutingPurpose.CS_SUPPORT,
                 recipientPhone: phone,
@@ -1592,8 +1975,10 @@ export class WorkflowEngineService implements OnModuleDestroy {
                 },
                 idempotencyKey: `wf:${execution.id}:${stepId}`,
               });
+              sentProviderMessageId = sendOut?.result?.messageId ?? null;
+              sentChannelId = sendOut?.channel?.id ?? sentChannelId;
             } else if (renderedText) {
-              await this.channelRouter.sendMessage({
+              const sendOut = await this.channelRouter.sendMessage({
                 tenantId,
                 purpose: RoutingPurpose.CS_SUPPORT,
                 recipientPhone: phone,
@@ -1601,6 +1986,16 @@ export class WorkflowEngineService implements OnModuleDestroy {
                 text: renderedText,
                 idempotencyKey: `wf:${execution.id}:${stepId}`,
               });
+              sentProviderMessageId = sendOut?.result?.messageId ?? null;
+              sentChannelId = sendOut?.channel?.id ?? sentChannelId;
+            }
+
+            if (this.outboundThrottle && sentChannelId) {
+              await this.outboundThrottle.recordChannelSend(
+                tenantId,
+                sentChannelId,
+                execution.contactId,
+              );
             }
 
             await this.upsertStepStatus(tenantId, {
@@ -1610,6 +2005,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
               stepId,
               stepType: 'send_whatsapp',
               status: 'executed',
+              providerMessageId: sentProviderMessageId,
               executedAt: new Date(),
               durationMs: Date.now() - stepStartMs,
               outputSummary: {
@@ -1635,28 +2031,42 @@ export class WorkflowEngineService implements OnModuleDestroy {
             });
           } else {
             const secretHeaders = this.decryptWorkflowHeaders(wf.encryptedSecrets);
+            const webhookBody = JSON.stringify({
+              workflowId: wf.id,
+              workflowName: wf.name,
+              executionId: execution.id,
+              stepId,
+              tenantId,
+              conversationId: execution.conversationId,
+              contactId: execution.contactId,
+              phone,
+              triggerType: execution.triggerType,
+              payload: execution.triggerPayload,
+            });
+            const signingKey =
+              secretHeaders['X-Webhook-Secret'] ||
+              secretHeaders['x-webhook-secret'] ||
+              Object.values(secretHeaders)[0];
+            const signatureHeader: Record<string, string> = signingKey
+              ? {
+                  'X-CRM-Signature-256': `sha256=${createHmac('sha256', signingKey)
+                    .update(webhookBody)
+                    .digest('hex')}`,
+                }
+              : {};
             const res = await safeOutboundFetch(url, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 'X-Idempotency-Key': `wf:${execution.id}:${stepId}`,
                 ...secretHeaders,
+                ...signatureHeader,
               },
-              body: JSON.stringify({
-                workflowId: wf.id,
-                workflowName: wf.name,
-                executionId: execution.id,
-                stepId,
-                tenantId,
-                conversationId: execution.conversationId,
-                contactId: execution.contactId,
-                phone,
-                triggerType: execution.triggerType,
-                payload: execution.triggerPayload,
-              }),
+              body: webhookBody,
               timeoutMs: 8000,
               maxRedirects: 2,
             });
+            const bodySnippet = await readBoundedResponseText(res, 2048).catch(() => '');
             if (res.ok) {
               await this.upsertStepStatus(tenantId, {
                 executionId: execution.id,
@@ -1681,7 +2091,7 @@ export class WorkflowEngineService implements OnModuleDestroy {
                 status: 'failed',
                 executedAt: new Date(),
                 durationMs: Date.now() - stepStartMs,
-                errorMessage: `Webhook merespons HTTP ${res.status}`,
+                errorMessage: `Webhook merespons HTTP ${res.status}${bodySnippet ? `: ${bodySnippet.slice(0, 180)}` : ''}`,
                 outputSummary: { httpStatus: res.status },
               });
               notes.push(`Webhook merespons HTTP ${res.status}`);
@@ -1778,8 +2188,10 @@ export class WorkflowEngineService implements OnModuleDestroy {
     orderId?: string | null;
     excludeExecutionId?: string;
   }): Promise<number> {
-    const targetConditionType =
-      params.eventType === 'contact_replied'
+    const isGlobalOptOut = params.eventType === 'opt_out';
+    const targetConditionType = isGlobalOptOut
+      ? 'on_opt_out'
+      : params.eventType === 'contact_replied'
         ? 'on_contact_reply'
         : params.eventType === 'order_paid'
           ? 'on_order_paid'
@@ -1787,8 +2199,9 @@ export class WorkflowEngineService implements OnModuleDestroy {
             ? 'on_tag_added'
             : 'on_handover';
 
-    const reasonText =
-      params.eventType === 'contact_replied'
+    const reasonText = isGlobalOptOut
+      ? 'Berhenti otomatis: kontak telah berhenti berlangganan (Opt-Out).'
+      : params.eventType === 'contact_replied'
         ? 'Berhenti otomatis: pelanggan sudah membalas chat.'
         : params.eventType === 'order_paid'
           ? 'Berhenti otomatis: pesanan sudah dibayar lunas.'
@@ -1799,6 +2212,19 @@ export class WorkflowEngineService implements OnModuleDestroy {
     const exitedList: Array<{ id: string; pendingStepId?: string }> = [];
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+      if (isGlobalOptOut) {
+        await tx
+          .update(conversations)
+          .set({ followUpStatus: 'none', followUpDueAt: null, updatedAt: new Date() })
+          .where(
+            and(
+              eq(conversations.contactId, params.contactId),
+              eq(conversations.followUpStatus, 'pending'),
+            ),
+          )
+          .catch(() => undefined);
+      }
+
       const activeExecs = await tx
         .select({
           exec: workflowExecutions,
@@ -1819,13 +2245,24 @@ export class WorkflowEngineService implements OnModuleDestroy {
           ? row.exitConditions
           : []) as WorkflowExitCondition[];
 
-        const matched = conditions.some((c) => {
-          if (c.type !== targetConditionType) return false;
-          if (targetConditionType === 'on_tag_added' && c.tag?.trim()) {
-            return c.tag.trim().toLowerCase() === String(params.tag ?? '').trim().toLowerCase();
-          }
-          return true;
-        });
+        const matched = isGlobalOptOut
+          ? true
+          : conditions.some((c) => {
+              if (c.type !== targetConditionType) return false;
+              if (targetConditionType === 'on_tag_added' && c.tag?.trim()) {
+                return c.tag.trim().toLowerCase() === String(params.tag ?? '').trim().toLowerCase();
+              }
+              if (targetConditionType === 'on_order_paid' && params.orderId) {
+                const boundOrderId =
+                  typeof row.exec.triggerPayload?.orderId === 'string'
+                    ? row.exec.triggerPayload.orderId
+                    : null;
+                if (boundOrderId && boundOrderId !== params.orderId) {
+                  return false;
+                }
+              }
+              return true;
+            });
 
         if (!matched) continue;
 
@@ -2010,17 +2447,233 @@ export class WorkflowEngineService implements OnModuleDestroy {
   }
 
   async getExecutionSteps(tenantId: string, workflowId: string, executionId: string) {
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx
-        .select()
-        .from(workflowExecutionSteps)
-        .where(
-          and(
-            eq(workflowExecutionSteps.workflowId, workflowId),
-            eq(workflowExecutionSteps.executionId, executionId),
-          ),
-        )
-        .orderBy(workflowExecutionSteps.createdAt);
-    });
+    try {
+      return await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        return tx
+          .select()
+          .from(workflowExecutionSteps)
+          .where(
+            and(
+              eq(workflowExecutionSteps.workflowId, workflowId),
+              eq(workflowExecutionSteps.executionId, executionId),
+            ),
+          )
+          .orderBy(workflowExecutionSteps.createdAt);
+      });
+    } catch {
+      return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        return tx
+          .select({
+            id: workflowExecutionSteps.id,
+            executionId: workflowExecutionSteps.executionId,
+            stepId: workflowExecutionSteps.stepId,
+            stepType: workflowExecutionSteps.stepType,
+            stepLabel: workflowExecutionSteps.stepLabel,
+            status: workflowExecutionSteps.status,
+            scheduledAt: workflowExecutionSteps.scheduledAt,
+            executedAt: workflowExecutionSteps.executedAt,
+            durationMs: workflowExecutionSteps.durationMs,
+            inputSummary: workflowExecutionSteps.inputSummary,
+            outputSummary: workflowExecutionSteps.outputSummary,
+            errorMessage: workflowExecutionSteps.errorMessage,
+            createdAt: workflowExecutionSteps.createdAt,
+          })
+          .from(workflowExecutionSteps)
+          .where(
+            and(
+              eq(workflowExecutionSteps.workflowId, workflowId),
+              eq(workflowExecutionSteps.executionId, executionId),
+            ),
+          )
+          .orderBy(workflowExecutionSteps.createdAt);
+      });
+    }
+  }
+
+  async getBatchWorkflowStats(tenantId: string): Promise<
+    Map<
+      string,
+      {
+        totalEnrolled: number;
+        activeWaiting: number;
+        goalExitedCount: number;
+        failedCount: number;
+        conversionRatePct: number;
+      }
+    >
+  > {
+    const out = new Map<
+      string,
+      {
+        totalEnrolled: number;
+        activeWaiting: number;
+        goalExitedCount: number;
+        failedCount: number;
+        conversionRatePct: number;
+      }
+    >();
+    try {
+      const rows = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        return tx
+          .select({
+            workflowId: workflowExecutions.workflowId,
+            total: sql<number>`count(*)::int`,
+            activeWaiting: sql<number>`count(*) filter (where ${workflowExecutions.status} in ('queued','waiting','running'))::int`,
+            goalExited: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'exited' and coalesce(${workflowExecutions.exitReason}, '') not ilike '%opt-out%')::int`,
+            failed: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'failed')::int`,
+          })
+          .from(workflowExecutions)
+          .groupBy(workflowExecutions.workflowId);
+      });
+      for (const r of rows) {
+        const total = Number(r.total ?? 0);
+        const goal = Number(r.goalExited ?? 0);
+        out.set(r.workflowId, {
+          totalEnrolled: total,
+          activeWaiting: Number(r.activeWaiting ?? 0),
+          goalExitedCount: goal,
+          failedCount: Number(r.failed ?? 0),
+          conversionRatePct: total > 0 ? Math.round((goal / total) * 1000) / 10 : 0,
+        });
+      }
+    } catch {
+      // Safe fallback when table/columns missing
+    }
+    return out;
+  }
+
+  async getWorkflowAnalytics(tenantId: string, workflowId: string) {
+    const empty = {
+      totalEnrolled: 0,
+      activeWaiting: 0,
+      completed: 0,
+      goalExited: 0,
+      optOutExited: 0,
+      failed: 0,
+      cancelled: 0,
+      conversionRatePct: 0,
+      optOutRatePct: 0,
+      failureRatePct: 0,
+      messagesSent: 0,
+      messagesSkipped: 0,
+      messagesDeferredQuietHours: 0,
+      messagesDeferredThrottle: 0,
+      stepFunnel: [] as Array<{
+        stepId: string;
+        stepType: string;
+        stepLabel: string;
+        totalReached: number;
+        executed: number;
+        waiting: number;
+        skipped: number;
+        failed: number;
+        exited: number;
+      }>,
+    };
+
+    try {
+      return await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const [summary] = await tx
+          .select({
+            totalEnrolled: sql<number>`count(*)::int`,
+            activeWaiting: sql<number>`count(*) filter (where ${workflowExecutions.status} in ('queued','waiting','running'))::int`,
+            completed: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'completed')::int`,
+            optOutExited: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'exited' and coalesce(${workflowExecutions.exitReason}, '') ilike '%opt-out%')::int`,
+            goalExited: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'exited' and coalesce(${workflowExecutions.exitReason}, '') not ilike '%opt-out%')::int`,
+            failed: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'failed')::int`,
+            cancelled: sql<number>`count(*) filter (where ${workflowExecutions.status} = 'cancelled')::int`,
+          })
+          .from(workflowExecutions)
+          .where(eq(workflowExecutions.workflowId, workflowId));
+
+        let msgStats = {
+          messagesSent: 0,
+          messagesSkipped: 0,
+          messagesDeferredQuietHours: 0,
+          messagesDeferredThrottle: 0,
+        };
+        try {
+          const [m] = await tx
+            .select({
+              messagesSent: sql<number>`count(*) filter (where ${workflowExecutionSteps.stepType} = 'send_whatsapp' and ${workflowExecutionSteps.status} = 'executed')::int`,
+              messagesSkipped: sql<number>`count(*) filter (where ${workflowExecutionSteps.stepType} = 'send_whatsapp' and ${workflowExecutionSteps.status} = 'skipped')::int`,
+              messagesDeferredQuietHours: sql<number>`count(*) filter (where ${workflowExecutionSteps.waitReason} = 'quiet_hours')::int`,
+              messagesDeferredThrottle: sql<number>`count(*) filter (where ${workflowExecutionSteps.waitReason} in ('rate_limit','daily_quota'))::int`,
+            })
+            .from(workflowExecutionSteps)
+            .where(eq(workflowExecutionSteps.workflowId, workflowId));
+          if (m) {
+            msgStats = {
+              messagesSent: Number(m.messagesSent ?? 0),
+              messagesSkipped: Number(m.messagesSkipped ?? 0),
+              messagesDeferredQuietHours: Number(m.messagesDeferredQuietHours ?? 0),
+              messagesDeferredThrottle: Number(m.messagesDeferredThrottle ?? 0),
+            };
+          }
+        } catch {
+          // Fallback if migration 0037 columns aren't applied yet
+          const [m] = await tx
+            .select({
+              messagesSent: sql<number>`count(*) filter (where ${workflowExecutionSteps.stepType} = 'send_whatsapp' and ${workflowExecutionSteps.status} = 'executed')::int`,
+              messagesSkipped: sql<number>`count(*) filter (where ${workflowExecutionSteps.stepType} = 'send_whatsapp' and ${workflowExecutionSteps.status} = 'skipped')::int`,
+            })
+            .from(workflowExecutionSteps)
+            .where(eq(workflowExecutionSteps.workflowId, workflowId));
+          if (m) {
+            msgStats.messagesSent = Number(m.messagesSent ?? 0);
+            msgStats.messagesSkipped = Number(m.messagesSkipped ?? 0);
+          }
+        }
+
+        const funnelRows = await tx
+          .select({
+            stepId: workflowExecutionSteps.stepId,
+            stepType: workflowExecutionSteps.stepType,
+            stepLabel: sql<string>`max(coalesce(${workflowExecutionSteps.stepLabel}, ${workflowExecutionSteps.stepType}))`,
+            totalReached: sql<number>`count(*)::int`,
+            executed: sql<number>`count(*) filter (where ${workflowExecutionSteps.status} = 'executed')::int`,
+            waiting: sql<number>`count(*) filter (where ${workflowExecutionSteps.status} = 'waiting')::int`,
+            skipped: sql<number>`count(*) filter (where ${workflowExecutionSteps.status} = 'skipped')::int`,
+            failed: sql<number>`count(*) filter (where ${workflowExecutionSteps.status} = 'failed')::int`,
+            exited: sql<number>`count(*) filter (where ${workflowExecutionSteps.status} = 'exited')::int`,
+          })
+          .from(workflowExecutionSteps)
+          .where(eq(workflowExecutionSteps.workflowId, workflowId))
+          .groupBy(workflowExecutionSteps.stepId, workflowExecutionSteps.stepType)
+          .limit(40);
+
+        const total = Number(summary?.totalEnrolled ?? 0);
+        const goalExited = Number(summary?.goalExited ?? 0);
+        const optOutExited = Number(summary?.optOutExited ?? 0);
+        const failed = Number(summary?.failed ?? 0);
+
+        return {
+          totalEnrolled: total,
+          activeWaiting: Number(summary?.activeWaiting ?? 0),
+          completed: Number(summary?.completed ?? 0),
+          goalExited,
+          optOutExited,
+          failed,
+          cancelled: Number(summary?.cancelled ?? 0),
+          conversionRatePct: total > 0 ? Math.round((goalExited / total) * 1000) / 10 : 0,
+          optOutRatePct: total > 0 ? Math.round((optOutExited / total) * 1000) / 10 : 0,
+          failureRatePct: total > 0 ? Math.round((failed / total) * 1000) / 10 : 0,
+          ...msgStats,
+          stepFunnel: funnelRows.map((r) => ({
+            stepId: r.stepId,
+            stepType: r.stepType,
+            stepLabel: r.stepLabel || r.stepType,
+            totalReached: Number(r.totalReached ?? 0),
+            executed: Number(r.executed ?? 0),
+            waiting: Number(r.waiting ?? 0),
+            skipped: Number(r.skipped ?? 0),
+            failed: Number(r.failed ?? 0),
+            exited: Number(r.exited ?? 0),
+          })),
+        };
+      });
+    } catch {
+      return empty;
+    }
   }
 }

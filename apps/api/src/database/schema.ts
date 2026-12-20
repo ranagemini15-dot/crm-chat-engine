@@ -484,6 +484,16 @@ export const waFlows = pgTable('wa_flows', {
   botId: uuid('bot_id').references(() => botConfigs.id, { onDelete: 'set null' }),
   mode: varchar('mode', { length: 32 }).notNull().default('conversational'),
   metaFlowId: varchar('meta_flow_id', { length: 120 }),
+  flowJson: jsonb('flow_json').$type<Record<string, unknown> | null>(),
+  metaStatus: varchar('meta_status', { length: 24 }).notNull().default('DRAFT'),
+  metaCategories: text('meta_categories').array().notNull().default(['OTHER']),
+  dataApiVersion: varchar('data_api_version', { length: 16 }).notNull().default('3.0'),
+  metaValidationErrors: jsonb('meta_validation_errors')
+    .$type<Array<Record<string, unknown>>>()
+    .notNull()
+    .default([]),
+  metaPreviewUrl: text('meta_preview_url'),
+  metaSyncedAt: timestamp('meta_synced_at', { withTimezone: true }),
   steps: jsonb('steps').$type<WaFlowStep[]>().notNull().default([]),
   completionMessage: text('completion_message')
     .notNull()
@@ -515,7 +525,32 @@ export const waFlowSubmissions = pgTable('wa_flow_submissions', {
   answers: jsonb('answers').$type<Record<string, unknown>>().notNull().default({}),
   dealId: uuid('deal_id').references(() => salesDeals.id, { onDelete: 'set null' }),
   status: varchar('status', { length: 32 }).notNull().default('completed'),
+  waMessageId: varchar('wa_message_id', { length: 160 }),
+  flowToken: varchar('flow_token', { length: 200 }),
+  source: varchar('source', { length: 24 }).notNull().default('conversational'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const waFlowMetaConfigs = pgTable('wa_flow_meta_configs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  wabaId: varchar('waba_id', { length: 100 }),
+  phoneNumberId: varchar('phone_number_id', { length: 100 }),
+  graphApiVersion: varchar('graph_api_version', { length: 16 }).notNull().default('v21.0'),
+  endpointToken: varchar('endpoint_token', { length: 96 }).notNull().unique(),
+  encryptedAccessToken: text('encrypted_access_token'),
+  encryptedAppSecret: text('encrypted_app_secret'),
+  encryptedPrivateKey: text('encrypted_private_key'),
+  encryptedPrivateKeyPassphrase: text('encrypted_private_key_passphrase'),
+  publicKeyPem: text('public_key_pem'),
+  publicKeyUploadedAt: timestamp('public_key_uploaded_at', { withTimezone: true }),
+  lastPingAt: timestamp('last_ping_at', { withTimezone: true }),
+  isEnabled: boolean('is_enabled').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const ctwaCampaigns = pgTable('ctwa_campaigns', {
@@ -659,14 +694,23 @@ export interface WorkflowActionStep {
 }
 
 export interface WorkflowExitCondition {
-  type: 'on_contact_reply' | 'on_order_paid' | 'on_tag_added' | 'on_handover';
+  type: 'on_contact_reply' | 'on_order_paid' | 'on_tag_added' | 'on_handover' | 'on_opt_out';
   tag?: string;
+}
+
+export interface WorkflowQuietHoursSettings {
+  enabled?: boolean;
+  useTenantHours?: boolean;
+  startHour?: number;
+  endHour?: number;
+  workDays?: number[];
 }
 
 export interface WorkflowSettings {
   allowReEntry?: boolean;
   reEntryCooldownMinutes?: number;
   maxExecutionsPerContact?: number;
+  quietHours?: WorkflowQuietHoursSettings;
 }
 
 export const automationWorkflows = pgTable('automation_workflows', {
@@ -755,6 +799,8 @@ export const workflowExecutionSteps = pgTable('workflow_execution_steps', {
   stepLabel: varchar('step_label', { length: 160 }),
   idempotencyKey: varchar('idempotency_key', { length: 200 }).notNull(),
   status: varchar('status', { length: 24 }).notNull().default('waiting'),
+  waitReason: varchar('wait_reason', { length: 40 }),
+  providerMessageId: varchar('provider_message_id', { length: 128 }),
   scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
   executedAt: timestamp('executed_at', { withTimezone: true }),
   durationMs: integer('duration_ms'),

@@ -15,14 +15,17 @@ import {
 import { DatabaseService } from '../../database/database.service';
 import { broadcastCampaigns, broadcastLogs, contacts, waChannels } from '../../database/schema';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import {
+  OUTBOUND_BLACKLIST_TAGS,
+  OutboundThrottleService,
+} from '../messaging/outbound-throttle.service';
 import { RedisService } from '../redis/redis.service';
 import type { BroadcastJobData } from './broadcasts.service';
 import { computeCampaignFinalStatus } from './campaign-status.util';
 import { renderBroadcastMessage } from './spintax.util';
 
 const IDEM_SENT_TTL_SEC = 86400; // 24 jam
-const DAILY_QUOTA_TTL_SEC = 172800; // 48 jam
-const BLACKLIST_TAGS = new Set(['blacklist', 'unsubscribed', 'opt-out', 'opt_out', 'dnd']);
+const BLACKLIST_TAGS = OUTBOUND_BLACKLIST_TAGS;
 
 @Injectable()
 export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
@@ -32,6 +35,7 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
     private readonly configService: ConfigService,
     private readonly databaseService: DatabaseService,
     private readonly channelRouter: ChannelRouterService,
+    private readonly outboundThrottle: OutboundThrottleService,
     private readonly redisService: RedisService,
     private readonly logger: PinoLogger,
   ) {
@@ -188,55 +192,9 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    // 4. Check daily warmup quota & apply distributed pacing BEFORE sending
-    const todayKey = new Date().toISOString().slice(0, 10);
+    // 4. Check shared daily warmup quota & reserve distributed pacing slot BEFORE sending
     if (preferredChannel) {
       const isBaileys = preferredChannel.engineType === EngineType.WHATSAPP_BAILEYS;
-      const dailyLimit =
-        preferredChannel.warmupDailyLimit ?? (isBaileys ? 100 : 1000);
-      const dailyKey = `bc:daily:${data.tenantId}:${preferredChannel.id}:${todayKey}`;
-
-      const currentCountRaw = await this.redisService.client.get(dailyKey).catch(() => null);
-      const currentCount = currentCountRaw ? Number(currentCountRaw) : 0;
-
-      if (dailyLimit > 0 && currentCount >= dailyLimit) {
-        await this.redisService.client.del(sentIdemKey).catch(() => undefined);
-        await this.markLogResult(
-          data.tenantId,
-          data.campaignId,
-          data.logId,
-          BroadcastLogStatus.FAILED,
-          `Batas pengiriman harian nomor pengirim (${dailyLimit} pesan/hari) telah tercapai untuk mencegah blokir. Lanjutkan besok atau gunakan nomor lain.`,
-        );
-        return;
-      }
-
-      const minDelay = isBaileys
-        ? Math.max(
-            10000,
-            preferredChannel.delayConfig?.minDelayMs ??
-              campaign.throttleConfig?.minDelayMs ??
-              15000,
-          )
-        : Math.max(
-            300,
-            preferredChannel.delayConfig?.minDelayMs ??
-              campaign.throttleConfig?.minDelayMs ??
-              300,
-          );
-      const maxDelay = isBaileys
-        ? Math.max(
-            minDelay + 5000,
-            preferredChannel.delayConfig?.maxDelayMs ??
-              campaign.throttleConfig?.maxDelayMs ??
-              45000,
-          )
-        : Math.max(
-            minDelay,
-            preferredChannel.delayConfig?.maxDelayMs ??
-              campaign.throttleConfig?.maxDelayMs ??
-              1000,
-          );
       const pauseEvery =
         preferredChannel.delayConfig?.restEveryCount ??
         campaign.throttleConfig?.batchPauseEvery ??
@@ -245,15 +203,39 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
         preferredChannel.delayConfig?.restDurationMs ??
         campaign.throttleConfig?.batchPauseMs ??
         60000;
-
-      const jitter =
-        minDelay + Math.floor(Math.random() * Math.max(1, maxDelay - minDelay + 1));
       const extraPause =
         isBaileys && data.indexInBatch > 0 && data.indexInBatch % pauseEvery === 0
           ? pauseMs
           : 0;
 
-      await this.waitDistributedPacingSlot(preferredChannel.id, jitter + extraPause);
+      const slot = await this.outboundThrottle.reserveChannelSlot({
+        tenantId: data.tenantId,
+        channelId: preferredChannel.id,
+        engineType: preferredChannel.engineType,
+        warmupDailyLimit: preferredChannel.warmupDailyLimit,
+        delayConfig: preferredChannel.delayConfig,
+        fallbackMinDelayMs: campaign.throttleConfig?.minDelayMs,
+        fallbackMaxDelayMs: campaign.throttleConfig?.maxDelayMs,
+        extraPauseMs: extraPause,
+      });
+
+      if (!slot.allowed && slot.quotaExceeded) {
+        await this.redisService.client.del(sentIdemKey).catch(() => undefined);
+        await this.markLogResult(
+          data.tenantId,
+          data.campaignId,
+          data.logId,
+          BroadcastLogStatus.FAILED,
+          slot.reason ||
+            'Batas pengiriman harian nomor pengirim telah tercapai untuk mencegah blokir. Lanjutkan besok atau gunakan nomor lain.',
+        );
+        return;
+      }
+
+      const waitMs = Math.min(Math.max(0, slot.waitMs), 85000);
+      if (waitMs > 0) {
+        await this.sleep(waitMs);
+      }
 
       // Re-check paused/cancelled state after waiting in pacing slot
       const postWaitState = await this.redisService.client
@@ -290,6 +272,7 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
         ctas,
         ctaFallbackMode,
         broadcastLogId: data.logId,
+        idempotencyKey: `bc:${data.campaignId}:${data.logId}`,
         media: media
           ? {
               base64: media.base64,
@@ -300,13 +283,7 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
           : undefined,
       });
 
-      const usedDailyKey = `bc:daily:${data.tenantId}:${channel.id}:${todayKey}`;
-      await this.redisService.client
-        .multi()
-        .incr(usedDailyKey)
-        .expire(usedDailyKey, DAILY_QUOTA_TTL_SEC)
-        .exec()
-        .catch(() => undefined);
+      await this.outboundThrottle.recordChannelSend(data.tenantId, channel.id, data.contactId);
 
       await this.markLogResult(
         data.tenantId,
@@ -328,28 +305,6 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
         BroadcastLogStatus.FAILED,
         reason,
       );
-    }
-  }
-
-  private async waitDistributedPacingSlot(channelId: string, spacingMs: number): Promise<void> {
-    const paceKey = `bc:pace:${channelId}`;
-    const safeSpacing = Math.max(0, Math.min(spacingMs, 90000));
-    if (safeSpacing === 0) return;
-
-    try {
-      const now = Date.now();
-      const rawNext = await this.redisService.client.get(paceKey);
-      const currentNext = rawNext ? Number(rawNext) : 0;
-      const scheduledAt = Math.max(now, currentNext);
-      const newNext = scheduledAt + safeSpacing;
-      await this.redisService.client.set(paceKey, String(newNext), 'EX', 300);
-
-      const waitMs = Math.min(Math.max(0, scheduledAt - now), 85000);
-      if (waitMs > 0) {
-        await this.sleep(waitMs);
-      }
-    } catch {
-      await this.sleep(Math.min(safeSpacing, 15000));
     }
   }
 
