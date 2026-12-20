@@ -27,6 +27,10 @@ export function renderSpintax(template: string, rng: () => number = Math.random)
 
 function resolveVariableValue(path: string, contact: ContactTemplateVariables): string {
   const attrs = contact.custom_attributes ?? {};
+  const nestedCustom =
+    attrs.customFields && typeof attrs.customFields === 'object'
+      ? (attrs.customFields as Record<string, unknown>)
+      : {};
 
   if (path === 'name') {
     return typeof contact.name === 'string' ? contact.name.trim() : '';
@@ -35,24 +39,49 @@ function resolveVariableValue(path: string, contact: ContactTemplateVariables): 
     return typeof contact.phone === 'string' ? contact.phone.trim() : '';
   }
   if (path === 'company') {
-    const val = contact.company ?? attrs.company ?? attrs.companyName ?? attrs.perusahaan;
+    const val =
+      contact.company ??
+      attrs.company ??
+      attrs.companyName ??
+      attrs.perusahaan ??
+      nestedCustom.company ??
+      nestedCustom.perusahaan;
     return val !== undefined && val !== null ? String(val).trim() : '';
   }
   if (path === 'city') {
-    const val = contact.city ?? attrs.city ?? attrs.kota;
+    const val =
+      contact.city ??
+      attrs.city ??
+      attrs.kota ??
+      attrs.region ??
+      nestedCustom.city ??
+      nestedCustom.kota;
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path === 'region') {
+    const val = attrs.region ?? nestedCustom.region ?? contact.city ?? attrs.city;
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path === 'address') {
+    const val = attrs.address ?? nestedCustom.address ?? attrs.alamat;
     return val !== undefined && val !== null ? String(val).trim() : '';
   }
   if (path === 'email') {
-    const val = contact.email ?? attrs.email;
+    const val = contact.email ?? attrs.email ?? nestedCustom.email;
     return val !== undefined && val !== null ? String(val).trim() : '';
   }
   if (path.startsWith('custom_attributes.')) {
     const key = path.slice('custom_attributes.'.length);
-    const val = attrs[key];
+    const val = nestedCustom[key] ?? attrs[key];
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path.startsWith('customFields.')) {
+    const key = path.slice('customFields.'.length);
+    const val = nestedCustom[key] ?? attrs[key];
     return val !== undefined && val !== null ? String(val).trim() : '';
   }
 
-  const directVal = attrs[path];
+  const directVal = nestedCustom[path] ?? attrs[path];
   return directVal !== undefined && directVal !== null ? String(directVal).trim() : '';
 }
 

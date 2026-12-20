@@ -1,6 +1,8 @@
 import { Module } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto.service';
 import { ExternalApiModule } from '../external-api/external-api.module';
+import { ContactJobsService } from './contact-jobs.service';
+import { ContactJobsWorker } from './contact-jobs.worker';
 import { ContactsController } from './contacts.controller';
 import { CommerceController } from './commerce.controller';
 import { CtwaPublicController } from './ctwa-public.controller';
@@ -34,6 +36,7 @@ import { WidgetPublicController } from './widget-public.controller';
     LoyaltyController,
     SuperAdminController,
   ],
-  providers: [CryptoService],
+  providers: [CryptoService, ContactJobsService, ContactJobsWorker],
+  exports: [ContactJobsService],
 })
 export class CrmModule {}

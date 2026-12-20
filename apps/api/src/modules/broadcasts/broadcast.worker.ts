@@ -22,6 +22,7 @@ import { renderBroadcastMessage } from './spintax.util';
 
 const IDEM_SENT_TTL_SEC = 86400; // 24 jam
 const DAILY_QUOTA_TTL_SEC = 172800; // 48 jam
+const BLACKLIST_TAGS = new Set(['blacklist', 'unsubscribed', 'opt-out', 'opt_out', 'dnd']);
 
 @Injectable()
 export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
@@ -67,8 +68,8 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    // 2. Load campaign + log status from DB
-    const { campaign, logRow, preferredChannel } =
+    // 2. Load campaign + log status + fresh contact compliance status from DB
+    const { campaign, logRow, preferredChannel, freshContact } =
       await this.databaseService.runInTenantTransaction(data.tenantId, async (tx) => {
         const [camp] = await tx
           .select()
@@ -92,7 +93,35 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
           channelRow = ch;
         }
 
-        return { campaign: camp, logRow: log, preferredChannel: channelRow };
+        let contactRow:
+          | {
+              optInBroadcast: boolean;
+              isActive: boolean;
+              deletedAt: Date | null;
+              tags: string[];
+              name: string | null;
+              email: string | null;
+              metadata: Record<string, unknown>;
+            }
+          | undefined;
+        if (data.contactId) {
+          const [c] = await tx
+            .select({
+              optInBroadcast: contacts.optInBroadcast,
+              isActive: contacts.isActive,
+              deletedAt: contacts.deletedAt,
+              tags: contacts.tags,
+              name: contacts.name,
+              email: contacts.email,
+              metadata: contacts.metadata,
+            })
+            .from(contacts)
+            .where(eq(contacts.id, data.contactId))
+            .limit(1);
+          contactRow = c;
+        }
+
+        return { campaign: camp, logRow: log, preferredChannel: channelRow, freshContact: contactRow };
       });
 
     if (!campaign || !logRow) {
@@ -109,6 +138,28 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
     // Ensure log is still pending (never double-send already sent/cancelled items)
     if (logRow.status !== BroadcastLogStatus.PENDING) {
       return;
+    }
+
+    // Real-time Opt-Out / Blacklist / Inactive guard right before sending
+    if (freshContact) {
+      const isBlacklisted = (freshContact.tags ?? []).some((t) =>
+        BLACKLIST_TAGS.has(t.trim().toLowerCase()),
+      );
+      if (
+        freshContact.deletedAt !== null ||
+        !freshContact.isActive ||
+        !freshContact.optInBroadcast ||
+        isBlacklisted
+      ) {
+        await this.markLogResult(
+          data.tenantId,
+          data.campaignId,
+          data.logId,
+          BroadcastLogStatus.FAILED,
+          'Dilewati otomatis: kontak telah berhenti berlangganan (Opt-Out), nonaktif, atau masuk daftar blokir.',
+        );
+        return;
+      }
     }
 
     // 3. Per-recipient idempotency lock in Redis
@@ -214,11 +265,12 @@ export class BroadcastWorker implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // 5. Render personalized message with fallback support
+    // 5. Render personalized message with fallback support (including email & customFields)
     const renderedText = renderBroadcastMessage(campaign.templateContent, {
-      name: data.contactName,
+      name: freshContact?.name ?? data.contactName,
       phone: data.phone,
-      custom_attributes: data.contactMetadata,
+      email: freshContact?.email ?? null,
+      custom_attributes: freshContact?.metadata ?? data.contactMetadata,
     });
 
     const ctas = (campaign.ctaPayload?.ctas as CtaAction[] | undefined) ?? undefined;

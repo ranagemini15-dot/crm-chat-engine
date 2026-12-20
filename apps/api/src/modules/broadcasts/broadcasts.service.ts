@@ -11,10 +11,19 @@ import { and, desc, eq, ilike, inArray, isNull, or, sql, type SQL } from 'drizzl
 import {
   BroadcastLogStatus,
   CampaignStatus,
+  normalizePhoneE164,
   QUEUE_OUTBOUND_BROADCAST,
 } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { broadcastCampaigns, broadcastLogs, contacts, salesDeals } from '../../database/schema';
+import {
+  broadcastCampaigns,
+  broadcastLogs,
+  contacts,
+  contactSegments,
+  salesDeals,
+  type SegmentRuleDef,
+} from '../../database/schema';
+import { buildBlacklistTagExistsSql, buildSegmentWhereSql } from '../crm/contacts-query.helper';
 import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
 import { RedisService } from '../redis/redis.service';
 import {
@@ -60,7 +69,8 @@ interface LogCursorPayload {
 }
 
 function normalizePhone(raw: string): string {
-  return raw.replace(/\D/g, '').replace(/^0/, '62');
+  const res = normalizePhoneE164(raw);
+  return res.normalized || raw.replace(/\D/g, '').replace(/^0/, '62');
 }
 
 function hasExcludedTag(tags?: string[] | null): boolean {
@@ -319,6 +329,54 @@ export class BroadcastsService implements OnModuleDestroy {
       const matched = activeOptIn.filter((c) => dealContactIds.has(c.id));
       return {
         targets: matched.map(mapContact),
+        excludedOptOutCount: globalExcludedTagCount,
+      };
+    }
+
+    if (targetFilter.mode === 'segment' && targetFilter.segmentId) {
+      const [seg] = await tx
+        .select()
+        .from(contactSegments)
+        .where(
+          and(
+            eq(contactSegments.id, targetFilter.segmentId),
+            isNull(contactSegments.deletedAt),
+          ),
+        )
+        .limit(1);
+
+      if (!seg) {
+        return { targets: [], excludedOptOutCount: globalExcludedTagCount };
+      }
+
+      const segSql = buildSegmentWhereSql(
+        seg.rules as SegmentRuleDef[],
+        seg.matchMode === 'any' ? 'any' : 'all',
+      );
+      const baseCond = segSql ? and(isNull(contacts.deletedAt), segSql) : isNull(contacts.deletedAt);
+      const segRows = await tx
+        .select({
+          id: contacts.id,
+          phone: contacts.phone,
+          name: contacts.name,
+          leadScore: contacts.leadScore,
+          tags: contacts.tags,
+          metadata: contacts.metadata,
+          optInBroadcast: contacts.optInBroadcast,
+          isActive: contacts.isActive,
+        })
+        .from(contacts)
+        .where(and(baseCond, eq(contacts.optInBroadcast, true), eq(contacts.isActive, true), sql`NOT ${buildBlacklistTagExistsSql()}`));
+
+      return {
+        targets: segRows.map((c) => ({
+          contactId: c.id,
+          phone: c.phone,
+          name: c.name,
+          leadScore: c.leadScore,
+          tags: c.tags ?? [],
+          metadata: (c.metadata as Record<string, unknown>) ?? {},
+        })),
         excludedOptOutCount: globalExcludedTagCount,
       };
     }

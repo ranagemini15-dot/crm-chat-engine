@@ -137,6 +137,10 @@ export const contacts = pgTable('contacts', {
   tags: text('tags').array().notNull().default([]),
   leadScore: integer('lead_score').notNull().default(0),
   optInBroadcast: boolean('opt_in_broadcast').notNull().default(true),
+  optOutAt: timestamp('opt_out_at', { withTimezone: true }),
+  optOutReason: varchar('opt_out_reason', { length: 160 }),
+  optOutSource: varchar('opt_out_source', { length: 32 }),
+  lastActivityAt: timestamp('last_activity_at', { withTimezone: true }),
   adSource: varchar('ad_source', { length: 150 }),
   loyaltyPoints: integer('loyalty_points').notNull().default(0),
   loyaltyTier: varchar('loyalty_tier', { length: 32 }).notNull().default('Silver'),
@@ -808,4 +812,94 @@ export const partnerOfferRecommendations = pgTable('partner_offer_recommendation
   status: varchar('status', { length: 20 }).notNull().default('active'),
   generatedAt: timestamp('generated_at', { withTimezone: true }).defaultNow().notNull(),
   expiresAt: timestamp('expires_at', { withTimezone: true }),
+});
+
+export interface SegmentRuleDef {
+  field: string;
+  operator: 'eq' | 'neq' | 'contains' | 'not_contains' | 'gte' | 'lte' | 'is_empty' | 'not_empty';
+  value?: string | number | boolean;
+}
+
+export interface ImportJobErrorSample {
+  rowNumber: number;
+  rawPhone?: string;
+  reason: string;
+}
+
+export const contactCustomFields = pgTable('contact_custom_fields', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  fieldKey: varchar('field_key', { length: 64 }).notNull(),
+  label: varchar('label', { length: 120 }).notNull(),
+  fieldType: varchar('field_type', { length: 24 }).notNull().default('text'),
+  options: jsonb('options').$type<string[]>().notNull().default([]),
+  isRequired: boolean('is_required').notNull().default(false),
+  defaultValue: text('default_value'),
+  sortOrder: integer('sort_order').notNull().default(0),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const contactSegments = pgTable('contact_segments', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 120 }).notNull(),
+  description: text('description'),
+  matchMode: varchar('match_mode', { length: 8 }).notNull().default('all'),
+  rules: jsonb('rules').$type<SegmentRuleDef[]>().notNull().default([]),
+  createdBy: uuid('created_by'),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const contactNotes = pgTable('contact_notes', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id')
+    .notNull()
+    .references(() => contacts.id, { onDelete: 'cascade' }),
+  authorUserId: uuid('author_user_id').references(() => users.id, { onDelete: 'set null' }),
+  authorName: varchar('author_name', { length: 150 }).notNull(),
+  content: text('content').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const contactImportJobs = pgTable('contact_import_jobs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  jobType: varchar('job_type', { length: 24 }).notNull().default('import'),
+  status: varchar('status', { length: 24 }).notNull().default('queued'),
+  fileName: varchar('file_name', { length: 255 }),
+  filePath: text('file_path'),
+  duplicateStrategy: varchar('duplicate_strategy', { length: 16 }).notNull().default('update'),
+  targetGroup: varchar('target_group', { length: 120 }),
+  columnMapping: jsonb('column_mapping').$type<Record<string, string>>().notNull().default({}),
+  filterSnapshot: jsonb('filter_snapshot').$type<Record<string, unknown>>().notNull().default({}),
+  totalRows: integer('total_rows').notNull().default(0),
+  processedRows: integer('processed_rows').notNull().default(0),
+  createdCount: integer('created_count').notNull().default(0),
+  updatedCount: integer('updated_count').notNull().default(0),
+  skippedCount: integer('skipped_count').notNull().default(0),
+  failedCount: integer('failed_count').notNull().default(0),
+  errorSamples: jsonb('error_samples').$type<ImportJobErrorSample[]>().notNull().default([]),
+  resultFilePath: text('result_file_path'),
+  errorMessage: text('error_message'),
+  createdBy: uuid('created_by'),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

@@ -7,11 +7,13 @@ import {
   ActiveHandler,
   BotRole,
   MessageDirection,
+  normalizeInboundIdentifier,
   RoutingPurpose,
 } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
 import { DatabaseService } from '../../database/database.service';
 import {
+  auditLogs,
   botConfigs,
   botIntentRules,
   botMediaLibrary,
@@ -42,6 +44,7 @@ import { ProductDbConnectorService } from './product-db-connector.service';
 import { WorkflowEngineService } from './workflow-engine.service';
 
 const OPT_OUT_KEYWORDS = ['STOP', 'UNSUB', 'UNSUBSCRIBE', 'BERHENTI'];
+const OPT_IN_KEYWORDS = ['START', 'MULAI', 'LANJUT PROMO'];
 const HUMAN_HANDOVER_KEYWORDS = ['admin', 'cs', 'manusia', 'operator', 'customer service'];
 const ANGRY_KEYWORDS = ['marah', 'kecewa', 'penipu', 'parah', 'lambat sekali', 'komplain keras'];
 const BUYING_INTENT_KEYWORDS = [
@@ -100,24 +103,23 @@ export class BotOrchestratorService {
     };
     nfmResponseJson?: Record<string, unknown>;
   }): Promise<{ handledBy: string; skippedLlm: boolean; replyText?: string }> {
-    const cleanPhone =
-      params.phone.startsWith('web_') || params.phone.startsWith('tg_')
-        ? params.phone.replace(/[^a-zA-Z0-9_-]/g, '')
-        : params.phone.replace(/[^0-9]/g, '');
+    const cleanPhone = normalizeInboundIdentifier(params.phone);
 
     // Upsert contact & conversation, and persist inbound message inside RLS transaction
     const { contact, conversation, inboundMsg } = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
+        const now = new Date();
         const [c] = await tx
           .insert(contacts)
           .values({
             tenantId: params.tenantId,
             phone: cleanPhone,
+            lastActivityAt: now,
           })
           .onConflictDoUpdate({
             target: [contacts.tenantId, contacts.phone],
-            set: { updatedAt: new Date() },
+            set: { updatedAt: now, lastActivityAt: now },
           })
           .returning();
 
@@ -259,18 +261,34 @@ export class BotOrchestratorService {
       }
     });
 
-    // STEP 2: Check Opt-Out & CTA Action
+    // STEP 2: Check Opt-Out / Opt-In & CTA Action
     const upperText = params.text.trim().toUpperCase();
     if (OPT_OUT_KEYWORDS.includes(upperText)) {
       await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const now = new Date();
         await tx
           .update(contacts)
-          .set({ optInBroadcast: false, updatedAt: new Date() })
+          .set({
+            optInBroadcast: false,
+            optOutAt: now,
+            optOutReason: 'Permintaan berhenti via WhatsApp',
+            optOutSource: 'whatsapp_keyword',
+            updatedAt: now,
+          })
           .where(eq(contacts.id, contact.id));
+
+        await tx.insert(auditLogs).values({
+          tenantId: params.tenantId,
+          actorEmail: cleanPhone,
+          action: 'contact.opt_out',
+          targetType: 'contact',
+          targetId: contact.id,
+          metadata: { source: 'whatsapp_keyword', keyword: upperText },
+        });
       });
 
       const confirmText =
-        'Baik, nomor Anda telah kami keluarkan dari daftar pesan promo. Anda tetap dapat menghubungi kami kapan saja.';
+        'Baik, nomor Anda telah kami keluarkan dari daftar pesan promo. Ketik START kapan saja jika ingin berlangganan kembali.';
       await this.sendAndSaveBotReply(
         params.tenantId,
         conversation.id,
@@ -281,6 +299,44 @@ export class BotOrchestratorService {
         confirmText,
       );
       return { handledBy: 'opt_out', skippedLlm: true, replyText: confirmText };
+    }
+
+    if (OPT_IN_KEYWORDS.includes(upperText) && contact.optInBroadcast === false) {
+      await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const now = new Date();
+        await tx
+          .update(contacts)
+          .set({
+            optInBroadcast: true,
+            optOutAt: null,
+            optOutReason: null,
+            optOutSource: null,
+            updatedAt: now,
+          })
+          .where(eq(contacts.id, contact.id));
+
+        await tx.insert(auditLogs).values({
+          tenantId: params.tenantId,
+          actorEmail: cleanPhone,
+          action: 'contact.opt_in',
+          targetType: 'contact',
+          targetId: contact.id,
+          metadata: { source: 'whatsapp_keyword', keyword: upperText },
+        });
+      });
+
+      const confirmText =
+        'Terima kasih! Nomor Anda telah aktif kembali untuk menerima info & promo dari kami. Ketik STOP kapan saja untuk berhenti.';
+      await this.sendAndSaveBotReply(
+        params.tenantId,
+        conversation.id,
+        params.channelId,
+        cleanPhone,
+        'system',
+        RoutingPurpose.CS_SUPPORT,
+        confirmText,
+      );
+      return { handledBy: 'opt_in', skippedLlm: true, replyText: confirmText };
     }
 
     // STEP 2.2: Two-Way PIC WhatsApp Relay (PIC balas langsung via WA untuk diteruskan Bot ke pelanggan)

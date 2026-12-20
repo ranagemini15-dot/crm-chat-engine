@@ -82,6 +82,9 @@ importers:
       socket.io:
         specifier: ^4.8.4
         version: 4.8.4
+      xlsx:
+        specifier: 0.18.5
+        version: 0.18.5
       zod:
         specifier: ^3.24.1
         version: 3.25.76

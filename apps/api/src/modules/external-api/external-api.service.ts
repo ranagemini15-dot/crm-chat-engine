@@ -11,6 +11,7 @@ import {
   ActiveHandler,
   type CtaAction,
   MessageDirection,
+  normalizePhoneE164,
   QUEUE_EXTERNAL_TRANSACTIONAL,
   RoutingPurpose,
   type UnifiedMessagePayload,
@@ -499,47 +500,64 @@ export class ExternalApiService implements OnModuleDestroy {
     contacts: Array<{ phone: string; name?: string; email?: string; tags?: string[] }>;
   }) {
     let synced = 0;
-    await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      for (const item of params.contacts) {
-        let cleanPhone = String(item.phone ?? '').replace(/[^0-9]/g, '');
-        if (cleanPhone.startsWith('0')) {
-          cleanPhone = `62${cleanPhone.slice(1)}`;
-        }
-        if (!cleanPhone || cleanPhone.length < 9 || cleanPhone.length > 16) continue;
-        const cleanTags = Array.isArray(item.tags)
-          ? item.tags.map((t) => String(t).trim()).filter(Boolean)
-          : [];
+    const dedup = new Map<
+      string,
+      { phone: string; name: string | null; email: string | null; tags: string[] }
+    >();
 
-        const [existing] = await tx
-          .select({ id: contacts.id, tags: contacts.tags })
-          .from(contacts)
-          .where(and(eq(contacts.phone, cleanPhone), isNull(contacts.deletedAt)))
-          .limit(1);
+    for (const item of params.contacts) {
+      const norm = normalizePhoneE164(item.phone);
+      if (!norm.valid) continue;
+      const cleanTags = Array.isArray(item.tags)
+        ? item.tags.map((t) => String(t).trim()).filter(Boolean)
+        : [];
+      const prev = dedup.get(norm.normalized);
+      dedup.set(norm.normalized, {
+        phone: norm.normalized,
+        name: item.name?.trim() || prev?.name || null,
+        email: item.email?.trim() || prev?.email || null,
+        tags: Array.from(new Set([...(prev?.tags ?? []), ...cleanTags])),
+      });
+    }
 
-        if (existing) {
-          const mergedTags = Array.from(new Set([...(existing.tags ?? []), ...cleanTags]));
-          await tx
-            .update(contacts)
-            .set({
-              name: item.name?.trim() || undefined,
-              email: item.email?.trim() || undefined,
-              tags: mergedTags,
+    const items = Array.from(dedup.values());
+    const CHUNK = 500;
+    for (let i = 0; i < items.length; i += CHUNK) {
+      const batch = items.slice(i, i + CHUNK);
+      await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        await tx
+          .insert(contacts)
+          .values(
+            batch.map((b) => ({
+              tenantId: params.tenantId,
+              phone: b.phone,
+              name: b.name,
+              email: b.email,
+              tags: b.tags,
+              optInBroadcast: true,
+              isActive: true,
+            })),
+          )
+          .onConflictDoUpdate({
+            target: [contacts.tenantId, contacts.phone],
+            set: {
+              name: sql`COALESCE(NULLIF(EXCLUDED.name, ''), ${contacts.name})`,
+              email: sql`COALESCE(NULLIF(EXCLUDED.email, ''), ${contacts.email})`,
+              tags: sql`(
+                SELECT COALESCE(array_agg(DISTINCT t), '{}'::text[])
+                FROM unnest(${contacts.tags} || EXCLUDED.tags) AS t
+                WHERE trim(t) <> ''
+              )`,
+              optInBroadcast: sql`CASE WHEN ${contacts.optInBroadcast} = FALSE THEN FALSE ELSE EXCLUDED.opt_in_broadcast END`,
+              deletedAt: null,
+              deletedBy: null,
+              isActive: true,
               updatedAt: new Date(),
-            })
-            .where(eq(contacts.id, existing.id));
-        } else {
-          await tx.insert(contacts).values({
-            tenantId: params.tenantId,
-            phone: cleanPhone,
-            name: item.name?.trim() || null,
-            email: item.email?.trim() || null,
-            tags: cleanTags,
-            optInBroadcast: true,
+            },
           });
-        }
-        synced++;
-      }
-    });
+      });
+      synced += batch.length;
+    }
 
     return { ok: true, synced };
   }

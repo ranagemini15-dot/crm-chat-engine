@@ -56,8 +56,12 @@ export class CustomTargetItemDto {
 }
 
 export class TargetAudienceFilterDto {
-  @IsIn(['all', 'tags', 'lead_temperature', 'deal_stage', 'excel'])
-  mode!: 'all' | 'tags' | 'lead_temperature' | 'deal_stage' | 'excel';
+  @IsIn(['all', 'tags', 'lead_temperature', 'deal_stage', 'excel', 'segment'])
+  mode!: 'all' | 'tags' | 'lead_temperature' | 'deal_stage' | 'excel' | 'segment';
+
+  @IsOptional()
+  @IsUUID()
+  segmentId?: string;
 
   @IsOptional()
   @IsArray()
