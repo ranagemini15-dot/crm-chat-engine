@@ -108,17 +108,22 @@ Buka menu **Iklan WA (CTWA)** (`/ctwa`):
 
 ---
 
-## 7. WhatsApp Flows (Formulir Otomatis)
+## 7. WhatsApp Flows (Formulir Otomatis Dual-Mode)
 
 Buka menu **WhatsApp Flows** (`/flows`):
-1. Klik **`+ Buat Flow Baru`**.
-2. Tentukan **Nama Formulir** dan **Kata Kunci Pemicu** (misal: `pesan, order, daftar`).
-3. Pilih mode pengiriman:
-   * **Formulir Chat Bertahap:** Berjalan di **semua nomor WA** (termasuk Scan QR) dengan tanya-jawab terstruktur.
-   * **Native Meta Flow:** Mengirim formulir interaktif resmi Meta (khusus nomor Cloud API dengan `Meta Flow ID`).
-4. Tambahkan langkah pertanyaan (*Teks, Angka, Pilihan Ganda, Email, No. HP, Tanggal*).
-5. Aktifkan opsi **Otomatis buat kartu Deal baru di Sales Pipeline** agar hasil formulir langsung masuk ke papan Kanban Sales.
-6. Klik **`Lihat Data Masuk`** pada kartu Flow untuk meninjau seluruh jawaban pelanggan.
+* **Mode 1 — Formulir Chat (`conversational`, Default untuk Evolution API / Baileys):**
+  1. Bekerja langsung di **semua nomor WA** (termasuk Scan QR) tanpa perlu WABA ID maupun kunci RSA.
+  2. Susun langkah pertanyaan (*Teks, Angka, Pilihan Ganda, Buttons, List, Email, No. HP, Tanggal*) dan aksi otomatis (*Perbarui Kontak, Panggil Webhook ber-secret AES-256-GCM, Alihkan ke Agen/Tim*).
+  3. Tombol interaktif otomatis dikonversi ke fallback aman di perangkat Baileys.
+* **Mode 2 — Native Meta Flow (Cloud API Terenkripsi):**
+  1. Buka tombol **`Enkripsi & Meta API`** untuk menyalin **URL Endpoint Data Exchange**, membuat pasangan kunci **RSA-2048** di server, mengunggah **Public Key** ke Meta, menyimpan **WABA ID / Phone Number ID / Access Token / App Secret** terenkripsi, dan menjalankan **`Uji Ping Enkripsi`**.
+  2. Pada builder, buka tab **`Skema JSON Meta Flow`** → klik **`Generate dari Langkah`** → klik **`Validasi Skema Meta`**.
+  3. Gunakan tombol **`Sync Meta`**, **`Publish`**, dan **`Deprecate`** langsung dari kartu Flow.
+* **Anti-Duplikasi, Workflows & Data Masuk:**
+  * Seluruh respons formulir (`nfm_reply` Cloud API maupun Evolution/Baileys) menerapkan **idempotency `wa_message_id`** agar tidak menciptakan duplikasi Deal atau Order.
+  * Selesai mengisi flow otomatis memicu event `flow_completed` ke **Automasi Workflow** (`/workflows`) lengkap dengan seluruh jawaban pelanggan.
+  * Panel **`Data Masuk`** mendukung pencarian server-side, filter sumber (*Meta Native / Chat*), **Muat Lebih Banyak** (*cursor pagination*), dan unduh **CSV (UTF-8 BOM)**.
+  * Dokumentasi teknis lengkap: [WA_FLOWS_AND_POS_MEDIA_MANUAL.md](WA_FLOWS_AND_POS_MEDIA_MANUAL.md).
 
 ---
 
@@ -141,13 +146,20 @@ Buka menu **Otak AI (Bot Studio)** (`/bots`):
 
 ---
 
-## 10. Integrasi ERP / POS (Nota & Invoice Otomatis)
+## 10. Integrasi ERP / POS (Nota PDF, Gambar & Invoice Otomatis)
 
 Buka menu **Integrasi ERP / POS** (`/integrations`):
-* Gunakan header **`X-API-Key`** atau **`X-Number-Key` (`nk_...`)** untuk mengirim pesan transaksional atau nota PDF melalui endpoint:
-  * `POST /api/v1/external/send-message`
-  * `POST /api/v1/external/send-invoice` (mendukung `idempotency_key` untuk mencegah pengiriman nota ganda saat *retry*).
+* Gunakan header **`X-API-Key`** atau **`X-Number-Key` (`nk_...`)** untuk mengirim pesan transaksional, **gambar**, maupun **nota PDF POS** (baik lewat **Evolution API / Baileys** maupun **Cloud API**) melalui endpoint:
+  * `POST /api/v1/external/send-message` (`message`, `mediaUrl` / `mediaBase64`, `mimeType`, `fileName`)
+  * `POST /api/v1/external/send-invoice` (`invoiceNumber`, `pdfUrl` / `pdfBase64`, `fileName`, mendukung `idempotency_key` agar nota tidak terkirim ganda saat kasir *retry*).
+* **Dukungan Payload & Anti-Corrupt Base64:** Batas JSON API dinaikkan ke **`15 MB`** (~10 MB file asli). Prefix `data:application/pdf;base64,` / `data:image/...;base64,` dibersihkan otomatis dan `mimeType` dideteksi otomatis dari ekstensi file/URL.
+* **Alat Uji Kirim Evolution API (`/integrations?tab=tester`):**
+  * Tersedia 3 mode cepat: **`Nota PDF (POS)`**, **`Gambar`**, dan **`Pesan / File`**.
+  * Mendukung **Upload File Lokal (Base64, maks 8 MB)** dengan preview gambar/PDF maupun **URL Publik**.
+  * Klik **`Pakai Contoh Nota PDF`** pada mode *Nota PDF (POS)* untuk langsung membuat contoh struk PDF valid di browser dan menguji kirim ke WhatsApp.
+  * Status akhir (**`Terkirim`** + `WA Message ID` atau **`Gagal`** + alasan error) dipantau otomatis secara live.
 * Pesan transaksional diproses di antrean prioritas tinggi (`external-transactional`) agar tidak terhambat di belakang kampanye broadcast massal.
+* Dokumentasi teknis lengkap: [WA_FLOWS_AND_POS_MEDIA_MANUAL.md](WA_FLOWS_AND_POS_MEDIA_MANUAL.md).
 
 ---
 

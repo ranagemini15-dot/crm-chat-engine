@@ -166,8 +166,8 @@ export default function HelpManualPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 isSuperAdmin
-                  ? 'Cari panduan (misal: SLA, Jam Kerja, Agent Scorecard, BullMQ, Impersonation)...'
-                  : 'Cari panduan (misal: Scan QR, Broadcast, SLA, Jam Kerja, Scorecard, Export Excel)...'
+                  ? 'Cari panduan (misal: SLA, Jam Kerja, Meta Flow, Nota PDF, BullMQ)...'
+                  : 'Cari panduan (misal: Scan QR, Broadcast, SLA, Meta Flow, Nota PDF, Scorecard)...'
               }
               className="w-full rounded-xl border border-input bg-card py-2 pl-10 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />

@@ -156,18 +156,82 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'flows',
     route: '/flows',
-    title: 'WhatsApp Flows (Formulir Otomatis)',
+    title: 'WhatsApp Flows (Evolution/Baileys & Native Meta Flows)',
     category: 'AI & Otomatisasi',
     summary:
-      'Buat formulir pemesanan, pendaftaran, atau survei otomatis di WhatsApp yang bekerja di semua nomor WA dan otomatis membuat Deal di Sales Pipeline.',
-    steps: [
-      'Klik + Buat Flow Baru.',
-      'Isi Nama Formulir dan Kata Kunci Pemicu (misal: pesan, order, daftar).',
-      'Pilih Mode: Formulir Chat Bertahap (bekerja di semua nomor Scan QR & Cloud API) atau Native Meta Flow (khusus Cloud API resmi).',
-      'Susun langkah pertanyaan (Teks, Angka, Pilihan Ganda, Email, Tanggal) beserta teks pertanyaan bot.',
-      'Centang Otomatis buat kartu Deal baru di Sales Pipeline agar setiap pengisian form langsung masuk ke papan Kanban Sales.',
-      'Klik Lihat Data Masuk pada kartu Flow untuk melihat seluruh jawaban pelanggan.',
+      'Buat formulir pemesanan, pendaftaran, atau survei otomatis di WhatsApp. Mendukung penuh Formulir Chat untuk semua nomor WA (Evolution API / Scan QR) serta Native Meta Flow terenkripsi RSA-2048 untuk WhatsApp Cloud API resmi.',
+    highlights: [
+      { label: 'Evolution / Baileys', value: 'Didukung Penuh', note: 'Tanpa WABA ID & tanpa kunci RSA' },
+      { label: 'Enkripsi Meta', value: 'RSA-2048 + GCM', note: 'Cek signature HMAC-SHA256' },
+      { label: 'Anti-Duplikasi', value: 'Idempotent', note: 'Aman dari retry webhook' },
+      { label: 'Riwayat Data', value: 'Pagination + CSV', note: 'Cari & filter per sumber' },
     ],
+    steps: [
+      'Klik + Buat Flow Baru untuk membuka Flow Builder.',
+      'Isi Nama Formulir dan Kata Kunci Pemicu (misal: pesan, order, daftar).',
+      'Pilih Mode Pengiriman: Formulir Chat (default — berjalan di semua nomor Evolution API/Scan QR & Cloud API tanpa setup Meta) atau Native Meta Flow (khusus Cloud API resmi).',
+      'Susun langkah pertanyaan (Teks, Angka, Pilihan Ganda, Buttons, List, Email, No. HP, Tanggal) serta aksi otomatis (Perbarui Kontak, Panggil Webhook ber-secret aman, atau Alihkan ke Agen/Tim).',
+      'Khusus Native Meta Flow: buka menu Enkripsi & Meta API di kanan atas untuk menyalin URL Endpoint Data Exchange, membuat kunci RSA-2048 di server, mengunggah Public Key ke Meta, menyimpan kredensial Meta terenkripsi, dan menjalankan Uji Ping Enkripsi.',
+      'Pada tab Skema JSON Meta Flow di builder, klik Generate dari Langkah lalu Validasi Skema Meta sebelum menekan Sync Meta, Publish, atau Deprecate pada kartu Flow.',
+      'Klik Data Masuk pada kartu Flow untuk mencari jawaban pelanggan, memfilter sumber (Meta Native vs Chat), memuat halaman berikutnya (Muat Lebih Banyak), atau mengunduh CSV.',
+    ],
+    sections: [
+      {
+        title: 'Perbandingan Mode Formulir Chat vs Native Meta Flow',
+        table: {
+          headers: ['Fitur', 'Formulir Chat (Default)', 'Native Meta Flow (Cloud API)'],
+          rows: [
+            ['Nomor WA yang Didukung', 'Semua nomor (Scan QR / Evolution API & Cloud API)', 'Khusus nomor WhatsApp Cloud API resmi'],
+            ['Perlu Konfigurasi Meta / RSA?', 'Tidak perlu — langsung aktif', 'Ya (di panel Enkripsi & Meta API)'],
+            ['Validasi Input & Aksi Otomatis', 'Ya (angka, email, HP, tanggal, webhook, assign agen)', 'Skema layar JSON resmi Meta v6.0'],
+            ['Auto Buat Deal & Order', 'Ya (otomatis ter-deduplikasi)', 'Ya (otomatis ter-deduplikasi via flow_token)'],
+            ['Follow-up Workflow Otomatis', 'Memicu event flow_completed lengkap dengan jawaban', 'Memicu event flow_completed lengkap dengan jawaban'],
+          ],
+        },
+      },
+      {
+        title: 'Siklus Hidup & Keamanan Native Meta Flow',
+        table: {
+          headers: ['Tahap / Status', 'Keterangan'],
+          rows: [
+            ['DRAFT', 'Flow baru tersimpan lokal atau sudah di-Sync ke Meta sebagai draft untuk pengujian'],
+            ['PUBLISHED', 'Skema JSON lolos validasi Meta dan siap dikirim ke pelanggan Cloud API'],
+            ['DEPRECATED', 'Flow dihentikan di Meta dan otomatis dinonaktifkan dari pengiriman baru'],
+            ['Enkripsi Server-Only', 'Private key RSA-2048, Access Token, dan App Secret disimpan terenkripsi AES-256-GCM di server (tidak pernah dikirim ke browser)'],
+          ],
+        },
+      },
+    ],
+    dos: [
+      'Gunakan mode Formulir Chat jika Anda memakai nomor WhatsApp Personal (Scan QR / Evolution API) — semua fitur CRM, Deal, dan Workflows tetap berjalan penuh.',
+      'Selalu jalankan Validasi Skema Meta dan Uji Ping Enkripsi sebelum mem-publish Native Meta Flow.',
+    ],
+    donts: [
+      'Jangan membagikan URL Endpoint Data Exchange atau App Secret Meta secara publik.',
+      'Jangan mengedit kunci RSA tanpa mengunggah ulang Public Key ke Meta agar pengiriman tidak ditolak.',
+    ],
+    troubleshooting: [
+      {
+        issue: 'Apakah saya wajib mengatur Enkripsi & Meta API untuk memakai Flows?',
+        cause: 'Banyak pengguna mengira fitur baru hanya untuk Meta Cloud API.',
+        fix: 'Tidak wajib. Mode Formulir Chat tetap berjalan penuh pada Evolution API / Baileys tanpa konfigurasi Meta apa pun.',
+      },
+      {
+        issue: 'Publish ke Meta ditolak karena error validasi JSON',
+        cause: 'ID layar huruf kecil/duplikat, belum ada layar terminal: true, atau data_api_version bukan 3.0.',
+        fix: 'Buka tab Skema JSON Meta Flow lalu klik Generate dari Langkah dan Validasi Skema Meta untuk melihat daftar perbaikan.',
+      },
+      {
+        issue: 'Meta menampilkan error dekripsi / HTTP 421',
+        cause: 'Public Key yang terpasang di Meta tidak cocok dengan Private Key di server.',
+        fix: 'Buka Enkripsi & Meta API, klik Upload Public Key ke Meta, lalu jalankan Uji Ping Enkripsi.',
+      },
+    ],
+    tips: [
+      'Pengisian formulir yang sama tidak akan tercatat ganda karena sistem melindungi dengan idempotency ID pesan WhatsApp.',
+      'Dokumentasi teknis lengkap tersedia di docs/WA_FLOWS_AND_POS_MEDIA_MANUAL.md.',
+    ],
+    actionLink: { label: 'Buka WhatsApp Flows', href: '/flows' },
   },
   {
     id: 'workflows',
@@ -412,16 +476,78 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'integrations',
     route: '/integrations',
-    title: 'Integrasi ERP / POS (API)',
+    title: 'Integrasi ERP / POS & Alat Uji Nota PDF / Gambar',
     category: 'CRM & Integrasi',
     summary:
-      'Hubungkan sistem kasir (POS), ERP, atau website Anda untuk mengirim nota PDF, invoice, dan OTP secara instan melalui antrean prioritas tinggi.',
-    steps: [
-      'Salin API Key Tenant dan Number Key perangkat WA pengirim.',
-      'Gunakan form Kirim Nota Percobaan langsung dari halaman ini untuk mengetes pengiriman pesan atau lampiran.',
-      'Salin contoh kode siap pakai (cURL, Node.js, PHP/Laravel) untuk ditempel ke aplikasi ERP/POS Anda.',
-      'Pantau status pengiriman nota secara real-time pada tabel Log Pengiriman API di bagian bawah.',
+      'Hubungkan aplikasi kasir (POS), ERP, atau website Anda untuk mengirim nota PDF, gambar struk/produk, invoice, dan OTP secara instan melalui Evolution API / Baileys maupun Cloud API di antrean prioritas tinggi.',
+    highlights: [
+      { label: 'Nota PDF POS', value: 'Didukung Penuh', note: 'Via pdfBase64 atau pdfUrl' },
+      { label: 'Batas Payload', value: 'Hingga 15 MB', note: 'Aman untuk file PDF/gambar ~10 MB' },
+      { label: 'Anti-Corrupt', value: 'Auto Strip Prefix', note: 'Base64 murni untuk Evolution API' },
+      { label: 'Alat Uji Kirim', value: '3 Mode + Live', note: 'Nota PDF, Gambar, Pesan/File' },
     ],
+    steps: [
+      'Pilih nomor WhatsApp pengirim pada bar Kunci Koneksi POS / ERP (perhatikan status Terhubung dan tipe engine Evolution / Baileys atau Cloud API).',
+      'Salin X-Number-Key atau klik Salin Header untuk dipasang pada aplikasi kasir POS/ERP Anda.',
+      'Buka tab Simulator Uji Kirim untuk menguji pengiriman langsung via Evolution API tanpa menulis kode.',
+      'Pilih salah satu dari 3 mode: Nota PDF (POS) untuk menguji kirim invoice PDF, Gambar untuk menguji foto PNG/JPG/WebP, atau Pesan / File untuk teks bebas dan dokumen.',
+      'Pilih sumber lampiran: Upload File (maks 8 MB, otomatis dikonversi ke Base64 murni) atau URL Publik. Pada mode Nota PDF (POS), Anda juga bisa klik Pakai Contoh Nota PDF untuk membuat struk uji coba otomatis dalam 1 klik.',
+      'Klik tombol Uji Kirim, lalu pantau panel Hasil Uji Kirim Terakhir — status diperbarui otomatis dari Dalam Antrean menjadi Terkirim (+ WA Message ID) atau Gagal beserta alasannya.',
+      'Lihat riwayat lengkap atau gunakan tombol Kirim Ulang pada tab Log Pengiriman API.',
+    ],
+    sections: [
+      {
+        title: 'Endpoint & Mode Pengiriman Nota POS / Media',
+        table: {
+          headers: ['Endpoint / Mode', 'Format Lampiran', 'Keterangan'],
+          rows: [
+            ['POST /api/v1/external/send-invoice', 'pdfBase64 atau pdfUrl', 'Khusus pengiriman Nota/Invoice PDF POS (otomatis mimeType application/pdf)'],
+            ['POST /api/v1/external/send-message', 'mediaBase64 atau mediaUrl', 'Kirim teks, gambar (PNG/JPG/WebP), video, audio, atau dokumen PDF'],
+            ['Header Idempotency-Key', 'Contoh: INV-2026-001', 'Wajib dikirim dari POS agar nota tidak terkirim ganda saat kasir retry'],
+          ],
+        },
+      },
+      {
+        title: 'Upload Base64 vs URL Publik',
+        table: {
+          headers: ['Metode', 'Kelebihan', 'Catatan'],
+          rows: [
+            ['Base64 (pdfBase64 / mediaBase64)', 'Tidak perlu hosting file publik; aman untuk nota internal kasir', 'Prefix data:...;base64, otomatis dibersihkan; file log tidak menyimpan isi Base64 mentah (hemat DB)'],
+            ['URL Publik (pdfUrl / mediaUrl)', 'Payload API sangat ringan dan mendukung fitur Kirim Ulang otomatis dari Log', 'Pastikan URL bisa diakses publik tanpa halaman login'],
+          ],
+        },
+      },
+    ],
+    dos: [
+      'Selalu sertakan header Idempotency-Key unik (misal nomor nota/transaksi POS) untuk mencegah pengiriman ganda.',
+      'Gunakan tombol Pakai Contoh Nota PDF di Simulator Uji Kirim setiap kali mengganti atau menyambungkan ulang nomor WhatsApp kasir.',
+    ],
+    donts: [
+      'Jangan mengirim file lebih dari 10 MB melalui Base64 karena akan memperlambat waktu kirim WhatsApp.',
+      'Jangan memakai URL PDF yang berada di balik halaman login/intranet lokal yang tidak dapat dijangkau server Evolution API.',
+    ],
+    troubleshooting: [
+      {
+        issue: 'File PDF yang diterima di WhatsApp tidak bisa dibuka / korup',
+        cause: 'Biasanya karena aplikasi pengirim menyertakan prefix data URI mentah atau salah mimeType.',
+        fix: 'Sistem kini otomatis membersihkan prefix data:...;base64, dan mendeteksi mimeType dari ekstensi .pdf. Pastikan aplikasi POS mengirim konten PDF asli yang valid.',
+      },
+      {
+        issue: 'Gagal kirim dengan pesan payload terlalu besar (HTTP 413)',
+        cause: 'Ukuran JSON Base64 melebihi batas server.',
+        fix: 'Batas server kini sudah dinaikkan ke 15 MB (~10 MB file asli). Jika file lebih besar, kompres PDF atau gunakan metode pdfUrl.',
+      },
+      {
+        issue: 'Status uji kirim tertahan di Dalam Antrean atau menjadi Gagal',
+        cause: 'Nomor WhatsApp pengirim sedang Terputus (Offline) atau worker belum aktif.',
+        fix: 'Periksa status nomor pada menu Nomor WhatsApp (/channels), lakukan Scan QR ulang bila perlu, lalu uji kembali.',
+      },
+    ],
+    tips: [
+      'Semua pengiriman POS/ERP melewati antrean prioritas tinggi (external-transactional) sehingga tidak ikut mengantre di belakang Broadcast massal.',
+      'Dokumentasi teknis lengkap tersedia di docs/WA_FLOWS_AND_POS_MEDIA_MANUAL.md.',
+    ],
+    actionLink: { label: 'Buka Alat Uji & Integrasi', href: '/integrations?tab=tester' },
   },
   {
     id: 'settings',
