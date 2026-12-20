@@ -4,6 +4,7 @@ import { PinoLogger } from 'nestjs-pino';
 import { DatabaseService } from '../../database/database.service';
 import { contacts } from '../../database/schema';
 import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
+import { RedisService } from '../redis/redis.service';
 
 interface TelegramUpdate {
   message?: {
@@ -19,6 +20,7 @@ export class TelegramWebhookController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly botOrchestrator: BotOrchestratorService,
+    private readonly redisService: RedisService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(TelegramWebhookController.name);
@@ -72,13 +74,38 @@ export class TelegramWebhookController {
         });
     });
 
-    await this.botOrchestrator.handleInboundMessage({
-      tenantId: row.tenant_id,
-      channelId: row.channel_id,
-      phone: tgPhoneKey,
-      text,
-      externalMessageId: msg.message_id ? `tg_${msg.message_id}` : undefined,
-    });
+    const dedupKey = msg.message_id
+      ? `tg_msg_dedup:${row.tenant_id}:${chatId}:${msg.message_id}`
+      : undefined;
+    if (dedupKey) {
+      try {
+        const acquired = await this.redisService.client.set(dedupKey, '1', 'EX', 86400, 'NX');
+        if (!acquired) {
+          this.logger.info(
+            { tenantId: row.tenant_id, chatId, messageId: msg.message_id },
+            'Skipping duplicate Telegram webhook update',
+          );
+          return { ok: true };
+        }
+      } catch {
+        // Fail-open if Redis is temporarily unavailable; DB idempotency still protects
+      }
+    }
+
+    try {
+      await this.botOrchestrator.handleInboundMessage({
+        tenantId: row.tenant_id,
+        channelId: row.channel_id,
+        phone: tgPhoneKey,
+        text,
+        externalMessageId: msg.message_id ? `tg_${chatId}_${msg.message_id}` : undefined,
+      });
+    } catch (err) {
+      if (dedupKey) {
+        await this.redisService.client.del(dedupKey).catch(() => null);
+      }
+      throw err;
+    }
 
     return { ok: true };
   }

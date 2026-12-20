@@ -21,7 +21,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { IsArray, IsIn, IsOptional, IsString } from 'class-validator';
+import { IsArray, IsIn, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { and, asc, desc, eq, gt, ilike, or, sql, type SQL } from 'drizzle-orm';
 import type { Response } from 'express';
 import { ActiveHandler, MessageDirection, RoutingPurpose } from '@crm/shared';
@@ -265,6 +265,18 @@ class RelayViaBotDto {
   botRole?: ActiveHandler;
 }
 
+class SubmitCsatDto {
+  @IsInt()
+  @Min(1)
+  @Max(5)
+  score!: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  comment?: string;
+}
+
 class CreateQuickReplyDto {
   @IsString()
   shortcut!: string;
@@ -505,6 +517,11 @@ export class InboxController {
         dto.assignedTeam !== undefined
           ? formatTeamSubject(dto.assignedTeam)
           : existing.ticketSubject;
+      const nowTs = new Date();
+      const isBecomingResolved =
+        nextTicketStatus === 'resolved' && existing.ticketStatus !== 'resolved';
+      const isReopeningFromResolved =
+        nextTicketStatus !== 'resolved' && existing.ticketStatus === 'resolved';
 
       let shouldAutoResumeBot = false;
       let contactPhone: string | null = null;
@@ -537,10 +554,12 @@ export class InboxController {
           followUpDueAt: nextFollowUpDueAt,
           assignedAgentId: nextAssignedAgentId,
           ticketSubject: nextTicketSubject,
+          ...(isBecomingResolved ? { resolvedAt: nowTs, slaComputedAt: null } : {}),
+          ...(isReopeningFromResolved ? { resolvedAt: null, slaComputedAt: null } : {}),
           ...(shouldAutoResumeBot
             ? { activeHandler: ActiveHandler.BOT_CS, handoverReason: null }
             : {}),
-          updatedAt: new Date(),
+          updatedAt: nowTs,
         })
         .where(eq(conversations.id, id))
         .returning({
@@ -594,9 +613,12 @@ export class InboxController {
 
     if (shouldAutoResumeBot) {
       await Promise.all([
+        this.redisService.client
+          .set(`conv_handler:${tenantId}:${id}`, ActiveHandler.BOT_CS, 'EX', 86400)
+          .catch(() => null),
         contactPhone
           ? this.redisService.client
-              .set(`conv_handler:${tenantId}:${contactPhone}`, ActiveHandler.BOT_CS, 'EX', 86400)
+              .del(`conv_handler:${tenantId}:${contactPhone}`)
               .catch(() => null)
           : Promise.resolve(null),
         this.redisService.client
@@ -910,11 +932,16 @@ export class InboxController {
       const [row] = await tx
         .select({
           id: conversations.id,
+          contactId: conversations.contactId,
           channelId: conversations.channelId,
+          activeHandler: conversations.activeHandler,
+          assignedAgentId: conversations.assignedAgentId,
           engineType: waChannels.engineType,
           phone: contacts.phone,
           followUpStatus: conversations.followUpStatus,
           ticketStatus: conversations.ticketStatus,
+          handoverAt: conversations.handoverAt,
+          firstHumanReplyAt: conversations.firstHumanReplyAt,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
@@ -966,7 +993,7 @@ export class InboxController {
       );
     }
 
-    const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+    const txMediaSaved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [msg] = await tx
         .insert(messages)
         .values({
@@ -975,16 +1002,41 @@ export class InboxController {
           channelId: conv.channelId,
           direction: MessageDirection.OUTBOUND,
           senderType: ActiveHandler.HUMAN,
+          senderUserId: req.user?.sub ?? null,
           content: cleanCaption,
           mediaUrl: `/inbox/media/${safeName}`,
           status: 'sent',
         })
         .returning();
 
+      const nowTs = new Date();
+      const shouldAutoPauseBot = conv.activeHandler !== ActiveHandler.HUMAN;
+      const nextAssignedAgentId =
+        conv.assignedAgentId ?? (shouldAutoPauseBot && req.user?.sub ? req.user.sub : null);
+
       const updateFields: Record<string, unknown> = {
-        lastMessageAt: new Date(),
-        updatedAt: new Date(),
+        lastMessageAt: nowTs,
+        updatedAt: nowTs,
+        slaComputedAt: null,
       };
+      if (!conv.firstHumanReplyAt) {
+        updateFields.firstHumanReplyAt = nowTs;
+        if (req.user?.sub) {
+          updateFields.firstHumanAgentId = req.user.sub;
+        }
+      }
+      if (shouldAutoPauseBot) {
+        updateFields.activeHandler = ActiveHandler.HUMAN;
+        updateFields.handoverReason = 'Agen membalas manual di Inbox';
+        updateFields.followUpStatus = 'none';
+        updateFields.followUpDueAt = null;
+        if (!conv.handoverAt) {
+          updateFields.handoverAt = nowTs;
+        }
+        if (!conv.assignedAgentId && req.user?.sub) {
+          updateFields.assignedAgentId = req.user.sub;
+        }
+      }
       if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
         updateFields.followUpStatus = 'none';
         updateFields.followUpDueAt = null;
@@ -997,8 +1049,34 @@ export class InboxController {
         .set(updateFields)
         .where(eq(conversations.id, id));
 
-      return msg;
+      if (shouldAutoPauseBot) {
+        await tx.execute(sql`
+          UPDATE bot_sessions
+          SET status = 'paused', updated_at = NOW()
+          WHERE tenant_id = ${tenantId}::uuid
+            AND conversation_id = ${id}::uuid
+            AND status = 'active'
+        `);
+      }
+
+      return { msg, shouldAutoPauseBot, nextAssignedAgentId };
     });
+
+    const { msg: saved, shouldAutoPauseBot, nextAssignedAgentId } = txMediaSaved;
+
+    if (shouldAutoPauseBot) {
+      await Promise.all([
+        this.redisService.client
+          .set(`conv_handler:${tenantId}:${id}`, ActiveHandler.HUMAN, 'EX', 86400)
+          .catch(() => null),
+        this.redisService.client
+          .del(`bot_sess:${tenantId}:${id}`)
+          .catch(() => null),
+        this.redisService.client
+          .del(`wa_flow_state:${tenantId}:${conv.contactId}`)
+          .catch(() => null),
+      ]);
+    }
 
     const enriched = {
       ...saved,
@@ -1018,12 +1096,18 @@ export class InboxController {
       messageId: saved.id,
       status: saved.status,
     });
-    if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+    if (shouldAutoPauseBot || conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+      const wasSnoozed = conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed';
       this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
         conversationId: id,
-        ticketStatus: 'open',
-        status: 'open',
-        snoozedUntil: null,
+        ...(shouldAutoPauseBot
+          ? {
+              activeHandler: ActiveHandler.HUMAN,
+              handoverReason: 'Agen membalas manual di Inbox',
+              assignedAgentId: nextAssignedAgentId,
+            }
+          : {}),
+        ...(wasSnoozed ? { ticketStatus: 'open', status: 'open', snoozedUntil: null } : {}),
       });
     }
 
@@ -1132,11 +1216,16 @@ export class InboxController {
       const [row] = await tx
         .select({
           id: conversations.id,
+          contactId: conversations.contactId,
           channelId: conversations.channelId,
+          activeHandler: conversations.activeHandler,
+          assignedAgentId: conversations.assignedAgentId,
           engineType: waChannels.engineType,
           phone: contacts.phone,
           followUpStatus: conversations.followUpStatus,
           ticketStatus: conversations.ticketStatus,
+          handoverAt: conversations.handoverAt,
+          firstHumanReplyAt: conversations.firstHumanReplyAt,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
@@ -1189,7 +1278,7 @@ export class InboxController {
       );
     }
 
-    const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+    const txSaved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [msg] = await tx
         .insert(messages)
         .values({
@@ -1198,15 +1287,40 @@ export class InboxController {
           channelId: conv.channelId,
           direction: MessageDirection.OUTBOUND,
           senderType: ActiveHandler.HUMAN,
+          senderUserId: req.user?.sub ?? null,
           content: cleanText,
           status: 'sent',
         })
         .returning();
 
+      const nowTs = new Date();
+      const shouldAutoPauseBot = conv.activeHandler !== ActiveHandler.HUMAN;
+      const nextAssignedAgentId =
+        conv.assignedAgentId ?? (shouldAutoPauseBot && req.user?.sub ? req.user.sub : null);
+
       const updateFields: Record<string, unknown> = {
-        lastMessageAt: new Date(),
-        updatedAt: new Date(),
+        lastMessageAt: nowTs,
+        updatedAt: nowTs,
+        slaComputedAt: null,
       };
+      if (!conv.firstHumanReplyAt) {
+        updateFields.firstHumanReplyAt = nowTs;
+        if (req.user?.sub) {
+          updateFields.firstHumanAgentId = req.user.sub;
+        }
+      }
+      if (shouldAutoPauseBot) {
+        updateFields.activeHandler = ActiveHandler.HUMAN;
+        updateFields.handoverReason = 'Agen membalas manual di Inbox';
+        updateFields.followUpStatus = 'none';
+        updateFields.followUpDueAt = null;
+        if (!conv.handoverAt) {
+          updateFields.handoverAt = nowTs;
+        }
+        if (!conv.assignedAgentId && req.user?.sub) {
+          updateFields.assignedAgentId = req.user.sub;
+        }
+      }
       if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
         updateFields.followUpStatus = 'none';
         updateFields.followUpDueAt = null;
@@ -1219,8 +1333,34 @@ export class InboxController {
         .set(updateFields)
         .where(eq(conversations.id, conv.id));
 
-      return msg;
+      if (shouldAutoPauseBot) {
+        await tx.execute(sql`
+          UPDATE bot_sessions
+          SET status = 'paused', updated_at = NOW()
+          WHERE tenant_id = ${tenantId}::uuid
+            AND conversation_id = ${conv.id}::uuid
+            AND status = 'active'
+        `);
+      }
+
+      return { msg, shouldAutoPauseBot, nextAssignedAgentId };
     });
+
+    const { msg: saved, shouldAutoPauseBot, nextAssignedAgentId } = txSaved;
+
+    if (shouldAutoPauseBot) {
+      await Promise.all([
+        this.redisService.client
+          .set(`conv_handler:${tenantId}:${conv.id}`, ActiveHandler.HUMAN, 'EX', 86400)
+          .catch(() => null),
+        this.redisService.client
+          .del(`bot_sess:${tenantId}:${conv.id}`)
+          .catch(() => null),
+        this.redisService.client
+          .del(`wa_flow_state:${tenantId}:${conv.contactId}`)
+          .catch(() => null),
+      ]);
+    }
 
     const enriched = {
       ...saved,
@@ -1240,12 +1380,18 @@ export class InboxController {
       messageId: saved.id,
       status: saved.status,
     });
-    if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+    if (shouldAutoPauseBot || conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+      const wasSnoozed = conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed';
       this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
         conversationId: conv.id,
-        ticketStatus: 'open',
-        status: 'open',
-        snoozedUntil: null,
+        ...(shouldAutoPauseBot
+          ? {
+              activeHandler: ActiveHandler.HUMAN,
+              handoverReason: 'Agen membalas manual di Inbox',
+              assignedAgentId: nextAssignedAgentId,
+            }
+          : {}),
+        ...(wasSnoozed ? { ticketStatus: 'open', status: 'open', snoozedUntil: null } : {}),
       });
     }
 
@@ -1254,7 +1400,9 @@ export class InboxController {
 
   @Post('conversations/:id/takeover')
   takeover(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
-    return this.handoverService.takeover(req.tenantId!, id);
+    return this.handoverService.takeover(req.tenantId!, id, {
+      agentId: req.user?.sub ?? null,
+    });
   }
 
   @Post('conversations/:id/return-to-bot')
@@ -1394,5 +1542,42 @@ export class InboxController {
     if (!key) return;
     const redisKey = `inbox:idem:${tenantId}:${key}`;
     await this.redisService.client.del(redisKey).catch(() => undefined);
+  }
+
+  @Post('conversations/:id/csat')
+  async recordCsat(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: SubmitCsatDto,
+  ) {
+    const tenantId = req.tenantId!;
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(eq(conversations.id, id))
+        .limit(1);
+      if (!existing) {
+        throw new NotFoundException('Percakapan tidak ditemukan.');
+      }
+
+      const [updated] = await tx
+        .update(conversations)
+        .set({
+          csatScore: dto.score,
+          csatComment: dto.comment?.trim() || null,
+          csatRatedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(conversations.id, id))
+        .returning({
+          id: conversations.id,
+          csatScore: conversations.csatScore,
+          csatComment: conversations.csatComment,
+          csatRatedAt: conversations.csatRatedAt,
+        });
+
+      return updated;
+    });
   }
 }

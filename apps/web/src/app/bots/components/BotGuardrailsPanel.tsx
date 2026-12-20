@@ -134,8 +134,13 @@ export function BotGuardrailsPanel({ toolsConfig, onChange }: BotGuardrailsPanel
           </div>
         </div>
 
-        <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground">
-          Proteksi aktif otomatis: maksimal <span className="font-semibold text-foreground tabular-nums">5</span> node otomatis per pesan, <span className="font-semibold text-foreground tabular-nums">30</span> langkah/sesi, <span className="font-semibold text-foreground tabular-nums">3x</span> retry validasi, rate-limit <span className="font-semibold text-foreground tabular-nums">1 balasan/3 dtk</span> (<span className="font-semibold text-foreground tabular-nums">8/menit</span>), jeda mengetik alami, dan auto-resume saat tiket diselesaikan.
+        <div className="rounded-lg border border-border bg-muted/40 px-3 py-2 text-[11px] text-muted-foreground space-y-1">
+          <p>
+            Proteksi aktif otomatis: maksimal <span className="font-semibold text-foreground tabular-nums">5</span> node otomatis per pesan, <span className="font-semibold text-foreground tabular-nums">30</span> langkah/sesi, <span className="font-semibold text-foreground tabular-nums">3x</span> retry validasi, rate-limit responsif (jeda <span className="font-semibold text-foreground tabular-nums">1–2 dtk</span>), dan jeda mengetik alami.
+          </p>
+          <p>
+            <span className="font-semibold text-foreground">Auto-Pause Takeover Manusia:</span> Bot otomatis berhenti seketika saat agen menekan <em>Ambil Alih Chat</em>, membalas dari Inbox, atau membalas langsung dari HP WhatsApp. Bot aktif kembali saat tiket di-<em>Resolve</em> atau setelah melewati batas waktu idle.
+          </p>
         </div>
       </div>
 
@@ -231,7 +236,7 @@ export function BotGuardrailsPanel({ toolsConfig, onChange }: BotGuardrailsPanel
           </label>
           <textarea
             rows={3}
-            placeholder="Contoh: Terima kasih sudah menghubungi kami. Saat ini layanan admin sedang tutup (buka 08.0020.00 WIB). Pesan Kakak sudah kami terima dan akan segera kami balas saat jam operasional."
+            placeholder="Contoh: Terima kasih sudah menghubungi kami. Saat ini layanan admin sedang tutup (buka 08.00–20.00 WIB). Pesan Kakak sudah kami terima dan akan segera kami balas saat jam operasional."
             value={toolsConfig.outOfOfficeMessage ?? ''}
             onChange={(e) => onChange({ ...toolsConfig, outOfOfficeMessage: e.target.value })}
             className="w-full rounded-lg border border-border bg-background p-3 text-xs text-foreground focus:border-primary focus:outline-none"

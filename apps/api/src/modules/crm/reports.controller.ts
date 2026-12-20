@@ -1,215 +1,245 @@
-import { Controller, Get, Query, Req, UseGuards } from '@nestjs/common';
-import { sql } from 'drizzle-orm';
-import { DatabaseService } from '../../database/database.service';
+import * as fs from 'node:fs';
 import {
-  broadcastCampaigns,
-  broadcastLogs,
-  conversations,
-  ctwaCampaigns,
-  messages,
-  salesDeals,
-  users,
-  waChannels,
-  waFlows,
-} from '../../database/schema';
+  Body,
+  Controller,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { Type } from 'class-transformer';
+import {
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsObject,
+  IsOptional,
+  IsString,
+  Max,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import type { Response } from 'express';
+import type { SlaDayKey, SlaDaySchedule } from '@crm/shared';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { Roles, RolesGuard } from '../auth/roles.guard';
+import {
+  ReportsService,
+  type ReportExportFormat,
+  type ReportQueryInput,
+  type ReportType,
+} from './reports.service';
+
+class DayScheduleDto implements SlaDaySchedule {
+  @IsBoolean()
+  active!: boolean;
+
+  @IsString()
+  start!: string;
+
+  @IsString()
+  end!: string;
+}
+
+class UpdateSlaConfigDto {
+  @IsOptional()
+  @IsIn(['business_hours', '24_7'])
+  mode?: 'business_hours' | '24_7';
+
+  @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  frtTargetMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(1440)
+  artTargetMinutes?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(5)
+  @Max(10080)
+  resolutionTargetMinutes?: number;
+
+  @IsOptional()
+  @IsObject()
+  schedule?: Record<SlaDayKey, DayScheduleDto>;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  holidays?: string[];
+}
+
+class CreateReportExportDto {
+  @IsOptional()
+  @IsIn(['summary', 'agent_scorecard', 'sla_tickets', 'daily_trend', 'business_funnel'])
+  reportType?: ReportType;
+
+  @IsOptional()
+  @IsIn(['csv', 'xlsx', 'pdf'])
+  format?: ReportExportFormat;
+
+  @IsOptional()
+  @IsObject()
+  filters?: ReportQueryInput;
+}
+
+// Keep Type import used cleanly when class-transformer reflects metadata
+void Type;
 
 @Controller('reports')
 @UseGuards(JwtAuthGuard)
 export class ReportsController {
-  constructor(private readonly databaseService: DatabaseService) {}
+  constructor(private readonly reportsService: ReportsService) {}
 
   @Get('overview')
   async getOverview(
     @Req() req: AuthenticatedRequest,
-    @Query('days') daysParam?: string,
+    @Query('days') days?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('channelId') channelId?: string,
+    @Query('supervisorId') supervisorId?: string,
+    @Query('refresh') refresh?: string,
   ) {
-    const tenantId = req.tenantId!;
-    const days = Math.min(90, Math.max(7, Number(daysParam) || 30));
-    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
-
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [msgSummary] = await tx
-        .select({
-          inboundCount: sql<number>`count(*) filter (where direction = 'inbound' and created_at >= ${since})::int`,
-          outboundCount: sql<number>`count(*) filter (where direction = 'outbound' and created_at >= ${since})::int`,
-          aiReplyCount: sql<number>`count(*) filter (where direction = 'outbound' and sender_type like 'bot_%' and created_at >= ${since})::int`,
-          humanReplyCount: sql<number>`count(*) filter (where direction = 'outbound' and sender_type = 'human' and created_at >= ${since})::int`,
-        })
-        .from(messages);
-
-      const dailyRes = await tx.execute<{
-        day: string;
-        inbound: number;
-        outbound: number;
-      }>(sql`
-        SELECT
-          to_char(created_at AT TIME ZONE 'Asia/Jakarta', 'YYYY-MM-DD') AS day,
-          count(*) filter (where direction = 'inbound')::int AS inbound,
-          count(*) filter (where direction = 'outbound')::int AS outbound
-        FROM messages
-        WHERE created_at >= ${since}
-        GROUP BY 1
-        ORDER BY 1 ASC
-      `);
-
-      // First response time SLA (first inbound -> first outbound per conversation)
-      const slaRes = await tx.execute<{
-        avg_first_response_minutes: number | null;
-        within_15m_count: number;
-        total_measured: number;
-      }>(sql`
-        WITH conv_times AS (
-          SELECT
-            conversation_id,
-            min(created_at) filter (where direction = 'inbound') AS first_in,
-            min(created_at) filter (where direction = 'outbound') AS first_out
-          FROM messages
-          WHERE created_at >= ${since}
-          GROUP BY conversation_id
-        ),
-        diffs AS (
-          SELECT
-            EXTRACT(EPOCH FROM (first_out - first_in)) / 60.0 AS mins
-          FROM conv_times
-          WHERE first_in IS NOT NULL AND first_out IS NOT NULL AND first_out >= first_in
-        )
-        SELECT
-          round(avg(mins)::numeric, 1)::float AS avg_first_response_minutes,
-          count(*) filter (where mins <= 15)::int AS within_15m_count,
-          count(*)::int AS total_measured
-        FROM diffs
-      `);
-
-      const [ticketStats] = await tx
-        .select({
-          totalConversations: sql<number>`count(*)::int`,
-          openTickets: sql<number>`count(*) filter (where ticket_status = 'open')::int`,
-          resolvedTickets: sql<number>`count(*) filter (where ticket_status = 'resolved')::int`,
-          escalatedHandover: sql<number>`count(*) filter (where active_handler = 'human')::int`,
-        })
-        .from(conversations);
-
-      const agentRows = await tx.execute<{
-        id: string;
-        full_name: string;
-        role: string;
-        assigned_count: number;
-        resolved_count: number;
-      }>(sql`
-        SELECT
-          u.id,
-          u.full_name,
-          u.role,
-          count(c.id)::int AS assigned_count,
-          count(c.id) filter (where c.ticket_status = 'resolved')::int AS resolved_count
-        FROM users u
-        LEFT JOIN conversations c ON c.assigned_agent_id = u.id
-        GROUP BY u.id, u.full_name, u.role
-        ORDER BY resolved_count DESC, assigned_count DESC
-      `);
-
-      const channelBreakdown = await tx.execute<{
-        engine_type: string;
-        channels_count: number;
-        messages_count: number;
-      }>(sql`
-        SELECT
-          wc.engine_type,
-          count(DISTINCT wc.id)::int AS channels_count,
-          count(m.id)::int AS messages_count
-        FROM wa_channels wc
-        LEFT JOIN messages m ON m.channel_id = wc.id AND m.created_at >= ${since}
-        GROUP BY wc.engine_type
-      `);
-
-      const [broadcastStats] = await tx
-        .select({
-          campaigns: sql<number>`count(*)::int`,
-          totalSent: sql<number>`coalesce(sum(sent_count), 0)::int`,
-          totalFailed: sql<number>`coalesce(sum(failed_count), 0)::int`,
-        })
-        .from(broadcastCampaigns);
-
-      const [ctaStats] = await tx
-        .select({
-          clicks: sql<number>`count(*) filter (where status = 'cta_clicked')::int`,
-        })
-        .from(broadcastLogs);
-
-      const [ctwaStats] = await tx
-        .select({
-          clicks: sql<number>`coalesce(sum(clicks_count), 0)::int`,
-          leads: sql<number>`coalesce(sum(leads_count), 0)::int`,
-        })
-        .from(ctwaCampaigns);
-
-      const [flowStats] = await tx
-        .select({
-          submissions: sql<number>`coalesce(sum(submissions_count), 0)::int`,
-        })
-        .from(waFlows);
-
-      const [dealStats] = await tx
-        .select({
-          totalDeals: sql<number>`count(*)::int`,
-          wonDeals: sql<number>`count(*) filter (where stage = 'won')::int`,
-          wonValue: sql<number>`coalesce(sum(value_amount) filter (where stage = 'won'), 0)::int`,
-        })
-        .from(salesDeals);
-
-      const slaRow = slaRes.rows[0];
-      const totalMeasured = slaRow?.total_measured ?? 0;
-      const slaCompliancePct =
-        totalMeasured > 0
-          ? Math.round(((slaRow?.within_15m_count ?? 0) / totalMeasured) * 100)
-          : 100;
-
-      // Unused table imports prevention check
-      void users;
-      void waChannels;
-
-      return {
-        periodDays: days,
-        messages: {
-          inbound: msgSummary?.inboundCount ?? 0,
-          outbound: msgSummary?.outboundCount ?? 0,
-          aiReplies: msgSummary?.aiReplyCount ?? 0,
-          humanReplies: msgSummary?.humanReplyCount ?? 0,
-        },
-        sla: {
-          avgFirstResponseMinutes: slaRow?.avg_first_response_minutes ?? 0,
-          slaTargetMinutes: 15,
-          slaCompliancePct,
-          totalMeasured,
-          openTickets: ticketStats?.openTickets ?? 0,
-          resolvedTickets: ticketStats?.resolvedTickets ?? 0,
-          escalatedHandover: ticketStats?.escalatedHandover ?? 0,
-        },
-        dailySeries: dailyRes.rows,
-        agentScorecard: agentRows.rows.map((r) => ({
-          id: r.id,
-          fullName: r.full_name,
-          role: r.role,
-          assignedCount: r.assigned_count,
-          resolvedCount: r.resolved_count,
-          resolutionRate:
-            r.assigned_count > 0 ? Math.round((r.resolved_count / r.assigned_count) * 100) : 0,
-        })),
-        channelBreakdown: channelBreakdown.rows,
-        funnel: {
-          broadcastCampaigns: broadcastStats?.campaigns ?? 0,
-          broadcastSent: broadcastStats?.totalSent ?? 0,
-          broadcastFailed: broadcastStats?.totalFailed ?? 0,
-          ctaClicks: ctaStats?.clicks ?? 0,
-          ctwaClicks: ctwaStats?.clicks ?? 0,
-          ctwaLeads: ctwaStats?.leads ?? 0,
-          flowSubmissions: flowStats?.submissions ?? 0,
-          totalDeals: dealStats?.totalDeals ?? 0,
-          wonDeals: dealStats?.wonDeals ?? 0,
-          wonValue: dealStats?.wonValue ?? 0,
-        },
-      };
+    return this.reportsService.getOverview(req.tenantId!, req.user, {
+      days,
+      from,
+      to,
+      channelId,
+      supervisorId,
+      refresh,
     });
   }
+
+  @Get('filters')
+  async getFilters(@Req() req: AuthenticatedRequest) {
+    return this.reportsService.getFilterOptions(req.tenantId!, req.user);
+  }
+
+  @Get('agent-scorecard')
+  async getAgentScorecard(
+    @Req() req: AuthenticatedRequest,
+    @Query('days') days?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('channelId') channelId?: string,
+    @Query('supervisorId') supervisorId?: string,
+  ) {
+    const overview = await this.reportsService.getOverview(req.tenantId!, req.user, {
+      days,
+      from,
+      to,
+      channelId,
+      supervisorId,
+    });
+    return {
+      accessScope: overview.accessScope,
+      dateRange: overview.dateRange,
+      businessHoursMeta: overview.businessHoursMeta,
+      agentScorecard: overview.agentScorecard,
+    };
+  }
+
+  @Get('agents/:agentId')
+  async getAgentDetail(
+    @Req() req: AuthenticatedRequest,
+    @Param('agentId') agentId: string,
+    @Query('days') days?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('channelId') channelId?: string,
+  ) {
+    return this.reportsService.getAgentDetail(req.tenantId!, req.user, agentId, {
+      days,
+      from,
+      to,
+      channelId,
+    });
+  }
+
+  @Get('sla-config')
+  async getSlaConfig(@Req() req: AuthenticatedRequest) {
+    return this.reportsService.getSlaConfig(req.tenantId!);
+  }
+
+  @Patch('sla-config')
+  @UseGuards(RolesGuard)
+  @Roles('owner', 'admin')
+  async updateSlaConfig(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: UpdateSlaConfigDto,
+  ) {
+    return this.reportsService.updateSlaConfig(req.tenantId!, req.user, dto);
+  }
+
+  @Get('export/stream')
+  async streamCsvExport(
+    @Req() req: AuthenticatedRequest,
+    @Res() res: Response,
+    @Query('reportType') reportType?: string,
+    @Query('days') days?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('channelId') channelId?: string,
+    @Query('supervisorId') supervisorId?: string,
+  ) {
+    await this.reportsService.streamCsvExport(
+      req.tenantId!,
+      req.user,
+      { reportType, days, from, to, channelId, supervisorId },
+      res,
+    );
+  }
+
+  @Post('exports')
+  async createExportJob(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateReportExportDto,
+  ) {
+    return this.reportsService.enqueueExportJob(req.tenantId!, req.user, dto);
+  }
+
+  @Get('exports')
+  async listExportJobs(@Req() req: AuthenticatedRequest) {
+    return this.reportsService.listExportJobs(req.tenantId!, req.user);
+  }
+
+  @Get('exports/:jobId/download')
+  async downloadExportJob(
+    @Req() req: AuthenticatedRequest,
+    @Param('jobId') jobId: string,
+    @Res() res: Response,
+  ) {
+    const file = await this.reportsService.getExportJobForDownload(
+      req.tenantId!,
+      req.user,
+      jobId,
+    );
+    const mime =
+      file.format === 'xlsx'
+        ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        : file.format === 'pdf'
+          ? 'application/pdf'
+          : 'text/csv; charset=utf-8';
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.fileName}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(file.filePath).pipe(res);
+  }
 }
+
+void ValidateNested;

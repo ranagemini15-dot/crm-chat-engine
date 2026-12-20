@@ -2,6 +2,8 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  forwardRef,
+  Inject,
   Injectable,
   NotFoundException,
   OnModuleDestroy,
@@ -42,6 +44,7 @@ import { SysproErpClientService } from '../ai-advisor/syspro-erp-client.service'
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { CtwaCapiService } from './ctwa-capi.service';
 import { LoyaltyService, type PostCommitEvent } from './loyalty.service';
+import { WorkflowEngineService } from '../ai-bots/workflow-engine.service';
 
 export interface CommerceJobQueuePayload {
   tenantId: string;
@@ -188,6 +191,9 @@ export class CommerceService implements OnModuleDestroy {
     private readonly logger: PinoLogger,
     @Optional() private readonly ctwaCapiService?: CtwaCapiService,
     @Optional() private readonly loyaltyService?: LoyaltyService,
+    @Optional()
+    @Inject(forwardRef(() => WorkflowEngineService))
+    private readonly workflowEngine?: WorkflowEngineService,
   ) {
     this.logger.setContext(CommerceService.name);
     this.commerceQueue = new Queue<CommerceJobQueuePayload>(QUEUE_COMMERCE_JOBS, {
@@ -642,6 +648,46 @@ export class CommerceService implements OnModuleDestroy {
       void this.triggerCtwaPurchaseFromOrder(tenantId, result.order);
     }
 
+    if (this.workflowEngine && result.order.contactId) {
+      void this.workflowEngine.emitEvent({
+        tenantId,
+        triggerType: 'order_created',
+        contactId: result.order.contactId,
+        channelId: result.order.channelId ?? undefined,
+        phone: result.order.customerPhone,
+        contactName: result.order.customerName,
+        triggerPayload: {
+          orderId: result.order.id,
+          orderCode: result.order.orderCode,
+          totalAmount: result.order.totalAmount,
+          paymentStatus: result.order.paymentStatus,
+        },
+      });
+      if (result.order.paymentStatus === 'paid') {
+        void this.workflowEngine
+          .handleExitEvent({
+            tenantId,
+            contactId: result.order.contactId,
+            eventType: 'order_paid',
+            orderId: result.order.id,
+          })
+          .catch(() => undefined);
+        void this.workflowEngine.emitEvent({
+          tenantId,
+          triggerType: 'order_paid',
+          contactId: result.order.contactId,
+          channelId: result.order.channelId ?? undefined,
+          phone: result.order.customerPhone,
+          contactName: result.order.customerName,
+          triggerPayload: {
+            orderId: result.order.id,
+            orderCode: result.order.orderCode,
+            totalAmount: result.order.totalAmount,
+          },
+        });
+      }
+    }
+
     if ((input.notifyWa ?? result.autoNotifyWa) && result.order.customerPhone) {
       void this.sendOrderInvoiceToWhatsApp(tenantId, result.order.id, {
         channelId: result.order.channelId ?? undefined,
@@ -721,6 +767,29 @@ export class CommerceService implements OnModuleDestroy {
 
     if (outcome.newlyPaid) {
       void this.triggerCtwaPurchaseFromOrder(tenantId, outcome.updated);
+      if (this.workflowEngine && outcome.updated.contactId) {
+        void this.workflowEngine
+          .handleExitEvent({
+            tenantId,
+            contactId: outcome.updated.contactId,
+            eventType: 'order_paid',
+            orderId: outcome.updated.id,
+          })
+          .catch(() => undefined);
+        void this.workflowEngine.emitEvent({
+          tenantId,
+          triggerType: 'order_paid',
+          contactId: outcome.updated.contactId,
+          channelId: outcome.updated.channelId ?? undefined,
+          phone: outcome.updated.customerPhone,
+          contactName: outcome.updated.customerName,
+          triggerPayload: {
+            orderId: outcome.updated.id,
+            orderCode: outcome.updated.orderCode,
+            totalAmount: outcome.updated.totalAmount,
+          },
+        });
+      }
       if (opts?.notifyWa !== false) {
         const msg = formatOrderStatusWhatsAppText({
           orderCode: outcome.updated.orderCode,

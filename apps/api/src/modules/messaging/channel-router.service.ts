@@ -150,16 +150,49 @@ export class ChannelRouterService {
 
     if (channel.engineType === EngineType.WHATSAPP_CLOUD) {
       const result = await this.sendViaCloudApi(channel, cleanPhone, payload);
+      await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
       return { channel, result };
     }
 
     const result = await this.sendViaBaileys(channel, cleanPhone, payload);
+    await this.markSystemOutbound(payload.tenantId, channel.id, cleanPhone, result.messageId);
     const today = new Date().toISOString().slice(0, 10);
     const warmupKey = `wa_warmup:${payload.tenantId}:${channel.id}:${today}`;
     await this.redisService.client.incr(warmupKey);
     await this.redisService.client.expire(warmupKey, 172800);
 
     return { channel, result };
+  }
+
+  private async markSystemOutbound(
+    tenantId: string,
+    channelId: string,
+    cleanPhone: string,
+    providerMessageId?: string,
+  ): Promise<void> {
+    try {
+      const ops: Array<Promise<unknown>> = [
+        this.redisService.client.set(
+          `sys_outbound_recent:${tenantId}:${channelId}:${cleanPhone}`,
+          '1',
+          'EX',
+          10,
+        ),
+      ];
+      if (providerMessageId && providerMessageId.trim()) {
+        ops.push(
+          this.redisService.client.set(
+            `sys_outbound_id:${tenantId}:${providerMessageId.trim()}`,
+            '1',
+            'EX',
+            120,
+          ),
+        );
+      }
+      await Promise.all(ops);
+    } catch {
+      // Non-fatal: best-effort marker to distinguish system outbound from manual WhatsApp replies
+    }
   }
 
   private async sendViaCloudApi(

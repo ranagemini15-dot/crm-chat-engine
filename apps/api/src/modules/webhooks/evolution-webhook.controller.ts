@@ -77,15 +77,14 @@ export class EvolutionWebhookController implements OnModuleDestroy {
     }
 
     const payload: EvolutionWebhookPayload = parsed.data;
-    if (headerApiKey) {
+    if (this.expectedApiKey) {
+      this.verifyApiKey(headerApiKey || payload.apikey || '');
+    } else if (headerApiKey) {
       this.verifyApiKey(headerApiKey);
     }
 
     const resolved = await this.resolveInstanceContext(payload.instance);
     if (!resolved) {
-      if (this.expectedApiKey && payload.apikey) {
-        this.verifyApiKey(payload.apikey);
-      }
       throw new BadRequestException(
         `Instance "${payload.instance}" tidak terdaftar atau nonaktif.`,
       );

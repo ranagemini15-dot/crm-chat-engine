@@ -10,3 +10,5 @@ export const QUEUE_CONTACT_JOBS = 'contact-jobs';
 export const QUEUE_CTWA_CAPI = 'ctwa-capi';
 export const QUEUE_COMMERCE_JOBS = 'commerce-jobs';
 export const QUEUE_LOYALTY_JOBS = 'loyalty-jobs';
+export const QUEUE_WORKFLOW_EXECUTIONS = 'workflow-executions';
+export const QUEUE_REPORTS_ANALYTICS = 'reports-analytics';

@@ -15,6 +15,16 @@ const HARD_BLOCKED_HOSTS = new Set([
   'redis',
   'minio',
   'evolution-api',
+  'crm-api',
+  'crm-web',
+  'api',
+  'web',
+  'worker',
+  'crm-worker',
+  'caddy',
+  'nginx',
+  'ollama',
+  'n8n',
 ]);
 
 const DEFAULT_PRIVATE_HOSTNAMES = new Set([
@@ -179,12 +189,13 @@ export async function safeOutboundFetch(
   } = options;
 
   let currentUrl = rawUrl;
+  let currentInit: RequestInit = { ...fetchInit };
   for (let hop = 0; hop <= maxRedirects; hop++) {
     const validated = await assertSafeOutboundUrl(currentUrl, { allowEnvWhitelist });
     const res = await fetch(validated.toString(), {
-      ...fetchInit,
+      ...currentInit,
       redirect: 'manual',
-      signal: fetchInit.signal ?? AbortSignal.timeout(timeoutMs),
+      signal: currentInit.signal ?? AbortSignal.timeout(timeoutMs),
     });
 
     if (res.status >= 300 && res.status < 400) {
@@ -193,7 +204,16 @@ export async function safeOutboundFetch(
       if (hop === maxRedirects) {
         throw new Error('Terlalu banyak redirect pada URL tujuan.');
       }
-      currentUrl = new URL(location, validated).toString();
+      const nextUrl = new URL(location, validated);
+      if (nextUrl.origin !== validated.origin && currentInit.headers) {
+        const sanitizedHeaders = new Headers(currentInit.headers);
+        sanitizedHeaders.delete('authorization');
+        sanitizedHeaders.delete('cookie');
+        sanitizedHeaders.delete('x-api-key');
+        sanitizedHeaders.delete('proxy-authorization');
+        currentInit = { ...currentInit, headers: sanitizedHeaders };
+      }
+      currentUrl = nextUrl.toString();
       continue;
     }
 
@@ -201,4 +221,71 @@ export async function safeOutboundFetch(
   }
 
   throw new Error('Gagal menyelesaikan permintaan outbound.');
+}
+
+export async function assertSafeDatabaseHost(connectionUrl: string): Promise<void> {
+  let parsed: URL;
+  try {
+    parsed = new URL(connectionUrl.trim());
+  } catch {
+    throw new Error('Format URL koneksi database tidak valid.');
+  }
+
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) {
+    throw new Error('Host database tidak boleh kosong.');
+  }
+
+  // Selalu blokir nama container internal Docker & endpoint metadata cloud
+  if (HARD_BLOCKED_HOSTS.has(host)) {
+    throw new Error(`Koneksi ke host internal terlarang (${host}) diblokir oleh SSRF Guard.`);
+  }
+
+  const allowPrivateDb =
+    process.env.ALLOW_LOCAL_DB_CONNECTORS === 'true' ||
+    process.env.NODE_ENV !== 'production';
+  const allowedHosts = getAllowedHostsFromEnv();
+  const isWhitelisted = allowedHosts.has(host);
+
+  if (!isWhitelisted && !allowPrivateDb) {
+    if (
+      DEFAULT_PRIVATE_HOSTNAMES.has(host) ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      throw new Error(
+        `Koneksi database ke host lokal/internal (${host}) diblokir. Gunakan host publik atau daftarkan di SSRF_ALLOWED_HOSTS.`,
+      );
+    }
+  }
+
+  const resolvedIps: string[] = [];
+  if (isIP(host)) {
+    resolvedIps.push(host);
+  } else {
+    try {
+      const records = await lookup(host, { all: true, verbatim: true });
+      for (const r of records) resolvedIps.push(r.address);
+    } catch {
+      // Biarkan driver DB melaporkan error DNS bila gagal resolve di jaringan dev
+      return;
+    }
+  }
+
+  for (const ip of resolvedIps) {
+    if (isHardBlockedIp(ip)) {
+      throw new Error(`Koneksi ke alamat IP metadata/link-local (${ip}) selalu diblokir.`);
+    }
+    if (
+      !isWhitelisted &&
+      !allowPrivateDb &&
+      !allowedHosts.has(normalizeIp(ip)) &&
+      isPrivateOrLoopbackIp(ip)
+    ) {
+      throw new Error(
+        `Koneksi database ke IP privat/loopback (${ip}) diblokir oleh SSRF Guard.`,
+      );
+    }
+  }
 }

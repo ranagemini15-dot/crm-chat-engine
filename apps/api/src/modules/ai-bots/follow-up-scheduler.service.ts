@@ -113,7 +113,7 @@ export class FollowUpSchedulerService {
             const customerName = conv.contactName ? `kak ${conv.contactName}` : 'kak';
             const topic = conv.buyingIntentTopic || 'produk yang tadi ditanyakan';
 
-            let followUpText = `Halo ${customerName}, izin follow-up sebentar ya  Tadi kakak sempat menanyakan soal "${topic}". Apakah jadi kami bantu siapkan atau ada detail lain yang ingin ditanyakan?`;
+            let followUpText = `Halo ${customerName}, izin follow-up sebentar ya. Tadi kakak sempat menanyakan soal "${topic}". Apakah jadi kami bantu siapkan atau ada detail lain yang ingin ditanyakan?`;
 
             try {
               const llm = await this.llmAdapter.generate({
@@ -290,7 +290,13 @@ export class FollowUpSchedulerService {
     for (const item of resumedList) {
       await Promise.all([
         this.redisService.client
-          .set(`conv_handler:${tenantId}:${item.phone}`, ActiveHandler.BOT_CS, 'EX', 86400)
+          .set(`conv_handler:${tenantId}:${item.id}`, ActiveHandler.BOT_CS, 'EX', 86400)
+          .catch(() => null),
+        this.redisService.client
+          .del(`conv_handler:${tenantId}:${item.phone}`)
+          .catch(() => null),
+        this.redisService.client
+          .del(`bot_sess:${tenantId}:${item.id}`)
           .catch(() => null),
         this.redisService.client
           .del(`wa_flow_state:${tenantId}:${item.contactId}`)
@@ -299,6 +305,7 @@ export class FollowUpSchedulerService {
       this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
         conversationId: item.id,
         activeHandler: ActiveHandler.BOT_CS,
+        handoverReason: null,
       });
     }
 
@@ -376,10 +383,10 @@ export class FollowUpSchedulerService {
             recipientPhone: targetPhone,
             preferredChannelId: meta.channelId,
             text:
-              ` *Pengingat SLA Eskalasi (15 Menit Belum Direspons)*\n\n` +
-              `Kode Tiket: *#${meta.ticketCode}*\n` +
-              `Pelanggan: ${meta.phone}\n` +
-              `Alasan: ${meta.reason}\n\n` +
+              `*Pengingat SLA Eskalasi (15 Menit Belum Direspons)*\n\n` +
+              `• Kode Tiket: *#${meta.ticketCode}*\n` +
+              `• Pelanggan: ${meta.phone}\n` +
+              `• Alasan: ${meta.reason}\n\n` +
               `Silakan balas pesan ini (awali *#${meta.ticketCode}*) atau buka *Live Chat / Inbox* -> tab *"Jawab via Bot"*.`,
           });
         } catch {

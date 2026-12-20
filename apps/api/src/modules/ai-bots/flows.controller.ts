@@ -13,6 +13,8 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { CryptoService } from '../../common/crypto.service';
+import { assertSafeOutboundUrl } from '../../common/ssrf-guard.util';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, waFlows, waFlowSubmissions } from '../../database/schema';
@@ -26,11 +28,39 @@ const flowStepSchema = z.object({
     .max(50)
     .regex(/^[a-zA-Z0-9_]+$/, 'Key field hanya boleh huruf, angka, dan _'),
   label: z.string().min(1).max(100),
-  prompt: z.string().min(2).max(1000),
-  fieldType: z.enum(['text', 'number', 'phone', 'select', 'email', 'date']).default('text'),
+  prompt: z.string().max(1000).default(''),
+  fieldType: z
+    .enum([
+      'text',
+      'number',
+      'phone',
+      'select',
+      'email',
+      'date',
+      'buttons',
+      'list',
+      'update_contact',
+      'call_webhook',
+      'assign_agent',
+    ])
+    .default('text'),
   options: z.array(z.string().min(1)).optional(),
   required: z.boolean().default(true),
   validationHint: z.string().max(200).optional(),
+  maxRetries: z.number().int().min(1).max(6).optional(),
+  headerText: z.string().max(100).optional(),
+  buttonText: z.string().max(40).optional(),
+  contactField: z.enum(['name', 'email', 'companyName', 'tag']).optional(),
+  webhookUrl: z.string().url().max(500).optional(),
+  webhookMethod: z.enum(['GET', 'POST']).optional(),
+  assignAgentId: z.string().uuid().optional(),
+  assignTeam: z.string().max(100).optional(),
+});
+
+const webhookSecretsSchema = z.object({
+  authHeaderName: z.string().max(100).optional(),
+  authHeaderValue: z.string().max(500).optional(),
+  headers: z.record(z.string().max(500)).optional(),
 });
 
 const waFlowSchema = z.object({
@@ -50,6 +80,8 @@ const waFlowSchema = z.object({
   dealTitleTemplate: z.string().max(200).default('Order dari {{name}}'),
   autoTag: z.string().max(80).nullable().optional(),
   isActive: z.boolean().default(true),
+  webhookSecrets: webhookSecretsSchema.optional(),
+  clearWebhookSecrets: z.boolean().optional(),
 });
 
 @Controller('flows')
@@ -59,16 +91,56 @@ export class FlowsController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
+    private readonly cryptoService: CryptoService,
   ) {}
+
+  private sanitizeFlow<T extends { encryptedSecrets?: string | null }>(row: T) {
+    const { encryptedSecrets, ...safe } = row;
+    return {
+      ...safe,
+      hasWebhookSecrets: Boolean(encryptedSecrets),
+    };
+  }
+
+  private async validateStepWebhooks(steps?: Array<{ webhookUrl?: string }>) {
+    if (!steps?.length) return;
+    for (const step of steps) {
+      const url = step.webhookUrl?.trim();
+      if (!url) continue;
+      try {
+        await assertSafeOutboundUrl(url);
+      } catch (err) {
+        throw new BadRequestException(
+          `URL Webhook pada langkah flow tidak diizinkan: ${err instanceof Error ? err.message : 'URL tidak aman'}`,
+        );
+      }
+    }
+  }
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      return tx
+      const rows = await tx
         .select()
         .from(waFlows)
         .where(isNull(waFlows.deletedAt))
         .orderBy(desc(waFlows.createdAt));
+      return rows.map((r) => this.sanitizeFlow(r));
+    });
+  }
+
+  @Get(':id')
+  async getOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(waFlows)
+        .where(and(eq(waFlows.id, id), isNull(waFlows.deletedAt)))
+        .limit(1);
+      if (!row) {
+        throw new NotFoundException('WhatsApp Flow tidak ditemukan.');
+      }
+      return this.sanitizeFlow(row);
     });
   }
 
@@ -80,6 +152,14 @@ export class FlowsController {
     }
 
     const d = parsed.data;
+    await this.validateStepWebhooks(d.steps);
+    const encryptedSecrets =
+      d.webhookSecrets &&
+      (d.webhookSecrets.authHeaderValue?.trim() ||
+        Object.keys(d.webhookSecrets.headers ?? {}).length > 0)
+        ? this.cryptoService.encrypt(JSON.stringify(d.webhookSecrets))
+        : null;
+
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [created] = await tx
         .insert(waFlows)
@@ -96,10 +176,11 @@ export class FlowsController {
           createDeal: d.createDeal,
           dealTitleTemplate: d.dealTitleTemplate,
           autoTag: d.autoTag?.trim() || null,
+          encryptedSecrets,
           isActive: d.isActive,
         })
         .returning();
-      return created;
+      return this.sanitizeFlow(created);
     });
   }
 
@@ -114,20 +195,85 @@ export class FlowsController {
       throw new BadRequestException(parsed.error.flatten());
     }
 
+    const { webhookSecrets, clearWebhookSecrets, ...rest } = parsed.data;
+    await this.validateStepWebhooks(rest.steps);
+
+    const encryptedSecretsUpdate = clearWebhookSecrets
+      ? null
+      : webhookSecrets !== undefined
+        ? webhookSecrets.authHeaderValue?.trim() ||
+          Object.keys(webhookSecrets.headers ?? {}).length > 0
+          ? this.cryptoService.encrypt(JSON.stringify(webhookSecrets))
+          : null
+        : undefined;
+
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [updated] = await tx
         .update(waFlows)
         .set({
-          ...parsed.data,
+          ...rest,
+          ...(rest.name !== undefined ? { name: rest.name.trim() } : {}),
+          ...(rest.description !== undefined
+            ? { description: rest.description?.trim() || null }
+            : {}),
+          ...(rest.triggerKeywords !== undefined
+            ? { triggerKeywords: rest.triggerKeywords.map((k) => k.trim()).filter(Boolean) }
+            : {}),
+          ...(rest.metaFlowId !== undefined
+            ? { metaFlowId: rest.metaFlowId?.trim() || null }
+            : {}),
+          ...(rest.completionMessage !== undefined
+            ? { completionMessage: rest.completionMessage.trim() }
+            : {}),
+          ...(rest.autoTag !== undefined ? { autoTag: rest.autoTag?.trim() || null } : {}),
+          ...(encryptedSecretsUpdate !== undefined
+            ? { encryptedSecrets: encryptedSecretsUpdate }
+            : {}),
           updatedAt: new Date(),
         })
-        .where(eq(waFlows.id, id))
+        .where(and(eq(waFlows.id, id), isNull(waFlows.deletedAt)))
         .returning();
 
       if (!updated) {
         throw new NotFoundException('WhatsApp Flow tidak ditemukan.');
       }
-      return updated;
+      return this.sanitizeFlow(updated);
+    });
+  }
+
+  @Post(':id/duplicate')
+  async duplicate(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [source] = await tx
+        .select()
+        .from(waFlows)
+        .where(and(eq(waFlows.id, id), isNull(waFlows.deletedAt)))
+        .limit(1);
+      if (!source) {
+        throw new NotFoundException('WhatsApp Flow tidak ditemukan.');
+      }
+
+      const [created] = await tx
+        .insert(waFlows)
+        .values({
+          tenantId: req.tenantId!,
+          name: `Salinan - ${source.name}`.slice(0, 150),
+          description: source.description,
+          triggerKeywords: source.triggerKeywords,
+          botId: source.botId,
+          mode: source.mode,
+          metaFlowId: source.metaFlowId,
+          steps: source.steps,
+          completionMessage: source.completionMessage,
+          createDeal: source.createDeal,
+          dealTitleTemplate: source.dealTitleTemplate,
+          autoTag: source.autoTag,
+          encryptedSecrets: source.encryptedSecrets,
+          isActive: false,
+        })
+        .returning();
+
+      return this.sanitizeFlow(created);
     });
   }
 

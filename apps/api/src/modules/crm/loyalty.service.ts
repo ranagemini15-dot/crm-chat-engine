@@ -2,9 +2,12 @@ import { createHmac, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  forwardRef,
+  Inject,
   Injectable,
   NotFoundException,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
@@ -52,6 +55,7 @@ import {
   loyaltyTransactions,
 } from '../../database/schema';
 import { SysproErpClientService } from '../ai-advisor/syspro-erp-client.service';
+import { WorkflowEngineService } from '../ai-bots/workflow-engine.service';
 
 export type TenantTx = Parameters<Parameters<DatabaseService['runInTenantTransaction']>[1]>[0];
 
@@ -227,6 +231,9 @@ export class LoyaltyService implements OnModuleDestroy {
     private readonly auditLogService: AuditLogService,
     private readonly sysproClient: SysproErpClientService,
     private readonly logger: PinoLogger,
+    @Optional()
+    @Inject(forwardRef(() => WorkflowEngineService))
+    private readonly workflowEngine?: WorkflowEngineService,
   ) {
     this.logger.setContext(LoyaltyService.name);
     this.loyaltyQueue = new Queue<LoyaltyJobQueuePayload>(QUEUE_LOYALTY_JOBS, {
@@ -906,6 +913,19 @@ export class LoyaltyService implements OnModuleDestroy {
       this.earnPointsInTx(tx, tenantId, params),
     );
     await this.dispatchPostCommitEvents(tenantId, result.events);
+    if (result.tierUpgraded && this.workflowEngine) {
+      void this.workflowEngine.emitEvent({
+        tenantId,
+        triggerType: 'loyalty_tier_upgraded',
+        contactId: params.contactId,
+        newTier: result.tier,
+        triggerPayload: {
+          previousTier: result.previousTier,
+          newTier: result.tier,
+          balanceAfter: result.balanceAfter,
+        },
+      });
+    }
     return result;
   }
 
@@ -1389,10 +1409,37 @@ export class LoyaltyService implements OnModuleDestroy {
         });
       }
 
-      return { updated, duplicated: false, events };
+      return {
+        updated,
+        duplicated: false,
+        events,
+        tierUpgraded,
+        previousTier: contact.loyaltyTier,
+        newTier: resolvedTier,
+        balanceAfter: nextPoints,
+      };
     });
 
     await this.dispatchPostCommitEvents(tenantId, outcome.events);
+    if (
+      'tierUpgraded' in outcome &&
+      outcome.tierUpgraded &&
+      this.workflowEngine
+    ) {
+      void this.workflowEngine.emitEvent({
+        tenantId,
+        triggerType: 'loyalty_tier_upgraded',
+        contactId: params.contactId,
+        phone: outcome.updated.phone,
+        contactName: outcome.updated.name,
+        newTier: outcome.newTier,
+        triggerPayload: {
+          previousTier: outcome.previousTier,
+          newTier: outcome.newTier,
+          balanceAfter: outcome.balanceAfter,
+        },
+      });
+    }
     return outcome.updated;
   }
 

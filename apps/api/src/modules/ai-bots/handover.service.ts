@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, Optional, forwardRef } from '@nestjs/common';
 import { and, desc, eq, isNull, ne } from 'drizzle-orm';
 import { ActiveHandler, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
@@ -15,6 +15,7 @@ import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
 import { BotSessionService } from './bot-session.service';
+import { WorkflowEngineService } from './workflow-engine.service';
 
 export type HandoverAssignMode = 'round_robin' | 'unassigned' | 'agent' | 'team';
 
@@ -26,6 +27,9 @@ export class HandoverService {
     private readonly channelRouter: ChannelRouterService,
     private readonly inboxGateway: InboxGateway,
     private readonly botSessionService: BotSessionService,
+    @Optional()
+    @Inject(forwardRef(() => WorkflowEngineService))
+    private readonly workflowEngine?: WorkflowEngineService,
   ) {}
 
   async requestHandover(params: {
@@ -41,6 +45,7 @@ export class HandoverService {
     assignedAgentId?: string | null;
     assignedTeam?: string | null;
     includeContextSummary?: boolean;
+    suppressWorkflowEvent?: boolean;
   }): Promise<{ assignedAgentId: string | null; assignedAgentName: string | null }> {
     let assignedAgent: { id: string; fullName: string } | undefined;
     let escalationWaPhone = '';
@@ -165,6 +170,8 @@ export class HandoverService {
           handoverReason: reasonText,
           ticketStatus: 'open',
           status: 'open',
+          followUpStatus: 'none',
+          followUpDueAt: null,
           assignedAgentId:
             assignMode === 'unassigned' || assignMode === 'team'
               ? null
@@ -179,7 +186,7 @@ export class HandoverService {
 
     await Promise.all([
       this.redisService.client.set(
-        `conv_handler:${params.tenantId}:${params.phone}`,
+        `conv_handler:${params.tenantId}:${params.conversationId}`,
         ActiveHandler.HUMAN,
         'EX',
         86400,
@@ -263,16 +270,36 @@ export class HandoverService {
           recipientPhone: escalationWaPhone,
           preferredChannelId: params.channelId,
           text:
-            ` *Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
-            `Kode Tiket: *#${ticketCode}*\n` +
-            `Pelanggan: ${params.phone}\n` +
-            `Alasan: ${params.reason}\n\n` +
-            ` *Cara Balas Cepat:* Balas langsung pesan WA ini dengan keputusan Anda (atau awali *#${ticketCode}* jika ada beberapa antrean)  Bot akan merangkai & mengirimkannya ke pelanggan.\n` +
+            `*Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
+            `• Kode Tiket: *#${ticketCode}*\n` +
+            `• Pelanggan: ${params.phone}\n` +
+            `• Alasan: ${params.reason}\n\n` +
+            `*Cara Balas Cepat:* Balas langsung pesan WA ini dengan keputusan Anda (atau awali *#${ticketCode}* jika ada beberapa antrean) — Bot akan merangkai & mengirimkannya ke pelanggan.\n` +
             `Atau buka *Live Chat / Inbox* -> tab *"Jawab via Bot"*.`,
         });
       } catch {
         // Non-fatal: WA notification to PIC is best-effort
       }
+    }
+
+    if (!params.suppressWorkflowEvent && resolvedContactId && this.workflowEngine) {
+      void this.workflowEngine
+        .handleExitEvent({
+          tenantId: params.tenantId,
+          contactId: resolvedContactId,
+          conversationId: params.conversationId,
+          eventType: 'handover',
+        })
+        .catch(() => undefined);
+      void this.workflowEngine.emitEvent({
+        tenantId: params.tenantId,
+        triggerType: 'ticket_escalated',
+        contactId: resolvedContactId,
+        conversationId: params.conversationId,
+        channelId: params.channelId,
+        phone: params.phone,
+        triggerPayload: { reason: params.reason, assignMode },
+      });
     }
 
     return {
@@ -285,13 +312,23 @@ export class HandoverService {
     };
   }
 
-  async takeover(tenantId: string, conversationId: string) {
+  async takeover(
+    tenantId: string,
+    conversationId: string,
+    options?: { agentId?: string | null; reason?: string },
+  ) {
+    const handoverReason = options?.reason?.trim() || 'Diambil alih manual oleh Admin';
+
     const conv = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select({
           id: conversations.id,
           contactId: conversations.contactId,
           phone: contacts.phone,
+          assignedAgentId: conversations.assignedAgentId,
+          ticketStatus: conversations.ticketStatus,
+          status: conversations.status,
+          activeHandler: conversations.activeHandler,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
@@ -302,22 +339,30 @@ export class HandoverService {
         throw new NotFoundException('Percakapan tidak ditemukan.');
       }
 
+      const nextAssignedAgentId =
+        existing.assignedAgentId ?? (options?.agentId ? options.agentId : null);
+
       await tx
         .update(conversations)
         .set({
           activeHandler: ActiveHandler.HUMAN,
-          handoverReason: 'Diambil alih manual oleh Admin',
+          handoverReason,
+          ticketStatus: 'open',
+          status: 'open',
+          followUpStatus: 'none',
+          followUpDueAt: null,
+          assignedAgentId: nextAssignedAgentId,
           unreadCount: 0,
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, conversationId));
 
-      return existing;
+      return { ...existing, nextAssignedAgentId };
     });
 
     await Promise.all([
       this.redisService.client.set(
-        `conv_handler:${tenantId}:${conv.phone}`,
+        `conv_handler:${tenantId}:${conversationId}`,
         ActiveHandler.HUMAN,
         'EX',
         86400,
@@ -327,7 +372,31 @@ export class HandoverService {
         .catch(() => null),
     ]);
 
-    return { conversationId, activeHandler: ActiveHandler.HUMAN };
+    this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+      conversationId,
+      activeHandler: ActiveHandler.HUMAN,
+      ticketStatus: 'open',
+      status: 'open',
+      assignedAgentId: conv.nextAssignedAgentId,
+      handoverReason,
+    });
+
+    if (this.workflowEngine) {
+      void this.workflowEngine
+        .handleExitEvent({
+          tenantId,
+          contactId: conv.contactId,
+          conversationId,
+          eventType: 'handover',
+        })
+        .catch(() => undefined);
+    }
+
+    return {
+      conversationId,
+      activeHandler: ActiveHandler.HUMAN,
+      assignedAgentId: conv.nextAssignedAgentId,
+    };
   }
 
   async returnToBot(tenantId: string, conversationId: string, botRole = ActiveHandler.BOT_CS) {
@@ -360,7 +429,18 @@ export class HandoverService {
     });
 
     await Promise.all([
-      this.redisService.client.set(`conv_handler:${tenantId}:${conv.phone}`, botRole, 'EX', 86400),
+      this.redisService.client.set(
+        `conv_handler:${tenantId}:${conversationId}`,
+        botRole,
+        'EX',
+        86400,
+      ),
+      this.redisService.client
+        .del(`conv_handler:${tenantId}:${conv.phone}`)
+        .catch(() => null),
+      this.redisService.client
+        .del(`bot_sess:${tenantId}:${conversationId}`)
+        .catch(() => null),
       this.redisService.client
         .del(`wa_flow_state:${tenantId}:${conv.contactId}`)
         .catch(() => null),
@@ -371,6 +451,13 @@ export class HandoverService {
         .zrem(`handover_sla_zset:${tenantId}`, conversationId)
         .catch(() => null),
     ]);
+
+    this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+      conversationId,
+      activeHandler: botRole,
+      handoverReason: null,
+    });
+
     return { conversationId, activeHandler: botRole };
   }
 }

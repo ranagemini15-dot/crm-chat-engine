@@ -151,6 +151,56 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
 
     if (
       phone &&
+      normalizedEvent.includes('MESSAGES_UPSERT') &&
+      isFromMe
+    ) {
+      const channelRow = await this.databaseService.runInTenantTransaction(
+        job.tenantId,
+        async (tx) => {
+          const [ch] = await tx
+            .select({ id: waChannels.id })
+            .from(waChannels)
+            .where(eq(waChannels.instanceName, job.instanceName))
+            .limit(1);
+          return ch;
+        },
+      );
+
+      if (channelRow) {
+        const cleanDigits = phone.replace(/[^0-9]/g, '');
+        const [byId, byRecent] = await Promise.all([
+          waMessageId
+            ? this.redisService.client
+                .get(`sys_outbound_id:${job.tenantId}:${waMessageId}`)
+                .catch(() => null)
+            : Promise.resolve(null),
+          this.redisService.client
+            .get(`sys_outbound_recent:${job.tenantId}:${channelRow.id}:${cleanDigits}`)
+            .catch(() => null),
+        ]);
+
+        if (!byId && !byRecent) {
+          try {
+            await this.botOrchestrator.handleManualHumanOutbound({
+              tenantId: job.tenantId,
+              channelId: channelRow.id,
+              phone,
+              text: rawInboundSelection || '[Pesan Manual Admin dari WhatsApp]',
+              externalMessageId: waMessageId,
+            });
+          } catch (err) {
+            if (dedupKey) {
+              await this.redisService.client.del(dedupKey).catch(() => null);
+            }
+            throw err;
+          }
+        }
+      }
+      return { actionId: resolvedActionId };
+    }
+
+    if (
+      phone &&
       inboundSelection &&
       normalizedEvent.includes('MESSAGES_UPSERT') &&
       !isFromMe

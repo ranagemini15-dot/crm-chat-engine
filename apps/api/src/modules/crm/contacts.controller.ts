@@ -6,8 +6,11 @@ import {
   ConflictException,
   Controller,
   Delete,
+  forwardRef,
   Get,
+  Inject,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -63,6 +66,7 @@ import { Roles, RolesGuard } from '../auth/roles.guard';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 import { CONTACT_JOBS_DIR, ContactJobsService } from './contact-jobs.service';
 import { LoyaltyService } from './loyalty.service';
+import { WorkflowEngineService } from '../ai-bots/workflow-engine.service';
 import {
   buildBlacklistTagExistsSql,
   buildNoUserGroupSql,
@@ -433,6 +437,9 @@ export class ContactsController {
     private readonly cryptoService: CryptoService,
     private readonly contactJobsService: ContactJobsService,
     private readonly loyaltyService: LoyaltyService,
+    @Optional()
+    @Inject(forwardRef(() => WorkflowEngineService))
+    private readonly workflowEngine?: WorkflowEngineService,
   ) {}
 
   private normalizeIndoPhoneOrThrow(raw: string): string {
@@ -713,6 +720,25 @@ export class ContactsController {
       return row;
     }).then((row) => {
       void this.loyaltyService.awardSignupBonusIfEnabled(tenantId, row.id);
+      if (this.workflowEngine) {
+        void this.workflowEngine.emitEvent({
+          tenantId,
+          triggerType: 'contact_created',
+          contactId: row.id,
+          phone: row.phone,
+          contactName: row.name,
+        });
+        for (const t of row.tags ?? []) {
+          void this.workflowEngine.emitEvent({
+            tenantId,
+            triggerType: 'tag_added',
+            contactId: row.id,
+            phone: row.phone,
+            contactName: row.name,
+            tag: t,
+          });
+        }
+      }
       return row;
     });
   }
@@ -2996,6 +3022,40 @@ export class ContactsController {
         },
       });
 
+      return { updated, prevTags: existing.tags ?? [], nextTags };
+    }).then(({ updated, prevTags, nextTags }) => {
+      if (this.workflowEngine && dto.tags !== undefined) {
+        const addedTags = nextTags.filter((t) => !prevTags.includes(t));
+        const removedTags = prevTags.filter((t) => !nextTags.includes(t));
+        for (const t of addedTags) {
+          void this.workflowEngine
+            .handleExitEvent({
+              tenantId,
+              contactId: updated.id,
+              eventType: 'tag_added',
+              tag: t,
+            })
+            .catch(() => undefined);
+          void this.workflowEngine.emitEvent({
+            tenantId,
+            triggerType: 'tag_added',
+            contactId: updated.id,
+            phone: updated.phone,
+            contactName: updated.name,
+            tag: t,
+          });
+        }
+        for (const t of removedTags) {
+          void this.workflowEngine.emitEvent({
+            tenantId,
+            triggerType: 'tag_removed',
+            contactId: updated.id,
+            phone: updated.phone,
+            contactName: updated.name,
+            tag: t,
+          });
+        }
+      }
       return updated;
     });
   }

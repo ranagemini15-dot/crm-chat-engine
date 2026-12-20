@@ -17,6 +17,7 @@ import type { JwtUserPayload } from '../auth/jwt-auth.guard';
 import { RedisService } from '../redis/redis.service';
 
 const SESSION_CACHE_TTL_SEC = 300;
+const AGENT_PRESENCE_TTL_SEC = 6 * 3600;
 
 interface SocketUserData {
   userId: string;
@@ -48,6 +49,7 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   private readonly presenceByConv = new Map<string, Map<string, PresenceEntry>>();
   private readonly socketConvs = new Map<string, Set<string>>();
+  private readonly userSockets = new Map<string, Set<string>>();
 
   constructor(
     private readonly jwtService: JwtService,
@@ -115,6 +117,7 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
       client.data = { ...(client.data ?? {}), ...userData };
 
       await client.join(`tenant:${payload.tenantId}`);
+      await this.markAgentPresence(payload.tenantId, payload.sub, client.id, 'connect');
     } catch {
       client.disconnect(true);
     }
@@ -122,6 +125,9 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
   handleDisconnect(client: Socket): void {
     const data = client.data as Partial<SocketUserData> | undefined;
+    if (data?.tenantId && data.userId) {
+      void this.markAgentPresence(data.tenantId, data.userId, client.id, 'disconnect');
+    }
     const convKeys = this.socketConvs.get(client.id);
     if (!convKeys || !data?.tenantId || !data.userId) {
       this.socketConvs.delete(client.id);
@@ -215,6 +221,50 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @MessageBody() body: { conversationId?: string },
   ): void {
     this.updateTypingState(client, body?.conversationId, false);
+  }
+
+  @SubscribeMessage('agent:heartbeat')
+  handleAgentHeartbeat(@ConnectedSocket() client: Socket): void {
+    const data = client.data as Partial<SocketUserData> | undefined;
+    if (!data?.tenantId || !data.userId) return;
+    void this.markAgentPresence(data.tenantId, data.userId, client.id, 'heartbeat');
+  }
+
+  private async markAgentPresence(
+    tenantId: string,
+    userId: string,
+    socketId: string,
+    action: 'connect' | 'disconnect' | 'heartbeat',
+  ): Promise<void> {
+    const key = `${tenantId}:${userId}`;
+    let set = this.userSockets.get(key);
+    if (!set && action !== 'disconnect') {
+      set = new Set<string>();
+      this.userSockets.set(key, set);
+    }
+    if (action === 'connect' || action === 'heartbeat') {
+      set!.add(socketId);
+    } else if (set) {
+      set.delete(socketId);
+      if (set.size === 0) {
+        this.userSockets.delete(key);
+      }
+    }
+
+    const connectedSockets = this.userSockets.get(key)?.size ?? 0;
+    const status: 'online' | 'offline' = connectedSockets > 0 ? 'online' : 'offline';
+    const redisKey = `presence:tenant:${tenantId}:agents`;
+    const payload = JSON.stringify({
+      status,
+      connectedSockets,
+      lastSeenAt: new Date().toISOString(),
+    });
+    try {
+      await this.redisService.client.hset(redisKey, userId, payload);
+      await this.redisService.client.expire(redisKey, AGENT_PRESENCE_TTL_SEC);
+    } catch {
+      // ignore redis presence failures so inbox chat is unaffected
+    }
   }
 
   emitToTenant(tenantId: string, event: string, data: Record<string, unknown>): void {

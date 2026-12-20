@@ -1,4 +1,4 @@
-import { safeOutboundFetch } from '../../common/ssrf-guard.util';
+import { assertSafeDatabaseHost, safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import mysql from 'mysql2/promise';
@@ -284,6 +284,14 @@ export class ProductDbConnectorService {
       }
     }
 
+    try {
+      await assertSafeDatabaseHost(connectionUrl);
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Host database diblokir oleh kebijakan keamanan.',
+      );
+    }
+
     if (dbType === 'postgresql') {
       const pool = new Pool({
         connectionString: connectionUrl,
@@ -387,6 +395,14 @@ export class ProductDbConnectorService {
           `Endpoint API Error: ${err instanceof Error ? err.message : 'Gagal mengambil data API'}`,
         );
       }
+    }
+
+    try {
+      await assertSafeDatabaseHost(config.connectionUrl);
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Host database diblokir oleh kebijakan keamanan.',
+      );
     }
 
     const { sql, params } = this.buildSafeSelectQuery(config, keywords);

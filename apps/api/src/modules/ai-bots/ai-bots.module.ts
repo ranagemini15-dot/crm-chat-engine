@@ -13,6 +13,8 @@ import { LlmProviderAdapter } from './llm-provider.adapter';
 import { ProductDbConnectorService } from './product-db-connector.service';
 import { ProductDbController } from './product-db.controller';
 import { WorkflowEngineService } from './workflow-engine.service';
+import { WorkflowExecutionWorker } from './workflow-execution.worker';
+import { WorkflowHooksPublicController } from './workflow-hooks-public.controller';
 import { WorkflowsController } from './workflows.controller';
 
 @Global()
@@ -24,6 +26,7 @@ import { WorkflowsController } from './workflows.controller';
     BotsController,
     FlowsController,
     WorkflowsController,
+    WorkflowHooksPublicController,
   ],
   providers: [
     LlmProviderAdapter,
@@ -32,6 +35,7 @@ import { WorkflowsController } from './workflows.controller';
     ProductDbConnectorService,
     FlowRunnerService,
     WorkflowEngineService,
+    WorkflowExecutionWorker,
     BotOrchestratorService,
     FollowUpSchedulerService,
     CryptoService,

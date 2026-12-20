@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
+import { CryptoService } from '../../common/crypto.service';
 import { safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -59,6 +60,7 @@ export class FlowRunnerService {
     private readonly redisService: RedisService,
     private readonly botSessionService: BotSessionService,
     private readonly handoverService: HandoverService,
+    private readonly cryptoService: CryptoService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(FlowRunnerService.name);
@@ -212,7 +214,7 @@ export class FlowRunnerService {
             retryExhausted: true,
             handoverReason: reason,
             replyText:
-              'Mohon maaf Kak, sepertinya format jawaban masih belum sesuai. Agar lebih mudah, saya sambungkan langsung ke Admin/CS kami ya ',
+              'Mohon maaf Kak, sepertinya format jawaban masih belum sesuai. Agar lebih mudah, saya sambungkan langsung ke Admin/CS kami ya.',
           };
         }
 
@@ -465,6 +467,33 @@ export class FlowRunnerService {
     });
   }
 
+  private decryptFlowHeaders(encryptedSecrets?: string | null): Record<string, string> {
+    if (!encryptedSecrets) return {};
+    try {
+      const raw = this.cryptoService.decrypt(encryptedSecrets);
+      const parsed = JSON.parse(raw) as {
+        headers?: Record<string, unknown>;
+        authHeaderName?: string;
+        authHeaderValue?: string;
+      };
+      const out: Record<string, string> = {};
+      if (parsed.headers && typeof parsed.headers === 'object') {
+        for (const [k, v] of Object.entries(parsed.headers)) {
+          if (k.trim() && typeof v === 'string' && v.trim()) {
+            out[k.trim()] = v.trim();
+          }
+        }
+      }
+      if (parsed.authHeaderName?.trim() && parsed.authHeaderValue?.trim()) {
+        out[parsed.authHeaderName.trim()] = parsed.authHeaderValue.trim();
+      }
+      return out;
+    } catch {
+      this.logger.warn('Failed to decrypt wa_flow secrets');
+      return {};
+    }
+  }
+
   private async executeWebhookNode(
     tenantId: string,
     conversationId: string,
@@ -477,9 +506,10 @@ export class FlowRunnerService {
     if (!url) return;
     const method = step.webhookMethod === 'GET' ? 'GET' : 'POST';
     try {
-      await safeOutboundFetch(url, {
+      const secretHeaders = this.decryptFlowHeaders(flow.encryptedSecrets);
+      const res = await safeOutboundFetch(url, {
         method,
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...secretHeaders },
         body:
           method === 'POST'
             ? JSON.stringify({
@@ -495,6 +525,31 @@ export class FlowRunnerService {
         timeoutMs: 8000,
         maxRedirects: 2,
       });
+
+      if (res.ok) {
+        const contentType = res.headers.get('content-type') || '';
+        if (contentType.includes('application/json')) {
+          const rawText = (await res.text()).slice(0, 4096);
+          try {
+            const parsed = JSON.parse(rawText) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              for (const [k, v] of Object.entries(parsed as Record<string, unknown>).slice(0, 10)) {
+                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
+                  answers[`${step.key}_${k}`] = String(v).slice(0, 500);
+                }
+              }
+            } else if (
+              typeof parsed === 'string' ||
+              typeof parsed === 'number' ||
+              typeof parsed === 'boolean'
+            ) {
+              answers[step.key] = String(parsed).slice(0, 500);
+            }
+          } catch {
+            // Non-JSON or truncated payload is safe to ignore
+          }
+        }
+      }
     } catch (err) {
       this.logger.warn(
         { tenantId, flowId: flow.id, stepKey: step.key, error: err instanceof Error ? err.message : 'Webhook failed' },
@@ -915,7 +970,7 @@ export class FlowRunnerService {
     totalSteps: number,
     flowTitle?: string,
   ): string {
-    const header = flowTitle ? ` *${flowTitle}*\n\n` : '';
+    const header = flowTitle ? `📋 *${flowTitle}*\n\n` : '';
     const progress = `_(Langkah ${stepNum}/${totalSteps})_\n`;
     let body = `${step.prompt}`;
     if (

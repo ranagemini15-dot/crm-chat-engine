@@ -403,13 +403,35 @@ export class BotSessionService {
     }
   }
 
+  async acquireConversationLockWithWait(
+    tenantId: string,
+    conversationId: string,
+    options?: { ttlSec?: number; maxWaitMs?: number; retryDelayMs?: number },
+  ): Promise<string | null> {
+    const ttlSec = options?.ttlSec ?? 25;
+    const maxWaitMs = Math.min(Math.max(options?.maxWaitMs ?? 4500, 0), 10000);
+    const retryDelayMs = Math.min(Math.max(options?.retryDelayMs ?? 300, 100), 1000);
+    const deadline = Date.now() + maxWaitMs;
+
+    let attempt = 0;
+    while (true) {
+      const token = await this.acquireConversationLock(tenantId, conversationId, ttlSec);
+      if (token) return token;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      const waitMs = Math.min(retryDelayMs + attempt * 50, remaining);
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      attempt++;
+    }
+  }
+
   async checkContactReplyRateLimit(
     tenantId: string,
     contactKey: string,
     options?: { minIntervalSec?: number; maxPerMinute?: number },
   ): Promise<{ allowed: boolean; reason?: 'min_interval' | 'per_minute' }> {
-    const minIntervalSec = Math.min(Math.max(Math.round(options?.minIntervalSec ?? 3), 1), 30);
-    const maxPerMinute = Math.min(Math.max(Math.round(options?.maxPerMinute ?? 8), 1), 60);
+    const minIntervalSec = Math.min(Math.max(Math.round(options?.minIntervalSec ?? 2), 1), 30);
+    const maxPerMinute = Math.min(Math.max(Math.round(options?.maxPerMinute ?? 10), 1), 60);
 
     try {
       const gapKey = `bot_rl_gap:${tenantId}:${contactKey}`;

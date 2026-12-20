@@ -2020,18 +2020,6 @@ export default function BotsStudioPage() {
                           </button>
                         </div>
                       ))}
-                      {simLoading && (
-                        <div className="flex justify-start">
-                          <div className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs text-gray-500 dark:border-neutral-700 dark:bg-neutral-900">
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500" />
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:120ms]" />
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:240ms]" />
-                            <span className="ms-1 text-[11px]">
-                              {brainBot?.displayName || brainBot?.botRole || 'Bot'} sedang mengetik...
-                            </span>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
@@ -2049,8 +2037,8 @@ export default function BotsStudioPage() {
                         onClick={() => setWizUseDb('no')}
                         className={`rounded-xl px-4 py-2 text-xs font-semibold ${
                           wizUseDb === 'no'
-                            ? 'bg-slate-900 text-white'
-                            : 'border border-gray-200 bg-white text-gray-700'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'border border-border bg-card text-foreground'
                         }`}
                       >
                         Tidak, Cukup Dokumen Saja
@@ -2142,7 +2130,7 @@ export default function BotsStudioPage() {
                 <button
                   type="button"
                   onClick={() => setWizardStep((s) => Math.min(4, s + 1))}
-                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white"
+                  className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover"
                 >
                   Lanjut
                 </button>
@@ -2430,7 +2418,7 @@ export default function BotsStudioPage() {
                           },
                         })
                       }
-                      className="h-4 w-4 accent-emerald-600"
+                      className="h-4 w-4 accent-primary"
                     />
                   </div>
 
@@ -2554,7 +2542,7 @@ export default function BotsStudioPage() {
                       )}
                       {editingBot.apiKeyInvalid && !clearEditApiKey && (
                         <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
-                          Key lama tidak dapat dibaca  silakan ganti
+                          Key lama tidak dapat dibaca — silakan ganti
                         </span>
                       )}
                       {clearEditApiKey && (
@@ -2839,18 +2827,6 @@ export default function BotsStudioPage() {
                             </div>
                           </div>
                         ))}
-                      {simLoading && (
-                        <div className="flex justify-start">
-                          <div className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 text-xs text-gray-500 dark:border-neutral-700 dark:bg-neutral-900">
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500" />
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:120ms]" />
-                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:240ms]" />
-                            <span className="ms-1 text-[11px]">
-                              {brainBot?.displayName || brainBot?.botRole || 'Bot'} sedang mengetik...
-                            </span>
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
                 </div>
@@ -3157,15 +3133,15 @@ export default function BotsStudioPage() {
                             {msg.role === 'model' && msg.sandboxMeta && (
                               <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
                                 <span>Rule: <strong className="text-foreground">{msg.sandboxMeta.triggeredRule}</strong></span>
-                                <span className="tabular-nums"> Token: {(msg.tokensUsed ?? 0).toLocaleString('id-ID')}</span>
+                                <span className="tabular-nums">• Token: {(msg.tokensUsed ?? 0).toLocaleString('id-ID')}</span>
                                 {msg.sandboxMeta.strictGroundingActive && (
                                   <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-300">
-                                     <ShieldCheck className="h-2.5 w-2.5" /> Strict
+                                    • <ShieldCheck className="h-2.5 w-2.5" /> Strict
                                   </span>
                                 )}
                                 {msg.sandboxMeta.wouldTriggerHandover && (
                                   <span className="font-semibold text-rose-600 dark:text-rose-400">
-                                     Akan Handover
+                                    • Akan Handover
                                   </span>
                                 )}
                               </div>
@@ -3305,7 +3281,7 @@ export default function BotsStudioPage() {
               <button
                 type="button"
                 onClick={() => setViewingDoc(null)}
-                className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+                className="rounded-xl bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:bg-primary-hover"
               >
                 Tutup
               </button>

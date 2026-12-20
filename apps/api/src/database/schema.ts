@@ -5,6 +5,7 @@ import {
   text,
   boolean,
   integer,
+  smallint,
   bigint,
   jsonb,
   timestamp,
@@ -18,6 +19,7 @@ import type {
   ChannelDelayConfig,
   ChannelRoutingConfig,
   TenantQuotas,
+  TenantSlaConfig,
 } from '@crm/shared';
 
 const vector768 = customType<{ data: number[]; driverData: string }>({
@@ -57,6 +59,7 @@ export const tenants = pgTable('tenants', {
     .$type<{ startHour: number; endHour: number; followUpDelayHours: number }>()
     .notNull()
     .default({ startHour: 8, endHour: 20, followUpDelayHours: 4 }),
+  slaConfig: jsonb('sla_config').$type<TenantSlaConfig | null>(),
   encryptedAiApiKey: text('encrypted_ai_api_key'),
   aiApiKeys: jsonb('ai_api_keys').$type<TenantAiApiKeyItem[]>().notNull().default([]),
   quickReplies: jsonb('quick_replies')
@@ -229,6 +232,21 @@ export const conversations = pgTable('conversations', {
   buyingIntentTopic: text('buying_intent_topic'),
   ctwaCampaignId: uuid('ctwa_campaign_id'),
   ctwaAttribution: jsonb('ctwa_attribution').$type<Record<string, unknown> | null>(),
+  firstInboundAt: timestamp('first_inbound_at', { withTimezone: true }),
+  firstBotReplyAt: timestamp('first_bot_reply_at', { withTimezone: true }),
+  handoverAt: timestamp('handover_at', { withTimezone: true }),
+  firstHumanReplyAt: timestamp('first_human_reply_at', { withTimezone: true }),
+  firstHumanAgentId: uuid('first_human_agent_id').references(() => users.id, { onDelete: 'set null' }),
+  resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  frtBusinessSeconds: integer('frt_business_seconds'),
+  botFrtSeconds: integer('bot_frt_seconds'),
+  artBusinessSeconds: integer('art_business_seconds'),
+  resolutionBusinessSeconds: integer('resolution_business_seconds'),
+  slaBreached: boolean('sla_breached'),
+  slaComputedAt: timestamp('sla_computed_at', { withTimezone: true }),
+  csatScore: smallint('csat_score'),
+  csatComment: text('csat_comment'),
+  csatRatedAt: timestamp('csat_rated_at', { withTimezone: true }),
   status: varchar('status', { length: 32 }).notNull().default('open'),
   lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
@@ -250,6 +268,7 @@ export const messages = pgTable('messages', {
     .references(() => waChannels.id, { onDelete: 'cascade' }),
   direction: varchar('direction', { length: 16 }).notNull(),
   senderType: varchar('sender_type', { length: 32 }).notNull(),
+  senderUserId: uuid('sender_user_id').references(() => users.id, { onDelete: 'set null' }),
   content: text('content'),
   mediaUrl: text('media_url'),
   ctaPayload: jsonb('cta_payload').$type<Record<string, unknown>>(),
@@ -472,6 +491,7 @@ export const waFlows = pgTable('wa_flows', {
   createDeal: boolean('create_deal').notNull().default(true),
   dealTitleTemplate: varchar('deal_title_template', { length: 200 }).default('Order dari {{name}}'),
   autoTag: varchar('auto_tag', { length: 80 }),
+  encryptedSecrets: text('encrypted_secrets'),
   submissionsCount: integer('submissions_count').notNull().default(0),
   isActive: boolean('is_active').notNull().default(true),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
@@ -618,14 +638,35 @@ export const omnichannelConnectors = pgTable('omnichannel_connectors', {
 
 
 export interface WorkflowActionStep {
+  id?: string;
+  label?: string;
   type:
-    | 'add_tag' | 'update_contact_field'
+    | 'add_tag'
+    | 'remove_tag'
+    | 'update_contact_field'
     | 'set_ticket_priority'
     | 'assign_agent'
     | 'create_deal'
     | 'send_whatsapp'
-    | 'call_webhook';
+    | 'call_webhook'
+    | 'delay'
+    | 'condition'
+    | 'add_loyalty_points'
+    | 'redeem_loyalty_points';
   config: Record<string, unknown>;
+  thenActions?: WorkflowActionStep[];
+  elseActions?: WorkflowActionStep[];
+}
+
+export interface WorkflowExitCondition {
+  type: 'on_contact_reply' | 'on_order_paid' | 'on_tag_added' | 'on_handover';
+  tag?: string;
+}
+
+export interface WorkflowSettings {
+  allowReEntry?: boolean;
+  reEntryCooldownMinutes?: number;
+  maxExecutionsPerContact?: number;
 }
 
 export const automationWorkflows = pgTable('automation_workflows', {
@@ -638,7 +679,11 @@ export const automationWorkflows = pgTable('automation_workflows', {
   triggerType: varchar('trigger_type', { length: 50 }).notNull(),
   triggerConfig: jsonb('trigger_config').$type<Record<string, unknown>>().notNull().default({}),
   actions: jsonb('actions').$type<WorkflowActionStep[]>().notNull().default([]),
+  exitConditions: jsonb('exit_conditions').$type<WorkflowExitCondition[]>().notNull().default([]),
+  settings: jsonb('settings').$type<WorkflowSettings>().notNull().default({}),
   encryptedSecrets: text('encrypted_secrets'),
+  webhookTokenHash: varchar('webhook_token_hash', { length: 128 }),
+  encryptedWebhookToken: text('encrypted_webhook_token'),
   runsCount: integer('runs_count').notNull().default(0),
   lastRunAt: timestamp('last_run_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),
@@ -660,6 +705,64 @@ export const automationWorkflowLogs = pgTable('automation_workflow_logs', {
   status: varchar('status', { length: 24 }).notNull().default('success'),
   summary: text('summary'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const workflowExecutions = pgTable('workflow_executions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => automationWorkflows.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id')
+    .notNull()
+    .references(() => contacts.id, { onDelete: 'cascade' }),
+  conversationId: uuid('conversation_id').references(() => conversations.id, { onDelete: 'set null' }),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
+  triggerType: varchar('trigger_type', { length: 50 }).notNull(),
+  triggerPayload: jsonb('trigger_payload').$type<Record<string, unknown>>().notNull().default({}),
+  status: varchar('status', { length: 24 }).notNull().default('queued'),
+  exitReason: text('exit_reason'),
+  currentStepPath: jsonb('current_step_path').$type<Array<Record<string, unknown>>>().notNull().default([]),
+  contextData: jsonb('context_data').$type<Record<string, unknown>>().notNull().default({}),
+  scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
+  lockedAt: timestamp('locked_at', { withTimezone: true }),
+  lockedBy: varchar('locked_by', { length: 100 }),
+  attemptCount: integer('attempt_count').notNull().default(0),
+  executionDepth: integer('execution_depth').notNull().default(0),
+  visitedWorkflowIds: uuid('visited_workflow_ids').array().notNull().default([]),
+  startedAt: timestamp('started_at', { withTimezone: true }).defaultNow().notNull(),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const workflowExecutionSteps = pgTable('workflow_execution_steps', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  executionId: uuid('execution_id')
+    .notNull()
+    .references(() => workflowExecutions.id, { onDelete: 'cascade' }),
+  workflowId: uuid('workflow_id')
+    .notNull()
+    .references(() => automationWorkflows.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  stepId: varchar('step_id', { length: 100 }).notNull(),
+  stepType: varchar('step_type', { length: 50 }).notNull(),
+  stepLabel: varchar('step_label', { length: 160 }),
+  idempotencyKey: varchar('idempotency_key', { length: 200 }).notNull(),
+  status: varchar('status', { length: 24 }).notNull().default('waiting'),
+  scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
+  executedAt: timestamp('executed_at', { withTimezone: true }),
+  durationMs: integer('duration_ms'),
+  inputSummary: jsonb('input_summary').$type<Record<string, unknown>>().notNull().default({}),
+  outputSummary: jsonb('output_summary').$type<Record<string, unknown>>().notNull().default({}),
+  errorMessage: text('error_message'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 
@@ -1205,6 +1308,74 @@ export const contactImportJobs = pgTable('contact_import_jobs', {
   createdBy: uuid('created_by'),
   startedAt: timestamp('started_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+
+export const analyticsDailySummary = pgTable('analytics_daily_summary', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  summaryDate: date('summary_date').notNull(),
+  channelKey: varchar('channel_key', { length: 40 }).notNull().default('all'),
+  agentKey: varchar('agent_key', { length: 40 }).notNull().default('all'),
+  inboundCount: integer('inbound_count').notNull().default(0),
+  outboundCount: integer('outbound_count').notNull().default(0),
+  aiReplyCount: integer('ai_reply_count').notNull().default(0),
+  humanReplyCount: integer('human_reply_count').notNull().default(0),
+  conversationsOpened: integer('conversations_opened').notNull().default(0),
+  conversationsResolved: integer('conversations_resolved').notNull().default(0),
+  escalatedHandoverCount: integer('escalated_handover_count').notNull().default(0),
+  aiDeflectedCount: integer('ai_deflected_count').notNull().default(0),
+  frtSumSeconds: bigint('frt_sum_seconds', { mode: 'number' }).notNull().default(0),
+  frtMeasuredCount: integer('frt_measured_count').notNull().default(0),
+  botFrtSumSeconds: bigint('bot_frt_sum_seconds', { mode: 'number' }).notNull().default(0),
+  botFrtMeasuredCount: integer('bot_frt_measured_count').notNull().default(0),
+  artSumSeconds: bigint('art_sum_seconds', { mode: 'number' }).notNull().default(0),
+  artMeasuredCount: integer('art_measured_count').notNull().default(0),
+  resolutionSumSeconds: bigint('resolution_sum_seconds', { mode: 'number' }).notNull().default(0),
+  resolutionMeasuredCount: integer('resolution_measured_count').notNull().default(0),
+  slaMetCount: integer('sla_met_count').notNull().default(0),
+  slaBreachCount: integer('sla_breach_count').notNull().default(0),
+  csatSum: integer('csat_sum').notNull().default(0),
+  csatCount: integer('csat_count').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const analyticsHourlySummary = pgTable('analytics_hourly_summary', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  bucketHour: timestamp('bucket_hour', { withTimezone: true }).notNull(),
+  channelKey: varchar('channel_key', { length: 40 }).notNull().default('all'),
+  inboundCount: integer('inbound_count').notNull().default(0),
+  outboundCount: integer('outbound_count').notNull().default(0),
+  aiReplyCount: integer('ai_reply_count').notNull().default(0),
+  humanReplyCount: integer('human_reply_count').notNull().default(0),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const reportExportJobs = pgTable('report_export_jobs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  requestedBy: uuid('requested_by').references(() => users.id, { onDelete: 'set null' }),
+  roleScope: varchar('role_scope', { length: 16 }).notNull(),
+  reportType: varchar('report_type', { length: 40 }).notNull(),
+  format: varchar('format', { length: 16 }).notNull(),
+  status: varchar('status', { length: 24 }).notNull().default('queued'),
+  fileName: varchar('file_name', { length: 255 }),
+  resultFilePath: text('result_file_path'),
+  rowCount: integer('row_count').notNull().default(0),
+  filters: jsonb('filters').$type<Record<string, unknown>>().notNull().default({}),
+  errorMessage: text('error_message'),
+  startedAt: timestamp('started_at', { withTimezone: true }),
+  completedAt: timestamp('completed_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });

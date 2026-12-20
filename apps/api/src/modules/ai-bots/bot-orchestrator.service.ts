@@ -101,6 +101,101 @@ export class BotOrchestratorService {
     this.logger.setContext(BotOrchestratorService.name);
   }
 
+  async handleManualHumanOutbound(params: {
+    tenantId: string;
+    channelId: string;
+    phone: string;
+    text: string;
+    externalMessageId?: string;
+  }): Promise<{ pausedBot: boolean; inserted: boolean; conversationId: string }> {
+    const cleanPhone = normalizeInboundIdentifier(params.phone);
+    const { conversation, outboundMsg, inserted } =
+      await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const now = new Date();
+        const [c] = await tx
+          .insert(contacts)
+          .values({
+            tenantId: params.tenantId,
+            phone: cleanPhone,
+            lastActivityAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [contacts.tenantId, contacts.phone],
+            set: { updatedAt: now, lastActivityAt: now },
+          })
+          .returning();
+
+        const [existingConv] = await tx
+          .select()
+          .from(conversations)
+          .where(
+            and(
+              eq(conversations.contactId, c.id),
+              eq(conversations.channelId, params.channelId),
+            ),
+          )
+          .limit(1);
+
+        const conv =
+          existingConv ??
+          (
+            await tx
+              .insert(conversations)
+              .values({
+                tenantId: params.tenantId,
+                contactId: c.id,
+                channelId: params.channelId,
+                activeHandler: ActiveHandler.HUMAN,
+                handoverReason: 'Admin membalas langsung dari WhatsApp',
+              })
+              .returning()
+          )[0];
+
+        const [msg] = await tx
+          .insert(messages)
+          .values({
+            tenantId: params.tenantId,
+            conversationId: conv.id,
+            channelId: params.channelId,
+            direction: MessageDirection.OUTBOUND,
+            senderType: ActiveHandler.HUMAN,
+            content: params.text,
+            externalMessageId: params.externalMessageId ?? null,
+            status: 'sent',
+          })
+          .onConflictDoNothing()
+          .returning();
+
+        if (!msg) {
+          return { conversation: conv, outboundMsg: null, inserted: false };
+        }
+
+        await tx
+          .update(conversations)
+          .set({ lastMessageAt: now, updatedAt: now })
+          .where(eq(conversations.id, conv.id));
+
+        return { conversation: conv, outboundMsg: msg, inserted: true };
+      });
+
+    if (inserted && outboundMsg) {
+      this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+        conversationId: conversation.id,
+        message: outboundMsg,
+      });
+    }
+
+    let pausedBot = false;
+    if (conversation.activeHandler !== ActiveHandler.HUMAN) {
+      await this.handoverService.takeover(params.tenantId, conversation.id, {
+        reason: 'Admin membalas langsung dari WhatsApp',
+      });
+      pausedBot = true;
+    }
+
+    return { pausedBot, inserted, conversationId: conversation.id };
+  }
+
   async handleInboundMessage(params: {
     tenantId: string;
     channelId: string;
@@ -238,10 +333,10 @@ export class BotOrchestratorService {
     const endHour = tenantRow?.businessHours?.endHour ?? 20;
     const followUpDelayHours = tenantRow?.businessHours?.followUpDelayHours ?? FOLLOW_UP_DELAY_HOURS;
 
-    // STEP 1: Check Human Handover (Redis + DB conversations.active_handler)
-    const cachedHandler = await this.redisService.client.get(
-      `conv_handler:${params.tenantId}:${cleanPhone}`,
-    );
+    // STEP 1: Check Human Handover per conversation (Redis + DB conversations.active_handler)
+    const cachedHandler = await this.redisService.client
+      .get(`conv_handler:${params.tenantId}:${conversation.id}`)
+      .catch(() => null);
     const activeHandler = cachedHandler || conversation.activeHandler;
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
@@ -259,7 +354,10 @@ export class BotOrchestratorService {
         .where(eq(contacts.id, contact.id));
     });
 
-    if (activeHandler === ActiveHandler.HUMAN) {
+    if (
+      activeHandler === ActiveHandler.HUMAN ||
+      conversation.activeHandler === ActiveHandler.HUMAN
+    ) {
       await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
         await tx
           .update(conversations)
@@ -273,19 +371,31 @@ export class BotOrchestratorService {
       return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
     }
 
-    // Redis mutex lock per conversationId agar bubble chat beruntun tidak memicu eksekusi paralel
+    // Redis mutex lock per conversationId with brief wait so rapid burst messages aren't dropped silently
     const convLockToken = this.botSessionService
-      ? await this.botSessionService.acquireConversationLock(params.tenantId, conversation.id, 20)
+      ? await this.botSessionService.acquireConversationLockWithWait(
+          params.tenantId,
+          conversation.id,
+          { ttlSec: 25, maxWaitMs: 4500, retryDelayMs: 300 },
+        )
       : null;
     if (this.botSessionService && !convLockToken) {
       this.logger.info(
         { tenantId: params.tenantId, conversationId: conversation.id },
-        'Conversation lock active; skipping parallel bot execution for burst message',
+        'Conversation lock still busy after wait; skipping duplicate burst execution',
       );
       return { handledBy: 'locked_burst_skip', skippedLlm: true };
     }
 
     try {
+    // Re-check human handover after acquiring the lock (in case an agent took over while waiting)
+    if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+      this.logger.info(
+        { tenantId: params.tenantId, conversationId: conversation.id },
+        'Conversation switched to human mode while waiting for lock; skipping bot reply',
+      );
+      return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+    }
     // Reset previous countdown to 0 when customer continues chatting;
     // Start a fresh dynamic countdown (respecting tenant's businessHours) only if high buying intent.
     const lowerForIntent = params.text.toLowerCase();
@@ -455,23 +565,9 @@ export class BotOrchestratorService {
       }
     }
 
-    // STEP 2.3: Rate-limit balasan per kontak (anti-spam burst)
-    if (this.botSessionService) {
-      const rl = await this.botSessionService.checkContactReplyRateLimit(
-        params.tenantId,
-        cleanPhone,
-        { minIntervalSec: 3, maxPerMinute: 8 },
-      );
-      if (!rl.allowed) {
-        this.logger.info(
-          { tenantId: params.tenantId, phone: cleanPhone, reason: rl.reason },
-          'Bot reply rate-limited for contact burst',
-        );
-        return { handledBy: 'rate_limited', skippedLlm: true };
-      }
-    }
-
-    // STEP 2.4: Trigger first_greeting & out_of_office (business hours)
+    // STEP 2.4: Trigger first_greeting, out_of_office (business hours), & flow-aware rate-limit
+    let sessionTtlMinutes = 30;
+    let hasActiveFlow = false;
     try {
       const [priorMsgRow, activeSessCheck, primaryBotCfg] = await Promise.all([
         this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
@@ -514,8 +610,31 @@ export class BotOrchestratorService {
         }),
       ]);
 
-      const hasActiveFlow = Boolean(activeSessCheck?.flowId);
+      const bTc = (primaryBotCfg?.toolsConfig as Record<string, unknown> | undefined) ?? {};
+      sessionTtlMinutes = Math.min(
+        Math.max(Number(bTc.sessionTimeoutMinutes ?? 30) || 30, 5),
+        240,
+      );
+      hasActiveFlow = Boolean(activeSessCheck?.flowId);
       const isFirstMessage = (priorMsgRow?.cnt ?? 0) === 0;
+
+      // Flow-aware rate-limit per kontak (anti-spam burst tanpa menghambat user mengisi form flow)
+      if (this.botSessionService) {
+        const rl = await this.botSessionService.checkContactReplyRateLimit(
+          params.tenantId,
+          cleanPhone,
+          hasActiveFlow
+            ? { minIntervalSec: 1, maxPerMinute: 15 }
+            : { minIntervalSec: 2, maxPerMinute: 10 },
+        );
+        if (!rl.allowed) {
+          this.logger.info(
+            { tenantId: params.tenantId, phone: cleanPhone, reason: rl.reason, hasActiveFlow },
+            'Bot reply rate-limited for contact burst',
+          );
+          return { handledBy: 'rate_limited', skippedLlm: true };
+        }
+      }
 
       if (isFirstMessage) {
         const wfGreet = await this.workflowEngine.evaluateAndRun({
@@ -533,7 +652,6 @@ export class BotOrchestratorService {
         }
       }
 
-      const bTc = (primaryBotCfg?.toolsConfig as Record<string, unknown> | undefined) ?? {};
       const oooStart = typeof bTc.businessHoursStart === 'number' ? bTc.businessHoursStart : startHour;
       const oooEnd = typeof bTc.businessHoursEnd === 'number' ? bTc.businessHoursEnd : endHour;
       const oooWorkDays = Array.isArray(bTc.workDays) ? (bTc.workDays as number[]) : undefined;
@@ -600,7 +718,29 @@ export class BotOrchestratorService {
       referral: params.referral,
     });
 
+    if (ctwaResult?.handedOver) {
+      await this.handoverService.requestHandover({
+        tenantId: params.tenantId,
+        conversationId: conversation.id,
+        phone: cleanPhone,
+        channelId: params.channelId,
+        contactId: contact.id,
+        reason: `Lead dari Iklan CTWA: ${ctwaResult.campaignName || 'Meta Ads'}`,
+        notifyCustomer: false,
+      });
+      return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+    }
+
     // Evaluate Operational Automation Workflows sequentially so assign_agent immediately stops the bot
+    void this.workflowEngine
+      .handleExitEvent({
+        tenantId: params.tenantId,
+        contactId: contact.id,
+        conversationId: conversation.id,
+        eventType: 'contact_replied',
+      })
+      .catch(() => undefined);
+
     try {
       const wfPrimary = await this.workflowEngine.evaluateAndRun({
         tenantId: params.tenantId,
@@ -659,16 +799,21 @@ export class BotOrchestratorService {
       channelId: params.channelId,
       phone: cleanPhone,
       botRole: conversation.activeHandler,
+      ttlMinutes: sessionTtlMinutes,
     });
 
     if (flowResult.handled) {
       if (flowResult.nativeFlow && channelRow?.instanceName) {
+        if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+          return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+        }
         try {
           await this.evolutionApiClient.sendNativeFlow(
             channelRow.instanceName,
             cleanPhone,
             flowResult.nativeFlow,
           );
+          await this.markSystemOutboundMarker(params.tenantId, params.channelId, cleanPhone);
         } catch {
           // Non-fatal in offline/test mode
         }
@@ -704,7 +849,7 @@ export class BotOrchestratorService {
             RoutingPurpose.CS_SUPPORT,
             flowResult.replyText,
             undefined,
-            { preserveHandler: true },
+            { preserveHandler: true, bypassHumanGuard: true },
           );
         }
         return {
@@ -727,6 +872,78 @@ export class BotOrchestratorService {
             contactName: contact.name,
           });
         }
+        // Try native interactive Buttons when available (Cloud API native, Baileys automatic fallback via ChannelRouterService)
+        if (
+          flowResult.interactiveButtons &&
+          flowResult.interactiveButtons.buttons.length > 0 &&
+          channelRow?.engineType !== 'TELEGRAM' &&
+          channelRow?.engineType !== 'WEB_CHAT'
+        ) {
+          if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+            return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+          }
+          let buttonsSent = false;
+          try {
+            if (channelRow?.instanceName) {
+              await this.evolutionApiClient.sendPresence(channelRow.instanceName, cleanPhone, {
+                presence: 'composing',
+                delayMs: 600,
+              });
+              await new Promise((r) => setTimeout(r, 600));
+            }
+            if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+              return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+            }
+            await this.channelRouter.sendMessage({
+              tenantId: params.tenantId,
+              purpose: RoutingPurpose.SALES_CONVERSATION,
+              recipientPhone: cleanPhone,
+              preferredChannelId: params.channelId,
+              text: flowResult.interactiveButtons.bodyText,
+              ctas: flowResult.interactiveButtons.buttons.map((b) => ({
+                type: 'quick_reply' as const,
+                id: b.id,
+                label: b.title,
+              })),
+              ctaFallbackMode: 'NUMBERED_TEXT',
+            });
+            buttonsSent = true;
+          } catch (err) {
+            this.logger.warn(
+              {
+                tenantId: params.tenantId,
+                error: err instanceof Error ? err.message : 'sendButtons failed',
+              },
+              'Interactive buttons delivery failed; falling back to numbered text',
+            );
+          }
+
+          if (buttonsSent) {
+            const saved = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+              const [msg] = await tx
+                .insert(messages)
+                .values({
+                  tenantId: params.tenantId,
+                  conversationId: conversation.id,
+                  channelId: params.channelId,
+                  direction: MessageDirection.OUTBOUND,
+                  senderType: 'wa_flow',
+                  content: flowResult.replyText!,
+                })
+                .returning();
+              await tx
+                .update(conversations)
+                .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+                .where(eq(conversations.id, conversation.id));
+              return msg;
+            });
+            this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+              conversationId: conversation.id,
+              message: saved,
+            });
+            return { handledBy: 'wa_flow', skippedLlm: true, replyText: flowResult.replyText };
+          }
+        }
         // Try native WhatsApp List Menu when available; gracefully fallback to numbered text
         if (
           flowResult.interactiveList &&
@@ -734,6 +951,9 @@ export class BotOrchestratorService {
           channelRow.engineType !== 'TELEGRAM' &&
           channelRow.engineType !== 'WEB_CHAT'
         ) {
+          if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+            return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+          }
           let listSent = false;
           try {
             await this.evolutionApiClient.sendPresence(channelRow.instanceName, cleanPhone, {
@@ -741,10 +961,19 @@ export class BotOrchestratorService {
               delayMs: 700,
             });
             await new Promise((r) => setTimeout(r, 700));
-            await this.evolutionApiClient.sendList(
+            if (await this.isConversationHumanPaused(params.tenantId, conversation.id)) {
+              return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+            }
+            const sendRes = await this.evolutionApiClient.sendList(
               channelRow.instanceName,
               cleanPhone,
               flowResult.interactiveList,
+            );
+            await this.markSystemOutboundMarker(
+              params.tenantId,
+              params.channelId,
+              cleanPhone,
+              sendRes?.messageId,
             );
             listSent = true;
           } catch (err) {
@@ -1942,12 +2171,16 @@ export class BotOrchestratorService {
 
           if (flowResult.handled) {
             if (flowResult.nativeFlow && chRow?.instanceName) {
+              if (await this.isConversationHumanPaused(params.tenantId, params.conversationId)) {
+                return { handledBy: ActiveHandler.HUMAN, skippedLlm: false };
+              }
               try {
                 await this.evolutionApiClient.sendNativeFlow(
                   chRow.instanceName,
                   params.phone,
                   flowResult.nativeFlow,
                 );
+                await this.markSystemOutboundMarker(params.tenantId, params.channelId, params.phone);
               } catch {
                 // Non-fatal in offline/test mode
               }
@@ -1962,6 +2195,112 @@ export class BotOrchestratorService {
                 flowIntro,
               );
               return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowIntro };
+            }
+
+            if (
+              flowResult.interactiveButtons &&
+              flowResult.interactiveButtons.buttons.length > 0 &&
+              chRow?.engineType !== 'TELEGRAM' &&
+              chRow?.engineType !== 'WEB_CHAT'
+            ) {
+              if (await this.isConversationHumanPaused(params.tenantId, params.conversationId)) {
+                return { handledBy: ActiveHandler.HUMAN, skippedLlm: false };
+              }
+              try {
+                await this.channelRouter.sendMessage({
+                  tenantId: params.tenantId,
+                  purpose,
+                  recipientPhone: params.phone,
+                  preferredChannelId: params.channelId,
+                  text: flowResult.interactiveButtons.bodyText,
+                  ctas: flowResult.interactiveButtons.buttons.map((b) => ({
+                    type: 'quick_reply' as const,
+                    id: b.id,
+                    label: b.title,
+                  })),
+                  ctaFallbackMode: 'NUMBERED_TEXT',
+                });
+                const savedBtn = await this.databaseService.runInTenantTransaction(
+                  params.tenantId,
+                  async (tx) => {
+                    const [msg] = await tx
+                      .insert(messages)
+                      .values({
+                        tenantId: params.tenantId,
+                        conversationId: params.conversationId,
+                        channelId: params.channelId,
+                        direction: MessageDirection.OUTBOUND,
+                        senderType: 'wa_flow',
+                        content: flowResult.replyText || flowResult.interactiveButtons!.bodyText,
+                      })
+                      .returning();
+                    await tx
+                      .update(conversations)
+                      .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+                      .where(eq(conversations.id, params.conversationId));
+                    return msg;
+                  },
+                );
+                this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+                  conversationId: params.conversationId,
+                  message: savedBtn,
+                });
+                return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowResult.replyText };
+              } catch {
+                // Fall through to plain text reply
+              }
+            }
+
+            if (
+              flowResult.interactiveList &&
+              chRow?.instanceName &&
+              chRow.engineType !== 'TELEGRAM' &&
+              chRow.engineType !== 'WEB_CHAT'
+            ) {
+              if (await this.isConversationHumanPaused(params.tenantId, params.conversationId)) {
+                return { handledBy: ActiveHandler.HUMAN, skippedLlm: false };
+              }
+              try {
+                const sendRes = await this.evolutionApiClient.sendList(
+                  chRow.instanceName,
+                  params.phone,
+                  flowResult.interactiveList,
+                );
+                await this.markSystemOutboundMarker(
+                  params.tenantId,
+                  params.channelId,
+                  params.phone,
+                  sendRes?.messageId,
+                );
+                const savedList = await this.databaseService.runInTenantTransaction(
+                  params.tenantId,
+                  async (tx) => {
+                    const [msg] = await tx
+                      .insert(messages)
+                      .values({
+                        tenantId: params.tenantId,
+                        conversationId: params.conversationId,
+                        channelId: params.channelId,
+                        direction: MessageDirection.OUTBOUND,
+                        senderType: 'wa_flow',
+                        content: flowResult.replyText || flowResult.interactiveList!.description,
+                      })
+                      .returning();
+                    await tx
+                      .update(conversations)
+                      .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+                      .where(eq(conversations.id, params.conversationId));
+                    return msg;
+                  },
+                );
+                this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+                  conversationId: params.conversationId,
+                  message: savedList,
+                });
+                return { handledBy: 'wa_flow', skippedLlm: false, replyText: flowResult.replyText };
+              } catch {
+                // Fall through to plain text reply
+              }
             }
 
             if (flowResult.replyText) {
@@ -2314,6 +2653,8 @@ export class BotOrchestratorService {
       targetBot,
       purpose,
       finalReply,
+      undefined,
+      { bypassHumanGuard: true },
     );
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
@@ -2337,12 +2678,14 @@ export class BotOrchestratorService {
         .where(eq(conversations.id, conv.id));
     });
 
-    await this.redisService.client.set(
-      `conv_handler:${params.tenantId}:${contact.phone}`,
-      targetBot,
-      'EX',
-      86400,
-    );
+    await Promise.all([
+      this.redisService.client
+        .set(`conv_handler:${params.tenantId}:${conv.id}`, targetBot, 'EX', 86400)
+        .catch(() => null),
+      this.redisService.client
+        .del(`conv_handler:${params.tenantId}:${contact.phone}`)
+        .catch(() => null),
+    ]);
 
     return { ok: true, replyText: finalReply, botRole: targetBot };
   }
@@ -2519,6 +2862,62 @@ export class BotOrchestratorService {
     return text.replace(/\*\*([^*\n]+)\*\*/g, '*$1*');
   }
 
+  private async isConversationHumanPaused(
+    tenantId: string,
+    conversationId: string,
+  ): Promise<boolean> {
+    try {
+      const cached = await this.redisService.client.get(
+        `conv_handler:${tenantId}:${conversationId}`,
+      );
+      if (cached === ActiveHandler.HUMAN) return true;
+    } catch {
+      // Fallback to DB check below
+    }
+
+    const row = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [conv] = await tx
+        .select({ activeHandler: conversations.activeHandler })
+        .from(conversations)
+        .where(eq(conversations.id, conversationId))
+        .limit(1);
+      return conv;
+    });
+    return row?.activeHandler === ActiveHandler.HUMAN;
+  }
+
+  private async markSystemOutboundMarker(
+    tenantId: string,
+    channelId: string,
+    phone: string,
+    providerMessageId?: string,
+  ): Promise<void> {
+    const cleanDigits = phone.replace(/[^0-9]/g, '');
+    try {
+      const ops: Array<Promise<unknown>> = [
+        this.redisService.client.set(
+          `sys_outbound_recent:${tenantId}:${channelId}:${cleanDigits}`,
+          '1',
+          'EX',
+          10,
+        ),
+      ];
+      if (providerMessageId && providerMessageId.trim()) {
+        ops.push(
+          this.redisService.client.set(
+            `sys_outbound_id:${tenantId}:${providerMessageId.trim()}`,
+            '1',
+            'EX',
+            120,
+          ),
+        );
+      }
+      await Promise.all(ops);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   private async sendAndSaveBotReply(
     tenantId: string,
     conversationId: string,
@@ -2537,8 +2936,20 @@ export class BotOrchestratorService {
       skipTypingDelay?: boolean;
       typingDelayMs?: number;
       preserveHandler?: boolean;
+      bypassHumanGuard?: boolean;
     },
   ): Promise<void> {
+    // Pre-send Human Takeover Guard: never send or overwrite activeHandler if human took over mid-flight
+    if (!options?.bypassHumanGuard) {
+      if (await this.isConversationHumanPaused(tenantId, conversationId)) {
+        this.logger.info(
+          { tenantId, conversationId, senderType },
+          'Aborting bot reply: conversation taken over by human mid-flight',
+        );
+        return;
+      }
+    }
+
     const text = this.normalizeWhatsAppText(rawText);
     const channelInfo = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [ch] = await tx
@@ -2587,6 +2998,17 @@ export class BotOrchestratorService {
         }
       }
 
+      // Re-check after typing delay right before sending
+      if (!options?.bypassHumanGuard) {
+        if (await this.isConversationHumanPaused(tenantId, conversationId)) {
+          this.logger.info(
+            { tenantId, conversationId, senderType },
+            'Aborting bot reply after typing delay: conversation taken over by human',
+          );
+          return;
+        }
+      }
+
       try {
         await this.channelRouter.sendMessage({
           tenantId,
@@ -2630,7 +3052,16 @@ export class BotOrchestratorService {
           lastMessageAt: new Date(),
           updatedAt: new Date(),
         })
-        .where(eq(conversations.id, conversationId));
+        .where(
+          shouldPreserve
+            ? eq(conversations.id, conversationId)
+            : options?.bypassHumanGuard
+              ? eq(conversations.id, conversationId)
+              : and(
+                  eq(conversations.id, conversationId),
+                  sql`${conversations.activeHandler} <> ${ActiveHandler.HUMAN}`,
+                ),
+        );
 
       return msg;
     });
@@ -2648,7 +3079,12 @@ export class BotOrchestratorService {
     channelId: string;
     text: string;
     referral?: CtwaReferralPayload;
-  }): Promise<{ flowId: string | null; defaultGreeting: string | null } | null> {
+  }): Promise<{
+    flowId: string | null;
+    defaultGreeting: string | null;
+    handedOver?: boolean;
+    campaignName?: string;
+  } | null> {
     const runAttribution = async (supportsExtendedSchema: boolean) =>
       this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
         const campaigns = supportsExtendedSchema
@@ -2908,6 +3344,10 @@ export class BotOrchestratorService {
         return {
           flowId: matched.flowId ?? null,
           defaultGreeting: renderedGreeting,
+          handedOver: supportsExtendedSchema
+            ? Boolean((matched as typeof ctwaCampaigns.$inferSelect).handoverToHuman)
+            : false,
+          campaignName: matched.name,
         };
       });
 

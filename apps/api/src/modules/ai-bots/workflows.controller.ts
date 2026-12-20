@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from 'node:crypto';
 import {
   BadRequestException,
   Body,
@@ -8,33 +9,62 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { and, desc, eq, isNull } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { CryptoService } from '../../common/crypto.service';
+import { assertSafeOutboundUrl } from '../../common/ssrf-guard.util';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import {
   automationWorkflowLogs,
   automationWorkflows,
   contacts,
+  workflowExecutions,
+  type WorkflowActionStep,
 } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { WorkflowEngineService } from './workflow-engine.service';
 
-const actionSchema = z.object({
-  type: z.enum([
-    'add_tag',
-    'update_contact_field',
-    'set_ticket_priority',
-    'assign_agent',
-    'create_deal',
-    'send_whatsapp',
-    'call_webhook',
-  ]),
-  config: z.record(z.unknown()).default({}),
+const actionTypeEnum = z.enum([
+  'add_tag',
+  'remove_tag',
+  'update_contact_field',
+  'set_ticket_priority',
+  'assign_agent',
+  'create_deal',
+  'send_whatsapp',
+  'call_webhook',
+  'delay',
+  'condition',
+  'add_loyalty_points',
+  'redeem_loyalty_points',
+]);
+
+const actionSchema: z.ZodType<WorkflowActionStep, z.ZodTypeDef, unknown> = z.lazy(() =>
+  z.object({
+    id: z.string().max(80).optional(),
+    label: z.string().max(160).optional(),
+    type: actionTypeEnum,
+    config: z.record(z.unknown()).default({}),
+    thenActions: z.array(actionSchema).max(15).optional(),
+    elseActions: z.array(actionSchema).max(15).optional(),
+  }),
+);
+
+const exitConditionSchema = z.object({
+  type: z.enum(['on_contact_reply', 'on_order_paid', 'on_tag_added', 'on_handover']),
+  tag: z.string().max(80).optional(),
+});
+
+const settingsSchema = z.object({
+  allowReEntry: z.boolean().optional(),
+  reEntryCooldownMinutes: z.number().int().min(0).max(43200).optional(),
+  maxExecutionsPerContact: z.number().int().min(1).max(1000).optional(),
 });
 
 const webhookSecretsSchema = z.object({
@@ -54,13 +84,31 @@ const workflowSchema = z.object({
     'ticket_escalated',
     'first_greeting',
     'out_of_office',
+    'contact_created',
+    'tag_added',
+    'tag_removed',
+    'order_created',
+    'order_paid',
+    'loyalty_tier_upgraded',
+    'scheduled',
+    'webhook_trigger',
   ]),
   triggerConfig: z.record(z.unknown()).default({}),
-  actions: z.array(actionSchema).min(1).max(10),
+  actions: z.array(actionSchema).min(1).max(25),
+  exitConditions: z.array(exitConditionSchema).max(10).default([]),
+  settings: settingsSchema.default({}),
   isActive: z.boolean().default(true),
   webhookSecrets: webhookSecretsSchema.optional(),
   clearWebhookSecrets: z.boolean().optional(),
 });
+
+function sha256Hex(input: string): string {
+  return createHash('sha256').update(input).digest('hex');
+}
+
+function generateWebhookToken(): string {
+  return `wfh_${randomBytes(24).toString('hex')}`;
+}
 
 @Controller('workflows')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -70,23 +118,52 @@ export class WorkflowsController {
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
     private readonly cryptoService: CryptoService,
+    private readonly workflowEngine: WorkflowEngineService,
   ) {}
 
-  private sanitizeWorkflow<T extends { encryptedSecrets?: string | null }>(row: T) {
-    const { encryptedSecrets, ...safe } = row;
+  private sanitizeWorkflow<
+    T extends {
+      encryptedSecrets?: string | null;
+      webhookTokenHash?: string | null;
+      encryptedWebhookToken?: string | null;
+    },
+  >(row: T, extra?: { activeWaitingCount?: number }) {
+    const {
+      encryptedSecrets,
+      webhookTokenHash,
+      encryptedWebhookToken,
+      ...safe
+    } = row;
     return {
       ...safe,
       hasWebhookSecrets: Boolean(encryptedSecrets),
+      hasWebhookTriggerToken: Boolean(webhookTokenHash || encryptedWebhookToken),
+      ...(extra ?? {}),
     };
   }
 
-  private validateWebhookActions(actions: Array<{ type: string; config: Record<string, unknown> }>) {
+  private async validateWebhookActionsRecursive(actions: WorkflowActionStep[]) {
     for (const act of actions) {
       if (act.type === 'call_webhook') {
         const rawUrl = String(act.config?.url ?? '').trim();
-        if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
-          throw new BadRequestException('URL webhook harus diawali http:// atau https://');
+        if (rawUrl) {
+          if (!/^https?:\/\//i.test(rawUrl)) {
+            throw new BadRequestException('URL webhook harus diawali http:// atau https://');
+          }
+          try {
+            await assertSafeOutboundUrl(rawUrl);
+          } catch (err) {
+            throw new BadRequestException(
+              `URL webhook diblokir oleh kebijakan keamanan: ${err instanceof Error ? err.message : 'URL tidak aman'}`,
+            );
+          }
         }
+      }
+      if (act.thenActions?.length) {
+        await this.validateWebhookActionsRecursive(act.thenActions);
+      }
+      if (act.elseActions?.length) {
+        await this.validateWebhookActionsRecursive(act.elseActions);
       }
     }
   }
@@ -99,7 +176,40 @@ export class WorkflowsController {
         .from(automationWorkflows)
         .where(isNull(automationWorkflows.deletedAt))
         .orderBy(desc(automationWorkflows.createdAt));
-      return rows.map((r) => this.sanitizeWorkflow(r));
+
+      let waitingCounts = new Map<string, number>();
+      try {
+        const counts = await tx
+          .select({
+            workflowId: workflowExecutions.workflowId,
+            cnt: sql<number>`count(*)::int`,
+          })
+          .from(workflowExecutions)
+          .where(inArray(workflowExecutions.status, ['queued', 'waiting', 'running']))
+          .groupBy(workflowExecutions.workflowId);
+        waitingCounts = new Map(counts.map((c) => [c.workflowId, Number(c.cnt ?? 0)]));
+      } catch {
+        // Backward-safe if migration 0034 not yet applied
+      }
+
+      return rows.map((r) =>
+        this.sanitizeWorkflow(r, { activeWaitingCount: waitingCounts.get(r.id) ?? 0 }),
+      );
+    });
+  }
+
+  @Get(':id')
+  async getOne(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [row] = await tx
+        .select()
+        .from(automationWorkflows)
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
+        .limit(1);
+      if (!row) {
+        throw new NotFoundException('Workflow tidak ditemukan.');
+      }
+      return this.sanitizeWorkflow(row);
     });
   }
 
@@ -111,13 +221,22 @@ export class WorkflowsController {
     }
 
     const d = parsed.data;
-    this.validateWebhookActions(d.actions);
+    await this.validateWebhookActionsRecursive(d.actions);
     const encryptedSecrets =
       d.webhookSecrets &&
       (d.webhookSecrets.authHeaderValue?.trim() ||
         Object.keys(d.webhookSecrets.headers ?? {}).length > 0)
         ? this.cryptoService.encrypt(JSON.stringify(d.webhookSecrets))
         : null;
+
+    let generatedWebhookToken: string | null = null;
+    let webhookTokenHash: string | null = null;
+    let encryptedWebhookToken: string | null = null;
+    if (d.triggerType === 'webhook_trigger') {
+      generatedWebhookToken = generateWebhookToken();
+      webhookTokenHash = sha256Hex(generatedWebhookToken);
+      encryptedWebhookToken = this.cryptoService.encrypt(generatedWebhookToken);
+    }
 
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [created] = await tx
@@ -129,11 +248,18 @@ export class WorkflowsController {
           triggerType: d.triggerType,
           triggerConfig: d.triggerConfig,
           actions: d.actions,
+          exitConditions: d.exitConditions,
+          settings: d.settings,
           encryptedSecrets,
+          webhookTokenHash,
+          encryptedWebhookToken,
           isActive: d.isActive,
         })
         .returning();
-      return this.sanitizeWorkflow(created);
+      return {
+        ...this.sanitizeWorkflow(created, { activeWaitingCount: 0 }),
+        ...(generatedWebhookToken ? { webhookTriggerToken: generatedWebhookToken } : {}),
+      };
     });
   }
 
@@ -150,7 +276,7 @@ export class WorkflowsController {
 
     const { webhookSecrets, clearWebhookSecrets, ...rest } = parsed.data;
     if (rest.actions) {
-      this.validateWebhookActions(rest.actions);
+      await this.validateWebhookActionsRecursive(rest.actions);
     }
 
     const encryptedSecretsUpdate = clearWebhookSecrets
@@ -163,6 +289,25 @@ export class WorkflowsController {
         : undefined;
 
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(automationWorkflows)
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
+        .limit(1);
+      if (!existing) {
+        throw new NotFoundException('Workflow tidak ditemukan.');
+      }
+
+      let generatedWebhookToken: string | null = null;
+      let tokenPatch: { webhookTokenHash?: string; encryptedWebhookToken?: string } = {};
+      if (rest.triggerType === 'webhook_trigger' && !existing.webhookTokenHash) {
+        generatedWebhookToken = generateWebhookToken();
+        tokenPatch = {
+          webhookTokenHash: sha256Hex(generatedWebhookToken),
+          encryptedWebhookToken: this.cryptoService.encrypt(generatedWebhookToken),
+        };
+      }
+
       const [updated] = await tx
         .update(automationWorkflows)
         .set({
@@ -171,22 +316,104 @@ export class WorkflowsController {
           ...(encryptedSecretsUpdate !== undefined
             ? { encryptedSecrets: encryptedSecretsUpdate }
             : {}),
+          ...tokenPatch,
           updatedAt: new Date(),
         })
         .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
         .returning();
 
+      return {
+        ...this.sanitizeWorkflow(updated),
+        ...(generatedWebhookToken ? { webhookTriggerToken: generatedWebhookToken } : {}),
+      };
+    });
+  }
+
+  @Post(':id/duplicate')
+  async duplicate(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [source] = await tx
+        .select()
+        .from(automationWorkflows)
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
+        .limit(1);
+      if (!source) {
+        throw new NotFoundException('Workflow tidak ditemukan.');
+      }
+
+      let webhookTokenHash: string | null = null;
+      let encryptedWebhookToken: string | null = null;
+      let generatedWebhookToken: string | null = null;
+      if (source.triggerType === 'webhook_trigger') {
+        generatedWebhookToken = generateWebhookToken();
+        webhookTokenHash = sha256Hex(generatedWebhookToken);
+        encryptedWebhookToken = this.cryptoService.encrypt(generatedWebhookToken);
+      }
+
+      const [created] = await tx
+        .insert(automationWorkflows)
+        .values({
+          tenantId: req.tenantId!,
+          name: `Salinan - ${source.name}`.slice(0, 150),
+          description: source.description,
+          triggerType: source.triggerType,
+          triggerConfig: source.triggerConfig,
+          actions: source.actions,
+          exitConditions: source.exitConditions,
+          settings: source.settings,
+          encryptedSecrets: source.encryptedSecrets,
+          webhookTokenHash,
+          encryptedWebhookToken,
+          isActive: false,
+        })
+        .returning();
+
+      return {
+        ...this.sanitizeWorkflow(created, { activeWaitingCount: 0 }),
+        ...(generatedWebhookToken ? { webhookTriggerToken: generatedWebhookToken } : {}),
+      };
+    });
+  }
+
+  @Post(':id/rotate-webhook-token')
+  async rotateWebhookToken(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    const token = generateWebhookToken();
+    const webhookTokenHash = sha256Hex(token);
+    const encryptedWebhookToken = this.cryptoService.encrypt(token);
+
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [updated] = await tx
+        .update(automationWorkflows)
+        .set({
+          webhookTokenHash,
+          encryptedWebhookToken,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
+        .returning({ id: automationWorkflows.id, name: automationWorkflows.name });
+
       if (!updated) {
         throw new NotFoundException('Workflow tidak ditemukan.');
       }
-      return this.sanitizeWorkflow(updated);
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'automation_workflow.webhook_token_rotated',
+        targetType: 'automation_workflow',
+        targetId: id,
+        metadata: { name: updated.name },
+      });
+
+      return { workflowId: id, webhookTriggerToken: token };
     });
   }
 
   @Delete(':id')
   async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const deleted = await tx
+    const deleted = await this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const rows = await tx
         .update(automationWorkflows)
         .set({
           deletedAt: new Date(),
@@ -196,7 +423,7 @@ export class WorkflowsController {
         })
         .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
         .returning({ id: automationWorkflows.id, name: automationWorkflows.name });
-      if (!deleted.length) {
+      if (!rows.length) {
         throw new NotFoundException('Workflow tidak ditemukan.');
       }
 
@@ -207,11 +434,17 @@ export class WorkflowsController {
         action: 'automation_workflow.deleted',
         targetType: 'automation_workflow',
         targetId: id,
-        metadata: { name: deleted[0].name },
+        metadata: { name: rows[0].name },
       });
 
-      return { deleted: true };
+      return rows[0];
     });
+
+    await this.workflowEngine
+      .cancelWorkflowWaitingExecutions(req.tenantId!, deleted.id, 'Workflow dihapus oleh admin.')
+      .catch(() => 0);
+
+    return { deleted: true };
   }
 
   @Get(':id/logs')
@@ -232,5 +465,37 @@ export class WorkflowsController {
         .orderBy(desc(automationWorkflowLogs.createdAt))
         .limit(50);
     });
+  }
+
+  @Get(':id/executions')
+  async listExecutions(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.workflowEngine.getRecentExecutions(req.tenantId!, id, { status, search });
+  }
+
+  @Get(':id/executions/:executionId/steps')
+  async getExecutionSteps(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('executionId') executionId: string,
+  ) {
+    return this.workflowEngine.getExecutionSteps(req.tenantId!, id, executionId);
+  }
+
+  @Post(':id/executions/:executionId/cancel')
+  async cancelExecution(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Param('executionId') executionId: string,
+  ) {
+    const cancelled = await this.workflowEngine.cancelExecution(req.tenantId!, id, executionId);
+    if (!cancelled) {
+      throw new NotFoundException('Eksekusi aktif tidak ditemukan atau sudah selesai.');
+    }
+    return { cancelled: true };
   }
 }

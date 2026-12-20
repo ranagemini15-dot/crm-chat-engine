@@ -106,6 +106,7 @@ export function BotSessionsDrawer({ open, onOpenChange }: BotSessionsDrawerProps
             className="h-9 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
           >
             <option value="active">Status: Aktif</option>
+            <option value="paused">Status: Dijeda (Takeover Admin)</option>
             <option value="handover">Status: Dialihkan ke Admin</option>
             <option value="completed">Status: Selesai</option>
             <option value="expired">Status: Kedaluwarsa</option>
@@ -159,11 +160,11 @@ export function BotSessionsDrawer({ open, onOpenChange }: BotSessionsDrawerProps
                         )}
                       </div>
                       <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                        Interaksi terakhir: {formatDateTime(s.lastInteractionAt)}  Kedaluwarsa: {formatDateTime(s.expiresAt)}
+                        Interaksi terakhir: {formatDateTime(s.lastInteractionAt)} • Kedaluwarsa: {formatDateTime(s.expiresAt)}
                       </p>
                     </div>
 
-                    {s.status === 'active' && (
+                    {(s.status === 'active' || s.status === 'paused' || s.status === 'handover') && (
                       <button
                         type="button"
                         disabled={resettingId === s.id}

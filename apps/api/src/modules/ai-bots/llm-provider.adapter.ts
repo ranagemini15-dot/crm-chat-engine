@@ -196,6 +196,7 @@ export class LlmProviderAdapter {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ contents: [{ role: 'user', parts }] }),
+            signal: AbortSignal.timeout(20000),
           });
           if (res.ok) {
             const json = (await res.json()) as {
@@ -287,57 +288,77 @@ export class LlmProviderAdapter {
         body.tools = [{ functionDeclarations: params.tools }];
       }
 
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(25000),
+        });
 
-      if (res.ok) {
-        const json = (await res.json()) as {
-          candidates?: Array<{
-            content?: {
-              parts?: Array<{
-                text?: string;
-                functionCall?: { name: string; args?: Record<string, unknown> };
-              }>;
+        if (res.ok) {
+          const json = (await res.json()) as {
+            candidates?: Array<{
+              content?: {
+                parts?: Array<{
+                  text?: string;
+                  functionCall?: { name: string; args?: Record<string, unknown> };
+                }>;
+              };
+            }>;
+            usageMetadata?: {
+              promptTokenCount?: number;
+              candidatesTokenCount?: number;
+              totalTokenCount?: number;
             };
-          }>;
-          usageMetadata?: {
-            promptTokenCount?: number;
-            candidatesTokenCount?: number;
-            totalTokenCount?: number;
           };
-        };
 
-        const parts = json.candidates?.[0]?.content?.parts ?? [];
-        const text = parts
-          .map((p) => p.text ?? '')
-          .filter(Boolean)
-          .join('\n')
-          .trim();
-        const toolCalls: LlmToolCall[] = parts
-          .filter((p) => p.functionCall)
-          .map((p) => ({
-            name: p.functionCall!.name,
-            args: p.functionCall!.args ?? {},
-          }));
+          const parts = json.candidates?.[0]?.content?.parts ?? [];
+          const text = parts
+            .map((p) => p.text ?? '')
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+          const toolCalls: LlmToolCall[] = parts
+            .filter((p) => p.functionCall)
+            .map((p) => ({
+              name: p.functionCall!.name,
+              args: p.functionCall!.args ?? {},
+            }));
 
-        const promptTokens = json.usageMetadata?.promptTokenCount ?? 50;
-        const completionTokens = json.usageMetadata?.candidatesTokenCount ?? 30;
-        const totalTokens = promptTokens + completionTokens;
+          const promptTokens = json.usageMetadata?.promptTokenCount ?? 50;
+          const completionTokens = json.usageMetadata?.candidatesTokenCount ?? 30;
+          const totalTokens = promptTokens + completionTokens;
 
-        await this.recordTokenUsage(params.tenantId, totalTokens);
-        return { text, toolCalls, promptTokens, completionTokens, totalTokens };
-      } else {
-        const errBody = await res.text().catch(() => '');
-        console.warn(`[LlmProviderAdapter] Gemini API error ${res.status} (model=${model}): ${errBody.slice(0, 300)}`);
+          await this.recordTokenUsage(params.tenantId, totalTokens);
+          return { text, toolCalls, promptTokens, completionTokens, totalTokens };
+        } else {
+          const errBody = await res.text().catch(() => '');
+          console.warn(`[LlmProviderAdapter] Gemini API error ${res.status} (model=${model}): ${errBody.slice(0, 300)}`);
+        }
+      } catch (err) {
+        console.warn(
+          `[LlmProviderAdapter] Gemini API request failed/timed out (model=${model}): ${err instanceof Error ? err.message : 'unknown'}`,
+        );
       }
     }
 
-    // Deterministic offline/test fallback when GEMINI_API_KEY is not configured
+    // Deterministic offline/test fallback when GEMINI_API_KEY is not configured or request fails
     const promptTokens = Math.max(10, Math.ceil((params.systemPrompt.length + params.userMessage.length) / 4));
     const liveCatalogChunk = params.contextChunks?.find((c) => c.startsWith('Data Katalog Live'));
+    const INTERNAL_CHUNK_PREFIXES = [
+      'Informasi Kontak Resmi Perusahaan',
+      'Alur Order WhatsApp Flow',
+      'Memori Konsistensi',
+      'Galeri File / Katalog Bot',
+      '## ',
+    ];
+    const safeKnowledgeChunk = params.contextChunks?.find(
+      (c) =>
+        Boolean(c?.trim()) &&
+        !c.startsWith('Data Katalog Live') &&
+        !INTERNAL_CHUNK_PREFIXES.some((prefix) => c.trimStart().startsWith(prefix)),
+    );
     let replyText: string;
 
     if (liveCatalogChunk) {
@@ -348,8 +369,8 @@ export class LlmProviderAdapter {
       } else {
         replyText = `Ada kak! Berikut pilihan yang tersedia di tempat kami:\n\n${cleanList}\n\nBoleh kami bantu cek detail atau pemesanannya, kak?`;
       }
-    } else if (params.contextChunks && params.contextChunks.length > 0) {
-      replyText = `Berikut informasi yang kami temukan ya kak:\n\n${params.contextChunks[0].slice(0, 320)}`;
+    } else if (safeKnowledgeChunk) {
+      replyText = `Berikut informasi yang kami temukan ya kak:\n\n${safeKnowledgeChunk.slice(0, 320)}`;
     } else {
       const lowerMsg = params.userMessage.toLowerCase().trim();
       const isSalam = lowerMsg.includes('assalam') || lowerMsg.includes('salam');

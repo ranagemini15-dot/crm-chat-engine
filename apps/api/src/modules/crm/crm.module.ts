@@ -19,6 +19,8 @@ import { LoyaltyService } from './loyalty.service';
 import { LoyaltyWorker } from './loyalty.worker';
 import { OmnichannelController } from './omnichannel.controller';
 import { ReportsController } from './reports.controller';
+import { ReportsService } from './reports.service';
+import { ReportsWorker } from './reports.worker';
 import { SalesDealsController } from './sales-deals.controller';
 import { SettingsController } from './settings.controller';
 import { SuperAdminController } from './super-admin.controller';
@@ -55,7 +57,9 @@ import { WidgetPublicController } from './widget-public.controller';
     CommerceWorker,
     LoyaltyService,
     LoyaltyWorker,
+    ReportsService,
+    ReportsWorker,
   ],
-  exports: [ContactJobsService, CtwaCapiService, CommerceService, LoyaltyService],
+  exports: [ContactJobsService, CtwaCapiService, CommerceService, LoyaltyService, ReportsService],
 })
 export class CrmModule {}
