@@ -53,6 +53,42 @@ export interface ChannelDelayConfig {
   restDurationMs: number;
 }
 
+export interface ChannelRoutingConfig {
+  assignmentMode: 'bot_ai' | 'round_robin' | 'specific_agent' | 'unassigned';
+  defaultAgentId?: string | null;
+  defaultTeam?: string | null;
+  fallbackToHumanOnOffline?: boolean;
+}
+
+export interface ChannelAutoReplyConfig {
+  greetingEnabled: boolean;
+  greetingMessage?: string | null;
+  awayEnabled: boolean;
+  awayMessage?: string | null;
+  cooldownMinutes?: number;
+}
+
+export type ChannelDayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+export interface ChannelDaySchedule {
+  active: boolean;
+  start: string;
+  end: string;
+}
+
+export interface ChannelBusinessHours {
+  enabled: boolean;
+  timezone: string;
+  schedule: Record<ChannelDayKey, ChannelDaySchedule>;
+}
+
+export interface ChannelDiagnosticInfo {
+  code: string;
+  summary: string;
+  suggestion: string;
+  severity: 'info' | 'warning' | 'error';
+}
+
 export interface BroadcastThrottleConfig {
   minDelayMs: number;
   maxDelayMs: number;

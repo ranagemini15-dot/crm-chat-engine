@@ -28,6 +28,8 @@ export enum ActiveHandler {
 export enum ChannelStatus {
   CONNECTED = 'open',
   CONNECTING = 'connecting',
+  QR_PENDING = 'qr_pending',
+  RATE_LIMITED = 'rate_limited',
   DISCONNECTED = 'close',
 }
 

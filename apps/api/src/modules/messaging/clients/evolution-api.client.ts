@@ -286,9 +286,56 @@ export class EvolutionApiClient {
     }
   }
 
+  async deleteInstance(instanceName: string): Promise<void> {
+    try {
+      await this.request<Record<string, unknown>>(
+        `/instance/delete/${encodeURIComponent(instanceName)}`,
+        'DELETE',
+      );
+    } catch (err) {
+      this.logger.warn(
+        {
+          instanceName,
+          error: err instanceof Error ? err.message : 'Unknown error',
+        },
+        'Evolution API deleteInstance skipped or failed',
+      );
+    }
+  }
+
+  async restartInstance(instanceName: string): Promise<Record<string, unknown>> {
+    try {
+      return await this.request<Record<string, unknown>>(
+        `/instance/restart/${encodeURIComponent(instanceName)}`,
+        'POST',
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('(404)') || msg.includes('(405)')) {
+        return this.request<Record<string, unknown>>(
+          `/instance/restart/${encodeURIComponent(instanceName)}`,
+          'PUT',
+        );
+      }
+      throw err;
+    }
+  }
+
+  async getConnectionState(
+    instanceName: string,
+  ): Promise<{ state: string; raw: Record<string, unknown> }> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/instance/connectionState/${encodeURIComponent(instanceName)}`,
+      'GET',
+    );
+    const inst = raw.instance as Record<string, unknown> | undefined;
+    const state = String(inst?.state ?? raw.state ?? inst?.status ?? raw.status ?? 'close');
+    return { state, raw };
+  }
+
   private async request<T>(
     path: string,
-    method: 'GET' | 'POST' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     body?: unknown,
   ): Promise<T> {
     const controller = new AbortController();

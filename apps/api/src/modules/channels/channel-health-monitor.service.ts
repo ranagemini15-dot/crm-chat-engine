@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { eq } from 'drizzle-orm';
+import { eq, isNull } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { ChannelStatus } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { tenants, waChannels } from '../../database/schema';
+import { InboxGateway } from '../inbox/inbox.gateway';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 
 @Injectable()
@@ -13,6 +14,7 @@ export class ChannelHealthMonitorService {
     private readonly databaseService: DatabaseService,
     private readonly evolutionClient: EvolutionApiClient,
     private readonly logger: PinoLogger,
+    @Optional() private readonly inboxGateway?: InboxGateway,
   ) {
     this.logger.setContext(ChannelHealthMonitorService.name);
   }
@@ -38,8 +40,12 @@ export class ChannelHealthMonitorService {
 
     for (const tenant of activeTenants) {
       await this.databaseService.runInTenantTransaction(tenant.id, async (tx) => {
-        const channels = await tx.select().from(waChannels);
+        const channels = await tx
+          .select()
+          .from(waChannels)
+          .where(isNull(waChannels.deletedAt));
 
+        const now = new Date();
         for (const ch of channels) {
           const remoteState = remoteMap.get(ch.instanceName) ?? ChannelStatus.DISCONNECTED;
           const normalized =
@@ -49,7 +55,12 @@ export class ChannelHealthMonitorService {
                 ? ChannelStatus.CONNECTING
                 : ChannelStatus.DISCONNECTED;
 
-          if (ch.status === ChannelStatus.CONNECTED && normalized === ChannelStatus.DISCONNECTED) {
+          const droppedFromOpen =
+            ch.status === ChannelStatus.CONNECTED && normalized === ChannelStatus.DISCONNECTED;
+          const recoveredToOpen =
+            ch.status !== ChannelStatus.CONNECTED && normalized === ChannelStatus.CONNECTED;
+
+          if (droppedFromOpen) {
             this.logger.error(
               {
                 event: 'channel_disconnected_alert',
@@ -62,11 +73,34 @@ export class ChannelHealthMonitorService {
             );
           }
 
-          if (ch.status !== normalized) {
-            await tx
-              .update(waChannels)
-              .set({ status: normalized, updatedAt: new Date() })
-              .where(eq(waChannels.id, ch.id));
+          const patch: Partial<typeof waChannels.$inferInsert> = {
+            lastHealthCheckAt: now,
+          };
+
+          if (normalized !== ch.status) {
+            patch.status = normalized;
+            patch.updatedAt = now;
+          }
+          if (droppedFromOpen) {
+            patch.lastErrorCode = 'SESSION_DISCONNECTED';
+            patch.lastErrorMessage =
+              'Koneksi WhatsApp terputus dari perangkat. Silakan Restart Sesi atau Scan QR ulang.';
+          } else if (recoveredToOpen) {
+            patch.lastErrorCode = null;
+            patch.lastErrorMessage = null;
+            patch.connectedAt = now;
+          }
+
+          await tx.update(waChannels).set(patch).where(eq(waChannels.id, ch.id));
+
+          if (normalized !== ch.status) {
+            this.inboxGateway?.emitToTenant(tenant.id, 'channel:status_updated', {
+              channelId: ch.id,
+              instanceName: ch.instanceName,
+              status: normalized,
+              action: 'health_check',
+              updatedAt: now.toISOString(),
+            });
           }
         }
       });

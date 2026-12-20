@@ -27,9 +27,36 @@ export function getStoredUser(): StoredUser | null {
   }
 }
 
+export function syncServerSessionCookie(token: string, tenantId: string): Promise<void> {
+  if (typeof window === 'undefined' || !token || !tenantId) return Promise.resolve();
+  return fetch('/api/auth/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token, tenantId }),
+  })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+export function clearServerSessionCookie(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  return fetch('/api/auth/session', { method: 'DELETE' })
+    .then(() => undefined)
+    .catch(() => undefined);
+}
+
+export function ensureServerSessionSynced(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve();
+  const token = getAuthToken();
+  const user = getStoredUser();
+  if (!token || !user?.tenantId) return Promise.resolve();
+  return syncServerSessionCookie(token, user.tenantId);
+}
+
 export function saveAuthSession(token: string, user: StoredUser): void {
   localStorage.setItem('crm_access_token', token);
   localStorage.setItem('crm_user', JSON.stringify(user));
+  void syncServerSessionCookie(token, user.tenantId);
 }
 
 export interface ImpersonationMeta {
@@ -101,6 +128,7 @@ export function clearAuthSession(): void {
   localStorage.removeItem('crm_access_token');
   localStorage.removeItem('crm_user');
   localStorage.removeItem('crm_tenant');
+  void clearServerSessionCookie();
   if (typeof window !== 'undefined') {
     sessionStorage.removeItem(IMPERSONATION_KEY);
   }

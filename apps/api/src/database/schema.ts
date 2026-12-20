@@ -11,7 +11,14 @@ import {
   date,
   customType,
 } from 'drizzle-orm/pg-core';
-import type { BroadcastThrottleConfig, ChannelDelayConfig, TenantQuotas } from '@crm/shared';
+import type {
+  BroadcastThrottleConfig,
+  ChannelAutoReplyConfig,
+  ChannelBusinessHours,
+  ChannelDelayConfig,
+  ChannelRoutingConfig,
+  TenantQuotas,
+} from '@crm/shared';
 
 const vector768 = customType<{ data: number[]; driverData: string }>({
   dataType() {
@@ -97,10 +104,19 @@ export const waChannels = pgTable('wa_channels', {
   engineType: varchar('engine_type', { length: 32 }).notNull(),
   numberKey: varchar('number_key', { length: 64 }).notNull().unique(),
   webhookForwardUrl: text('webhook_forward_url'),
+  webhookSecretEncrypted: text('webhook_secret_encrypted'),
   delayConfig: jsonb('delay_config').$type<ChannelDelayConfig>(),
+  routingConfig: jsonb('routing_config').$type<ChannelRoutingConfig>(),
+  autoReplyConfig: jsonb('auto_reply_config').$type<ChannelAutoReplyConfig>(),
+  businessHours: jsonb('business_hours').$type<ChannelBusinessHours>(),
   poolGroup: varchar('pool_group', { length: 64 }),
   warmupDailyLimit: integer('warmup_daily_limit').notNull().default(100),
   status: varchar('status', { length: 32 }).notNull().default('close'),
+  lastErrorCode: varchar('last_error_code', { length: 64 }),
+  lastErrorMessage: text('last_error_message'),
+  lastHealthCheckAt: timestamp('last_health_check_at', { withTimezone: true }),
+  rateLimitedUntil: timestamp('rate_limited_until', { withTimezone: true }),
+  connectedAt: timestamp('connected_at', { withTimezone: true }),
   encryptedCredentials: text('encrypted_credentials'),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   deletedBy: uuid('deleted_by'),

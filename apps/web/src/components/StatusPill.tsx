@@ -3,17 +3,27 @@
 import { StatusBadge, type BadgeTone } from '@/components/StatusBadge';
 
 export function ChannelStatusPill({ status }: { status: string }) {
-  if (status === 'open') {
+  if (status === 'open' || status === 'connected') {
     return (
       <StatusBadge tone="emerald" pulse>
-        Terhubung (Online)
+        Terhubung
       </StatusBadge>
     );
   }
   if (status === 'connecting') {
     return <StatusBadge tone="amber">Menghubungkan</StatusBadge>;
   }
-  return <StatusBadge tone="rose">Terputus (Offline)</StatusBadge>;
+  if (status === 'qr_pending') {
+    return (
+      <StatusBadge tone="sky" pulse>
+        Menunggu Scan QR
+      </StatusBadge>
+    );
+  }
+  if (status === 'rate_limited') {
+    return <StatusBadge tone="amber">Dibatasi Sementara</StatusBadge>;
+  }
+  return <StatusBadge tone="rose">Terputus</StatusBadge>;
 }
 
 export function EngineBadge({ engineType }: { engineType: string }) {

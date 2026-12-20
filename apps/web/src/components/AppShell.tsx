@@ -107,6 +107,21 @@ const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
 
 import { ImpersonationBanner } from './ImpersonationBanner';
 
+function formatTimezoneBadge(tz?: string): string {
+  switch (tz) {
+    case 'Asia/Makassar':
+      return 'WITA • GMT+08:00';
+    case 'Asia/Jayapura':
+      return 'WIT • GMT+09:00';
+    case 'Asia/Jakarta':
+    case undefined:
+    case '':
+      return 'WIB • GMT+07:00';
+    default:
+      return tz;
+  }
+}
+
 export function AppShell({
   title,
   action,
@@ -133,6 +148,7 @@ export function AppShell({
     name: string;
     shortId?: string;
     logoUrl?: string;
+    timezone?: string;
   } | null>(null);
   const [advisorDrawerOpen, setAdvisorDrawerOpen] = useState(false);
   const [advisorChatOpen, setAdvisorChatOpen] = useState(false);
@@ -188,7 +204,14 @@ export function AppShell({
     const cachedTenant = localStorage.getItem('crm_tenant');
     if (cachedTenant) {
       try {
-        setTenantInfo(JSON.parse(cachedTenant) as { name: string; shortId?: string; logoUrl?: string });
+        setTenantInfo(
+          JSON.parse(cachedTenant) as {
+            name: string;
+            shortId?: string;
+            logoUrl?: string;
+            timezone?: string;
+          },
+        );
       } catch {
         // ignore
       }
@@ -207,7 +230,14 @@ export function AppShell({
     void Promise.all([
       apiFetch<Array<{ id: string }>>('/inbox/conversations?filter=handover').catch(() => []),
       apiFetch<Array<{ status: string }>>('/channels').catch(() => []),
-      apiFetch<{ tenant?: { name: string; shortId?: string; quotas?: { logoUrl?: string } } }>('/auth/me').catch(() => null),
+      apiFetch<{
+        tenant?: {
+          name: string;
+          shortId?: string;
+          timezone?: string;
+          quotas?: { logoUrl?: string };
+        };
+      }>('/auth/me').catch(() => null),
     ]).then(([handoverRows, channelRows, meRes]) => {
       setHandoverCount(handoverRows.length);
       setOfflineCount(
@@ -218,6 +248,7 @@ export function AppShell({
           name: meRes.tenant.name,
           shortId: meRes.tenant.shortId,
           logoUrl: meRes.tenant.quotas?.logoUrl,
+          timezone: meRes.tenant.timezone,
         };
         setTenantInfo(nextTenant);
         localStorage.setItem('crm_tenant', JSON.stringify(nextTenant));
@@ -228,13 +259,45 @@ export function AppShell({
       const updated = localStorage.getItem('crm_tenant');
       if (updated) {
         try {
-          setTenantInfo(JSON.parse(updated) as { name: string; shortId?: string; logoUrl?: string });
+          setTenantInfo(
+            JSON.parse(updated) as {
+              name: string;
+              shortId?: string;
+              logoUrl?: string;
+              timezone?: string;
+            },
+          );
         } catch {
           // ignore
         }
       }
     };
+    const onDarkModeUpdated = () => {
+      setDark(
+        document.documentElement.classList.contains('dark') ||
+          localStorage.getItem('crm_theme') === 'dark',
+      );
+    };
+    const onChannelsUpdated = (event: Event) => {
+      const custom = event as CustomEvent<{ offlineCount?: number }>;
+      if (typeof custom.detail?.offlineCount === 'number') {
+        setOfflineCount(custom.detail.offlineCount);
+        return;
+      }
+      void apiFetch<Array<{ status: string; effectiveStatus?: string }>>('/channels')
+        .then((rows) => {
+          setOfflineCount(
+            rows.filter((c) => {
+              const s = c.effectiveStatus ?? c.status;
+              return s !== 'open' && s !== 'connected';
+            }).length,
+          );
+        })
+        .catch(() => null);
+    };
     window.addEventListener('crm-tenant-updated', onTenantUpdated);
+    window.addEventListener('crm-dark-mode-updated', onDarkModeUpdated);
+    window.addEventListener('crm-channels-updated', onChannelsUpdated);
 
     void loadAdvisorData(true);
 
@@ -258,6 +321,8 @@ export function AppShell({
 
     return () => {
       window.removeEventListener('crm-tenant-updated', onTenantUpdated);
+      window.removeEventListener('crm-dark-mode-updated', onDarkModeUpdated);
+      window.removeEventListener('crm-channels-updated', onChannelsUpdated);
       socket.disconnect();
     };
   }, [router, loadAdvisorData, toast]);
@@ -296,6 +361,7 @@ export function AppShell({
       document.documentElement.classList.remove('dark');
       localStorage.setItem('crm_theme', 'light');
     }
+    window.dispatchEvent(new Event('crm-dark-mode-updated'));
   };
 
   const handleLogout = () => {
@@ -552,7 +618,7 @@ export function AppShell({
           <div className="flex items-center gap-2">
             <span className="hidden items-center gap-1.5 rounded-full border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 xl:inline-flex">
               <Clock className="h-3 w-3 text-primary" strokeWidth={1.75} />
-              WIB &bull; GMT+07:00
+              {formatTimezoneBadge(tenantInfo?.timezone)}
             </span>
             <button
               type="button"

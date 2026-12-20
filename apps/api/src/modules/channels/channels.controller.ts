@@ -14,7 +14,12 @@ import { QuotaGuard, RequireQuota } from '../../common/quota.guard';
 import type { RequestWithTenant } from '../../common/tenant-context.middleware';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
-import { CreateChannelDto, UpdateChannelDto, UpdateWebhookBulkDto } from './dto/channel.dto';
+import {
+  CreateChannelDto,
+  TestMessageDto,
+  UpdateChannelDto,
+  UpdateWebhookBulkDto,
+} from './dto/channel.dto';
 import { ChannelsService } from './channels.service';
 
 @Controller('channels')
@@ -63,6 +68,30 @@ export class ChannelsController {
   @Get(':id/qr')
   getQr(@Req() req: RequestWithTenant, @Param('id') id: string) {
     return this.channelsService.getQrCode(this.requireTenantId(req), id);
+  }
+
+  @Get(':id/health')
+  checkHealth(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.checkHealth(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/restart')
+  restart(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.restart(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/test-message')
+  sendTestMessage(
+    @Req() req: RequestWithTenant,
+    @Param('id') id: string,
+    @Body() dto: TestMessageDto,
+  ) {
+    return this.channelsService.sendTestMessage(this.requireTenantId(req), id, dto);
+  }
+
+  @Post(':id/rotate-webhook-secret')
+  rotateWebhookSecret(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.channelsService.rotateWebhookSecret(this.requireTenantId(req), id);
   }
 
   @Post(':id/disconnect')
