@@ -113,6 +113,7 @@ interface IntentRuleItem {
   id: string;
   intentName: string;
   triggerKeywords: string[];
+  matchType?: 'contains' | 'exact' | 'regex';
   targetBotRole: string;
   attitudePrompt: string;
   autoReplyTemplate?: string | null;
@@ -249,6 +250,7 @@ export default function BotsStudioPage() {
   const [intentRules, setIntentRules] = useState<IntentRuleItem[]>([]);
   const [intentName, setIntentName] = useState('');
   const [intentKeywords, setIntentKeywords] = useState('');
+  const [intentMatchType, setIntentMatchType] = useState<'contains' | 'exact' | 'regex'>('contains');
   const [intentTargetRole, setIntentTargetRole] = useState('bot_sales');
   const [intentAttitude, setIntentAttitude] = useState('');
   const [intentAutoReply, setIntentAutoReply] = useState('');
@@ -876,28 +878,60 @@ export default function BotsStudioPage() {
 
   const handleCreateIntentRule = async (e: React.FormEvent) => {
     e.preventDefault();
-    const keywords = intentKeywords
-      .split(',')
+    const keywords = (
+      intentMatchType === 'regex'
+        ? intentKeywords.split(/\r?\n/)
+        : intentKeywords.split(',')
+    )
       .map((k) => k.trim())
       .filter(Boolean);
-    if (keywords.length === 0) return;
+    if (keywords.length === 0) {
+      toast('Isi minimal satu kata kunci atau pola pemicu.', 'info');
+      return;
+    }
 
-    await apiFetch('/bots/intents', {
-      method: 'POST',
-      body: JSON.stringify({
-        intentName,
-        triggerKeywords: keywords,
-        targetBotRole: intentTargetRole,
-        attitudePrompt: intentAttitude,
-        autoReplyTemplate: intentAutoReply.trim() || undefined,
-        priority: intentPriority,
-      }),
-    });
-    setIntentName('');
-    setIntentKeywords('');
-    setIntentAttitude('');
-    setIntentAutoReply('');
-    await loadAll();
+    if (intentMatchType === 'regex') {
+      for (const pattern of keywords) {
+        if (pattern.length > 120) {
+          toast('Pola regex maksimal 120 karakter.', 'info');
+          return;
+        }
+        if (/(\([^)]*[+*][^)]*\))[+*]/.test(pattern) || /\.\*\.\*/.test(pattern)) {
+          toast(`Pola regex berisiko lambat (ReDoS): ${pattern}`, 'info');
+          return;
+        }
+        try {
+          new RegExp(pattern, 'i');
+        } catch {
+          toast(`Pola regex tidak valid: ${pattern}`, 'info');
+          return;
+        }
+      }
+    }
+
+    try {
+      await apiFetch('/bots/intents', {
+        method: 'POST',
+        body: JSON.stringify({
+          intentName,
+          triggerKeywords: keywords,
+          matchType: intentMatchType,
+          targetBotRole: intentTargetRole,
+          attitudePrompt: intentAttitude,
+          autoReplyTemplate: intentAutoReply.trim() || undefined,
+          priority: intentPriority,
+        }),
+      });
+      setIntentName('');
+      setIntentKeywords('');
+      setIntentMatchType('contains');
+      setIntentAttitude('');
+      setIntentAutoReply('');
+      toast('Aturan intent berhasil ditambahkan.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menyimpan aturan intent.', 'info');
+    }
   };
 
   const handleDeleteIntentRule = async (id: string) => {
@@ -3338,13 +3372,51 @@ export default function BotsStudioPage() {
                     className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
                   />
                 </div>
-                <input
-                  required
-                  placeholder="Kata kunci pemicu, pisahkan dengan koma (misal: kirim, so, resi, status pesanan)"
-                  value={intentKeywords}
-                  onChange={(e) => setIntentKeywords(e.target.value)}
-                  className="w-full rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-900"
-                />
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <select
+                      aria-label="Mode pencocokan kata kunci"
+                      value={intentMatchType}
+                      onChange={(e) =>
+                        setIntentMatchType(e.target.value as 'contains' | 'exact' | 'regex')
+                      }
+                      className="h-9 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground focus:border-primary focus:outline-none"
+                    >
+                      <option value="contains">Mengandung (Contains)</option>
+                      <option value="exact">Persis Sama (Exact)</option>
+                      <option value="regex">Pola Regex (Aman)</option>
+                    </select>
+                    {intentMatchType === 'regex' ? (
+                      <textarea
+                        required
+                        rows={2}
+                        placeholder="Satu pola regex per baris (misal: ^(cek|lacak)\s+resi\b)"
+                        value={intentKeywords}
+                        onChange={(e) => setIntentKeywords(e.target.value)}
+                        className="rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none sm:col-span-3"
+                      />
+                    ) : (
+                      <input
+                        required
+                        placeholder={
+                          intentMatchType === 'exact'
+                            ? 'Kalimat persis sama, pisahkan dengan koma (misal: halo, cek poin, menu)'
+                            : 'Kata kunci pemicu, pisahkan dengan koma (misal: kirim, so, resi, status pesanan)'
+                        }
+                        value={intentKeywords}
+                        onChange={(e) => setIntentKeywords(e.target.value)}
+                        className="h-9 rounded-lg border border-border bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none sm:col-span-3"
+                      />
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {intentMatchType === 'regex'
+                      ? 'Case-insensitive, 1 pola per baris (agar koma pada quantifier seperti {3,5} tetap aman). Maks. 120 karakter dan tanpa nested quantifier.'
+                      : intentMatchType === 'exact'
+                        ? 'Cocok hanya jika seluruh pesan pelanggan persis sama dengan salah satu kata kunci (mengabaikan huruf besar/kecil).'
+                        : 'Cocok jika pesan pelanggan mengandung salah satu kata kunci di posisi mana pun.'}
+                  </p>
+                </div>
                 <textarea
                   required
                   rows={2}
@@ -3393,14 +3465,32 @@ export default function BotsStudioPage() {
                               : configs.find((c) => c.botRole === rule.targetBotRole)?.displayName ||
                                 rule.targetBotRole}
                           </span>
+                          <span
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
+                              rule.matchType === 'regex'
+                                ? 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300'
+                                : rule.matchType === 'exact'
+                                  ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-300'
+                                  : 'border-border bg-muted text-muted-foreground'
+                            }`}
+                          >
+                            {rule.matchType === 'regex'
+                              ? 'Regex'
+                              : rule.matchType === 'exact'
+                                ? 'Exact'
+                                : 'Contains'}
+                          </span>
                           {rule.autoReplyTemplate && (
                             <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
                               0-Token Instan
                             </span>
                           )}
                         </div>
-                        <div className="mt-1 text-xs text-gray-500">
-                          Kata kunci: {rule.triggerKeywords.join(', ')}
+                        <div className="mt-1 text-xs text-gray-500 dark:text-neutral-400">
+                          {rule.matchType === 'regex' ? 'Pola regex: ' : 'Kata kunci: '}
+                          <span className={rule.matchType === 'regex' ? 'font-mono text-[11px]' : ''}>
+                            {rule.triggerKeywords.join(rule.matchType === 'regex' ? ' | ' : ', ')}
+                          </span>
                         </div>
                         <div className="mt-1 text-xs text-gray-700 dark:text-neutral-300">
                           <strong>Sikap:</strong> {rule.attitudePrompt}
