@@ -1,5 +1,6 @@
 import { randomBytes } from 'crypto';
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -8,6 +9,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -19,6 +21,9 @@ import { botConfigs, waChannels } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { BotOrchestratorService } from './bot-orchestrator.service';
+import { BotSessionService } from './bot-session.service';
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 class CreateDynamicBotDto {
   @IsString()
@@ -89,6 +94,10 @@ class UpdateBotConfigDto {
   apiKey?: string;
 
   @IsOptional()
+  @IsBoolean()
+  clearApiKey?: boolean;
+
+  @IsOptional()
   @IsObject()
   toolsConfig?: Record<string, unknown>;
 }
@@ -109,8 +118,47 @@ export class BotsController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly orchestrator: BotOrchestratorService,
+    private readonly botSessionService: BotSessionService,
     private readonly cryptoService: CryptoService,
   ) {}
+
+  private maskApiKey(rawKey: string): string {
+    const clean = rawKey.trim();
+    if (!clean) return '';
+    if (clean.length <= 10) return '';
+    return `${clean.slice(0, 6)}${clean.slice(-4)}`;
+  }
+
+  private resolveApiKeyMeta(encryptedApiKeys?: string | null): {
+    hasApiKey: boolean;
+    apiKeyMasked: string | null;
+    apiKeyInvalid: boolean;
+  } {
+    if (!encryptedApiKeys) {
+      return { hasApiKey: false, apiKeyMasked: null, apiKeyInvalid: false };
+    }
+    try {
+      const decrypted = this.cryptoService.decrypt(encryptedApiKeys);
+      if (!decrypted) {
+        return { hasApiKey: false, apiKeyMasked: null, apiKeyInvalid: true };
+      }
+      return {
+        hasApiKey: true,
+        apiKeyMasked: this.maskApiKey(decrypted),
+        apiKeyInvalid: false,
+      };
+    } catch {
+      return { hasApiKey: false, apiKeyMasked: null, apiKeyInvalid: true };
+    }
+  }
+
+  private sanitizeBotRow<T extends { encryptedApiKeys?: string | null }>(row: T) {
+    const { encryptedApiKeys, ...safe } = row;
+    return {
+      ...safe,
+      ...this.resolveApiKeyMeta(encryptedApiKeys),
+    };
+  }
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
@@ -146,23 +194,36 @@ export class BotsController {
             : b.channelId
               ? [b.channelId]
               : [];
-        let decryptedApiKey = '';
-        if (encryptedApiKeys) {
-          try {
-            decryptedApiKey = this.cryptoService.decrypt(encryptedApiKeys);
-          } catch {
-            decryptedApiKey = '';
-          }
-        }
         return {
           ...b,
           channelIds: ids,
           channelNames: ids.map((id) => channelMap.get(id)).filter((n): n is string => Boolean(n)),
-          apiKey: decryptedApiKey,
-          hasApiKey: Boolean(decryptedApiKey),
+          ...this.resolveApiKeyMeta(encryptedApiKeys),
         };
       });
     });
+  }
+
+  @Get('sessions')
+  async listSessions(
+    @Req() req: AuthenticatedRequest,
+    @Query('status') status?: string,
+    @Query('limit') limitRaw?: string,
+  ) {
+    const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : 50;
+    return this.botSessionService.listSessions(req.tenantId!, { status, limit });
+  }
+
+  @Post('sessions/:id/reset')
+  async resetSession(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    if (!UUID_REGEX.test(id)) {
+      throw new BadRequestException('Session ID tidak valid.');
+    }
+    const res = await this.botSessionService.resetSessionById(req.tenantId!, id);
+    if (!res.ok) {
+      throw new NotFoundException('Sesi bot tidak ditemukan.');
+    }
+    return { ok: true, sessionId: id, conversationId: res.conversationId };
   }
 
   @Post()
@@ -202,7 +263,7 @@ export class BotsController {
         })
         .returning();
       await this.orchestrator.invalidateTenantFaqCache(tenantId);
-      return created;
+      return this.sanitizeBotRow(created);
     });
   }
 
@@ -213,11 +274,11 @@ export class BotsController {
     @Body() dto: UpdateBotConfigDto,
   ) {
     const tenantId = req.tenantId!;
-    const encryptedApiKeys =
-      dto.apiKey !== undefined
-        ? dto.apiKey.trim()
-          ? this.cryptoService.encrypt(dto.apiKey.trim())
-          : null
+    // String kosong tidak lagi menghapus API key secara tidak sengaja kecuali clearApiKey=true
+    const encryptedApiKeys = dto.clearApiKey
+      ? null
+      : dto.apiKey && dto.apiKey.trim()
+        ? this.cryptoService.encrypt(dto.apiKey.trim())
         : undefined;
 
     const normalizedChannelIds =
@@ -256,7 +317,8 @@ export class BotsController {
             encryptedApiKeys: encryptedApiKeys ?? null,
           })
           .returning();
-        return created;
+        await this.orchestrator.invalidateTenantFaqCache(tenantId);
+        return this.sanitizeBotRow(created);
       }
 
       const [updated] = await tx
@@ -280,7 +342,7 @@ export class BotsController {
         .where(eq(botConfigs.id, existing.id))
         .returning();
       await this.orchestrator.invalidateTenantFaqCache(tenantId);
-      return updated;
+      return this.sanitizeBotRow(updated);
     });
   }
 

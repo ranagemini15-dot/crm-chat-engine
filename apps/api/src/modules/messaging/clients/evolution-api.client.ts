@@ -240,6 +240,66 @@ export class EvolutionApiClient {
     return { messageId, raw };
   }
 
+  async sendPresence(
+    instanceName: string,
+    phone: string,
+    options?: {
+      presence?: 'composing' | 'recording' | 'paused' | 'unavailable';
+      delayMs?: number;
+    },
+  ): Promise<void> {
+    const delay = Math.min(Math.max(Math.round(options?.delayMs ?? 1200), 300), 10000);
+    const presence = options?.presence ?? 'composing';
+    try {
+      await this.request<Record<string, unknown>>(
+        `/chat/sendPresence/${encodeURIComponent(instanceName)}`,
+        'POST',
+        {
+          number: phone,
+          delay,
+          presence,
+        },
+      );
+    } catch (err) {
+      this.logger.warn(
+        {
+          instanceName,
+          presence,
+          error: err instanceof Error ? err.message : 'Unknown error',
+        },
+        'Evolution API sendPresence skipped (non-fatal)',
+      );
+    }
+  }
+
+  async sendList(
+    instanceName: string,
+    phone: string,
+    payload: {
+      title: string;
+      description: string;
+      buttonText: string;
+      footerText?: string;
+      sections: Array<{
+        title: string;
+        rows: Array<{ title: string; description?: string; rowId: string }>;
+      }>;
+    },
+  ): Promise<EvolutionSendResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      `/message/sendList/${encodeURIComponent(instanceName)}`,
+      'POST',
+      {
+        number: phone,
+        title: payload.title,
+        description: payload.description,
+        buttonText: payload.buttonText,
+        footerText: payload.footerText ?? '',
+        sections: payload.sections,
+      },
+    );
+    return this.extractSendResult(raw);
+  }
   async fetchContacts(
     instanceName: string,
   ): Promise<Array<{ id?: string; remoteJid?: string; pushName?: string }>> {

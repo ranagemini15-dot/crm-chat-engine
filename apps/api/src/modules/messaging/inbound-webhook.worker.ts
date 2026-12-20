@@ -9,6 +9,7 @@ import {
   RoutingPurpose,
   type InboundQueueJob,
 } from '@crm/shared';
+import { safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { DatabaseService } from '../../database/database.service';
 import { waChannels } from '../../database/schema';
 import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
@@ -114,14 +115,15 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     const normalizedEvent = job.event.toUpperCase().replace(/\./g, '_');
     const isFromMe = this.isFromMeMessage(job.payload.data);
     const waMessageId = this.extractMessageId(job.payload.data);
+    const dedupKey = waMessageId ? `wa_msg_dedup:${job.tenantId}:${waMessageId}` : undefined;
 
     if (normalizedEvent.includes('MESSAGES_UPSERT')) {
-      if (waMessageId) {
+      if (dedupKey) {
         const acquired = await this.redisService.client.set(
-          `wa_msg_dedup:${job.tenantId}:${waMessageId}`,
+          dedupKey,
           '1',
           'EX',
-          300,
+          86400,
           'NX',
         );
         if (!acquired) {
@@ -190,15 +192,23 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
         }
 
         const nfmResponseJson = this.extractNfmFlowResponse(job.payload.data);
-        await this.botOrchestrator.handleInboundMessage({
-          tenantId: job.tenantId,
-          channelId: channelRow.id,
-          phone,
-          text: inboundSelection,
-          actionId: resolvedActionId,
-          referral,
-          nfmResponseJson,
-        });
+        try {
+          await this.botOrchestrator.handleInboundMessage({
+            tenantId: job.tenantId,
+            channelId: channelRow.id,
+            phone,
+            text: inboundSelection,
+            actionId: resolvedActionId,
+            referral,
+            nfmResponseJson,
+          });
+        } catch (err) {
+          // Lepas kunci dedup saat gagal transien agar retry BullMQ tetap dapat diproses
+          if (dedupKey) {
+            await this.redisService.client.del(dedupKey).catch(() => null);
+          }
+          throw err;
+        }
       }
     }
 
@@ -253,8 +263,28 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
     }
 
     const buttonsResponse = message.buttonsResponseMessage as Record<string, unknown> | undefined;
-    if (typeof buttonsResponse?.selectedButtonId === 'string') {
-      return buttonsResponse.selectedButtonId;
+    if (typeof buttonsResponse?.selectedButtonId === 'string' && buttonsResponse.selectedButtonId.trim()) {
+      return buttonsResponse.selectedButtonId.trim();
+    }
+    if (typeof buttonsResponse?.selectedDisplayText === 'string' && buttonsResponse.selectedDisplayText.trim()) {
+      return buttonsResponse.selectedDisplayText.trim();
+    }
+
+    const listResponse = message.listResponseMessage as Record<string, unknown> | undefined;
+    const singleSelect = listResponse?.singleSelectReply as Record<string, unknown> | undefined;
+    if (typeof singleSelect?.selectedRowId === 'string' && singleSelect.selectedRowId.trim()) {
+      return singleSelect.selectedRowId.trim();
+    }
+    if (typeof listResponse?.title === 'string' && listResponse.title.trim()) {
+      return listResponse.title.trim();
+    }
+
+    const templateReply = message.templateButtonReplyMessage as Record<string, unknown> | undefined;
+    if (typeof templateReply?.selectedId === 'string' && templateReply.selectedId.trim()) {
+      return templateReply.selectedId.trim();
+    }
+    if (typeof templateReply?.selectedDisplayText === 'string' && templateReply.selectedDisplayText.trim()) {
+      return templateReply.selectedDisplayText.trim();
     }
 
     const pollUpdate = data.pollUpdates as Array<Record<string, unknown>> | undefined;
@@ -301,17 +331,16 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private async forwardWebhookAsync(url: string, job: InboundQueueJob): Promise<void> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      await fetch(url, {
+      await safeOutboundFetch(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'X-Trace-Id': job.traceId,
         },
         body: JSON.stringify(job.payload),
-        signal: controller.signal,
+        timeoutMs: 5000,
+        maxRedirects: 2,
       });
     } catch (err) {
       this.logger.warn(
@@ -324,8 +353,6 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
         },
         'Webhook forward failed (non-blocking)',
       );
-    } finally {
-      clearTimeout(timeout);
     }
   }
 

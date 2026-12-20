@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto.service';
 import { BotMediaController } from './bot-media.controller';
 import { BotOrchestratorService } from './bot-orchestrator.service';
+import { BotSessionService } from './bot-session.service';
 import { BotsController } from './bots.controller';
 import { FlowRunnerService } from './flow-runner.service';
 import { FlowsController } from './flows.controller';
@@ -26,6 +27,7 @@ import { WorkflowsController } from './workflows.controller';
   ],
   providers: [
     LlmProviderAdapter,
+    BotSessionService,
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
@@ -36,6 +38,7 @@ import { WorkflowsController } from './workflows.controller';
   ],
   exports: [
     LlmProviderAdapter,
+    BotSessionService,
     HandoverService,
     ProductDbConnectorService,
     FlowRunnerService,
