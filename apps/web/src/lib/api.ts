@@ -32,10 +32,78 @@ export function saveAuthSession(token: string, user: StoredUser): void {
   localStorage.setItem('crm_user', JSON.stringify(user));
 }
 
+export interface ImpersonationMeta {
+  adminToken: string;
+  adminUser: StoredUser;
+  adminTenant: string | null;
+  targetEmail: string;
+  targetName: string;
+  tenantName: string;
+  tenantShortId: string;
+  reason: string;
+  expiresAt: string;
+}
+
+const IMPERSONATION_KEY = 'crm_impersonation_backup';
+
+export function getImpersonationMeta(): ImpersonationMeta | null {
+  if (typeof window === 'undefined') return null;
+  const raw = sessionStorage.getItem(IMPERSONATION_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as ImpersonationMeta;
+  } catch {
+    return null;
+  }
+}
+
+export function startImpersonationSession(params: {
+  accessToken: string;
+  user: StoredUser;
+  tenant: { id: string; shortId: string; name: string };
+  reason: string;
+  expiresAt: string;
+}): void {
+  const currentToken = getAuthToken();
+  const currentUser = getStoredUser();
+  if (!currentToken || !currentUser) return;
+  const meta: ImpersonationMeta = {
+    adminToken: currentToken,
+    adminUser: currentUser,
+    adminTenant: localStorage.getItem('crm_tenant'),
+    targetEmail: params.user.email,
+    targetName: params.user.fullName,
+    tenantName: params.tenant.name,
+    tenantShortId: params.tenant.shortId,
+    reason: params.reason,
+    expiresAt: params.expiresAt,
+  };
+  sessionStorage.setItem(IMPERSONATION_KEY, JSON.stringify(meta));
+  saveAuthSession(params.accessToken, params.user);
+  localStorage.setItem('crm_tenant', JSON.stringify(params.tenant));
+}
+
+export function endImpersonationSession(): boolean {
+  if (typeof window === 'undefined') return false;
+  const meta = getImpersonationMeta();
+  if (!meta) return false;
+  saveAuthSession(meta.adminToken, meta.adminUser);
+  if (meta.adminTenant !== null) {
+    localStorage.setItem('crm_tenant', meta.adminTenant);
+  } else {
+    localStorage.removeItem('crm_tenant');
+  }
+  sessionStorage.removeItem(IMPERSONATION_KEY);
+  return true;
+}
+
 export function clearAuthSession(): void {
   localStorage.removeItem('crm_access_token');
   localStorage.removeItem('crm_user');
   localStorage.removeItem('crm_tenant');
+  if (typeof window !== 'undefined') {
+    sessionStorage.removeItem(IMPERSONATION_KEY);
+  }
 }
 
 export async function apiFetch<T>(
@@ -62,6 +130,10 @@ export async function apiFetch<T>(
   });
 
   if (res.status === 401 && typeof window !== 'undefined' && !path.startsWith('/auth/login')) {
+    if (endImpersonationSession()) {
+      window.location.href = '/super-admin';
+      throw new Error('Sesi impersonasi berakhir. Mengembalikan ke Super Admin...');
+    }
     clearAuthSession();
     window.location.href = '/login';
     throw new Error('Sesi berakhir. Mengalihkan ke halaman masuk...');

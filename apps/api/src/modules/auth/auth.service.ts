@@ -71,6 +71,7 @@ export class AuthService {
       tenantId: row.tenant_id,
       email: row.email,
       role: row.role,
+      tv: 1,
     };
 
     const accessToken = await this.jwtService.signAsync(payload, {
@@ -115,11 +116,19 @@ export class AuthService {
       throw new UnauthorizedException('Email atau kata sandi salah.');
     }
 
+    const stateRes = await this.databaseService.db.execute<{
+      is_active: boolean;
+      is_deleted: boolean;
+      token_version: number;
+    }>(sql`SELECT * FROM auth_get_user_session_state(${user.id}::uuid)`);
+    const tokenVersion = Number(stateRes.rows[0]?.token_version ?? 1);
+
     const payload: JwtUserPayload = {
       sub: user.id,
       tenantId: user.tenant_id,
       email: user.email,
       role: user.role,
+      tv: tokenVersion,
     };
 
     const accessToken = await this.jwtService.signAsync(payload, {
@@ -192,8 +201,25 @@ export class AuthService {
         },
       );
 
-      if (decoded.type !== 'refresh') {
+      if (decoded.type !== 'refresh' || decoded.imp) {
         throw new UnauthorizedException('Refresh token tidak valid.');
+      }
+
+      const stateRes = await this.databaseService.db.execute<{
+        is_active: boolean;
+        is_deleted: boolean;
+        token_version: number;
+      }>(sql`SELECT * FROM auth_get_user_session_state(${decoded.sub}::uuid)`);
+      const state = stateRes.rows[0];
+      if (!state || !state.is_active || state.is_deleted) {
+        throw new UnauthorizedException('Akun Anda tidak aktif atau telah dihapus.');
+      }
+
+      const currentTv = Number(state.token_version ?? 1);
+      if (Number(decoded.tv ?? 1) !== currentTv) {
+        throw new UnauthorizedException(
+          'Sesi Anda telah dihentikan oleh Super Admin. Silakan masuk kembali.',
+        );
       }
 
       const payload: JwtUserPayload = {
@@ -201,6 +227,7 @@ export class AuthService {
         tenantId: decoded.tenantId,
         email: decoded.email,
         role: decoded.role,
+        tv: currentTv,
       };
 
       const accessToken = await this.jwtService.signAsync(payload, {
@@ -209,7 +236,10 @@ export class AuthService {
       });
 
       return { accessToken };
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedException) {
+        throw err;
+      }
       throw new UnauthorizedException('Refresh token tidak valid atau kedaluwarsa.');
     }
   }

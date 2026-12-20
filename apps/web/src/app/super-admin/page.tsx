@@ -18,7 +18,7 @@ import {
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
 import { useUiFeedback } from '@/components/UiFeedback';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, startImpersonationSession } from '@/lib/api';
 
 import { AuditLogsTab, type SuperAdminAuditLogItem } from './AuditLogsTab';
 import { ErpAiHubTab, type AiGovernancePayload, type ErpHubPayload } from './ErpAiHubTab';
@@ -37,6 +37,101 @@ export default function SuperAdminPage() {
   const loadAuditLogs = async (limit: number): Promise<SuperAdminAuditLogItem[]> => {
     const res = await apiFetch<SuperAdminAuditLogItem[]>(`/super-admin/audit-logs?limit=${limit}`);
     return Array.isArray(res) ? res : [];
+  };
+  const [forceLogoutTarget, setForceLogoutTarget] = useState<
+    | { kind: 'user'; id: string; label: string; subLabel: string }
+    | { kind: 'tenant'; id: string; label: string; subLabel: string }
+    | null
+  >(null);
+  const [forceLogoutBusy, setForceLogoutBusy] = useState(false);
+  const [impersonatingUser, setImpersonatingUser] = useState<GlobalUserItem | null>(null);
+  const [impReason, setImpReason] = useState('');
+  const [impTtl, setImpTtl] = useState(15);
+  const [impError, setImpError] = useState<string | null>(null);
+  const [impBusy, setImpBusy] = useState(false);
+
+  const openForceLogoutUser = (u: GlobalUserItem) => {
+    setForceLogoutTarget({
+      kind: 'user',
+      id: u.id,
+      label: u.fullName,
+      subLabel: `${u.email} • ${u.tenantName} (${u.tenantShortId})`,
+    });
+  };
+  const openForceLogoutTenant = (t: TenantItem) => {
+    setForceLogoutTarget({
+      kind: 'tenant',
+      id: t.id,
+      label: t.name,
+      subLabel: `Kode: ${t.shortId} • Seluruh user non-super_admin akan dikeluarkan`,
+    });
+  };
+  const handleConfirmForceLogout = async () => {
+    if (!forceLogoutTarget) return;
+    setForceLogoutBusy(true);
+    try {
+      if (forceLogoutTarget.kind === 'user') {
+        await apiFetch(`/super-admin/users/${encodeURIComponent(forceLogoutTarget.id)}/force-logout`, {
+          method: 'POST',
+        });
+        toast(`Seluruh sesi aktif "${forceLogoutTarget.label}" berhasil dicabut.`, 'success');
+      } else {
+        const res = await apiFetch<{ ok: boolean; affectedUsers: number }>(
+          `/super-admin/tenants/${encodeURIComponent(forceLogoutTarget.id)}/force-logout`,
+          { method: 'POST' },
+        );
+        toast(
+          `Force logout tenant selesai (${res?.affectedUsers ?? 0} akun dicabut sesinya).`,
+          'success',
+        );
+      }
+      setForceLogoutTarget(null);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menjalankan force logout.', 'info');
+    } finally {
+      setForceLogoutBusy(false);
+    }
+  };
+  const openImpersonateModal = (u: GlobalUserItem) => {
+    setImpersonatingUser(u);
+    setImpReason('');
+    setImpTtl(15);
+    setImpError(null);
+  };
+  const handleSubmitImpersonate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!impersonatingUser) return;
+    const cleanReason = impReason.trim();
+    if (cleanReason.length < 5) {
+      setImpError('Alasan atau nomor tiket minimal 5 karakter.');
+      return;
+    }
+    setImpBusy(true);
+    setImpError(null);
+    try {
+      const res = await apiFetch<{
+        ok: boolean;
+        accessToken: string;
+        expiresAt: string;
+        user: { id: string; tenantId: string; email: string; fullName: string; role: string };
+        tenant: { id: string; shortId: string; name: string };
+      }>(`/super-admin/users/${encodeURIComponent(impersonatingUser.id)}/impersonate`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: cleanReason, ttlMinutes: impTtl }),
+      });
+      startImpersonationSession({
+        accessToken: res.accessToken,
+        user: res.user,
+        tenant: res.tenant,
+        reason: cleanReason,
+        expiresAt: res.expiresAt,
+      });
+      window.location.href = '/';
+    } catch (err) {
+      setImpError(err instanceof Error ? err.message : 'Gagal memulai sesi impersonasi.');
+    } finally {
+      setImpBusy(false);
+    }
   };
   const loadErpHub = async (): Promise<ErpHubPayload> => {
     return apiFetch<ErpHubPayload>('/super-admin/erp-hub');
@@ -634,9 +729,9 @@ export default function SuperAdminPage() {
             </button>
           </div>
 
-          {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} />}
+          {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} openForceLogoutTenant={openForceLogoutTenant} />}
 
-          {tab === 'users' && <UsersTab data={data} setShowCreateUser={setShowCreateUser} handleChangeUserRole={handleChangeUserRole} openEditUserModal={openEditUserModal} handleDeleteUser={handleDeleteUser} />}
+          {tab === 'users' && <UsersTab data={data} setShowCreateUser={setShowCreateUser} handleChangeUserRole={handleChangeUserRole} openEditUserModal={openEditUserModal} handleDeleteUser={handleDeleteUser} openForceLogoutUser={openForceLogoutUser} openImpersonateModal={openImpersonateModal} />}
 
           {tab === 'plans' && <PlansTab data={data} setShowCreatePlan={setShowCreatePlan} handleDeletePlan={handleDeletePlan} />}
 
@@ -1137,6 +1232,145 @@ export default function SuperAdminPage() {
                   className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
                 >
                   {savingUser ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {forceLogoutTarget && (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          onClick={() => !forceLogoutBusy && setForceLogoutTarget(null)}
+        >
+          <div
+            className="crm-modal-panel w-full max-w-md border border-border bg-card p-5 text-card-foreground"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-semibold text-foreground">
+                  {forceLogoutTarget.kind === 'user'
+                    ? 'Force Logout User'
+                    : 'Force Logout Seluruh User Tenant'}
+                </h4>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  <strong>{forceLogoutTarget.label}</strong> — {forceLogoutTarget.subLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={forceLogoutBusy}
+                onClick={() => setForceLogoutTarget(null)}
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+              Seluruh JWT aktif milik target akan langsung ditolak pada permintaan API berikutnya dan tercatat di Audit Log.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={forceLogoutBusy}
+                onClick={() => setForceLogoutTarget(null)}
+                className="h-8 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={forceLogoutBusy}
+                onClick={() => void handleConfirmForceLogout()}
+                className="h-8 rounded-lg bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {forceLogoutBusy ? 'Memproses...' : 'Ya, Cabut Sesi'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {impersonatingUser && (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          onClick={() => !impBusy && setImpersonatingUser(null)}
+        >
+          <div
+            className="crm-modal-panel w-full max-w-md border border-border bg-card p-5 text-card-foreground"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-semibold text-foreground">Support Impersonation</h4>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  Masuk sebagai <strong>{impersonatingUser.fullName}</strong> ({impersonatingUser.email}) —{' '}
+                  {impersonatingUser.tenantName}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={impBusy}
+                onClick={() => setImpersonatingUser(null)}
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleSubmitImpersonate(e)} className="mt-4 space-y-3 text-xs">
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  Alasan / Nomor Tiket (Wajib Audit Log)
+                </label>
+                <textarea
+                  rows={2}
+                  value={impReason}
+                  onChange={(e) => setImpReason(e.target.value)}
+                  placeholder="Contoh: Tiket #482 - cek kendala sync channel WhatsApp"
+                  className="w-full rounded-lg border border-input bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-foreground">Durasi Maksimal Sesi</label>
+                <select
+                  value={impTtl}
+                  onChange={(e) => setImpTtl(Number(e.target.value))}
+                  className="h-9 w-full rounded-lg border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                >
+                  <option value={10}>10 menit</option>
+                  <option value={15}>15 menit (disarankan)</option>
+                  <option value={30}>30 menit</option>
+                </select>
+              </div>
+
+              <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200">
+                Token impersonasi tidak memiliki akses ke halaman Super Admin dan sesi asli Anda akan disimpan sementara di tab ini agar bisa kembali kapan saja.
+              </p>
+
+              {impError ? (
+                <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-rose-700 dark:text-rose-300">
+                  {impError}
+                </div>
+              ) : null}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={impBusy}
+                  onClick={() => setImpersonatingUser(null)}
+                  className="h-8 rounded-lg border border-border bg-background px-3 text-xs font-semibold text-foreground hover:bg-muted"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={impBusy}
+                  className="h-8 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:bg-primary-hover disabled:opacity-50"
+                >
+                  {impBusy ? 'Membuka sesi...' : 'Masuk Sekarang'}
                 </button>
               </div>
             </form>

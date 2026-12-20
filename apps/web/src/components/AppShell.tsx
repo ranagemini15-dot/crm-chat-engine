@@ -105,6 +105,8 @@ const NAV_GROUPS: Array<{ group: string; items: NavItem[] }> = [
   },
 ];
 
+import { ImpersonationBanner } from './ImpersonationBanner';
+
 export function AppShell({
   title,
   action,
@@ -639,6 +641,7 @@ export function AppShell({
           </div>
         </header>
 
+        <ImpersonationBanner />
         <main className="mx-auto w-full max-w-[1440px] flex-1 p-4 sm:p-6 animate-fade-in">
           {(() => {
             const matchedNav = NAV_GROUPS.flatMap((g) => g.items).find((item) =>
