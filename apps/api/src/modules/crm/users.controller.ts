@@ -25,7 +25,7 @@ import {
 } from 'class-validator';
 import { and, desc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { AuditLogService } from '../../database/audit-log.service';
-import { DatabaseService } from '../../database/database.service';
+import { DatabaseService, type TenantDb } from '../../database/database.service';
 import { auditLogs, users } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
@@ -130,6 +130,18 @@ class UpdateUserDto {
   @IsOptional()
   @IsBoolean()
   briefingOptIn?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  reassignToUserId?: string | null;
+}
+
+class ReassignUserWorkDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  targetUserId?: string | null;
 }
 
 const USER_PUBLIC_SELECT = {
@@ -207,6 +219,152 @@ export class UsersController {
     };
   }
 
+  private async getWorkSummaryInTx(tx: TenantDb, userId: string) {
+    const [convRes, dealRes, subRes, recRes] = await Promise.all([
+      tx.execute<{ cnt: number }>(sql`
+        SELECT count(*)::int AS cnt
+        FROM conversations
+        WHERE assigned_agent_id = ${userId}::uuid
+          AND lower(COALESCE(status, 'open')) NOT IN ('resolved', 'closed')
+          AND lower(COALESCE(ticket_status, 'open')) NOT IN ('resolved', 'closed')
+      `),
+      tx.execute<{ cnt: number }>(sql`
+        SELECT count(*)::int AS cnt
+        FROM sales_deals
+        WHERE assigned_user_id = ${userId}::uuid
+          AND lower(COALESCE(stage, 'new')) NOT IN ('won', 'lost', 'closed_won', 'closed_lost')
+      `),
+      tx.execute<{ cnt: number }>(sql`
+        SELECT count(*)::int AS cnt
+        FROM users
+        WHERE spv_user_id = ${userId}::uuid
+          AND deleted_at IS NULL
+      `),
+      tx.execute<{ cnt: number }>(sql`
+        SELECT count(*)::int AS cnt
+        FROM ai_recommendations
+        WHERE assigned_user_id = ${userId}::uuid
+          AND lower(COALESCE(status, 'unread')) NOT IN ('dismissed', 'completed', 'done', 'executed', 'applied', 'expired', 'archived')
+      `),
+    ]);
+
+    const openConversations = Number(convRes.rows[0]?.cnt ?? 0);
+    const openDeals = Number(dealRes.rows[0]?.cnt ?? 0);
+    const subordinates = Number(subRes.rows[0]?.cnt ?? 0);
+    const activeRecommendations = Number(recRes.rows[0]?.cnt ?? 0);
+
+    return {
+      userId,
+      openConversations,
+      openDeals,
+      subordinates,
+      activeRecommendations,
+      totalActive: openConversations + openDeals + subordinates + activeRecommendations,
+    };
+  }
+
+  private async reassignWorkInTx(
+    tx: TenantDb,
+    req: AuthenticatedRequest,
+    tenantId: string,
+    sourceUser: { id: string; email: string },
+    rawTargetUserId: string | null,
+  ) {
+    const targetUserId = this.normalizeNullableText(rawTargetUserId);
+    let targetEmail: string | null = null;
+
+    if (targetUserId) {
+      this.assertUuid(targetUserId, 'ID pengguna pengganti tidak valid.');
+      if (targetUserId === sourceUser.id) {
+        throw new BadRequestException('Pengguna pengganti tidak boleh sama dengan pengguna asal.');
+      }
+      const [target] = await tx
+        .select({ id: users.id, email: users.email, isActive: users.isActive })
+        .from(users)
+        .where(and(eq(users.id, targetUserId), isNull(users.deletedAt)))
+        .limit(1);
+      if (!target || !target.isActive) {
+        throw new BadRequestException(
+          'Pengguna pengganti tidak ditemukan atau sedang nonaktif di workspace ini.',
+        );
+      }
+      targetEmail = target.email;
+    }
+
+    const [convRes, dealRes, subRes, recRes] = await Promise.all([
+      tx.execute<{ id: string }>(sql`
+        UPDATE conversations
+        SET assigned_agent_id = ${targetUserId}::uuid,
+            updated_at = NOW()
+        WHERE assigned_agent_id = ${sourceUser.id}::uuid
+          AND lower(COALESCE(status, 'open')) NOT IN ('resolved', 'closed')
+          AND lower(COALESCE(ticket_status, 'open')) NOT IN ('resolved', 'closed')
+        RETURNING id
+      `),
+      tx.execute<{ id: string }>(sql`
+        UPDATE sales_deals
+        SET assigned_user_id = ${targetUserId}::uuid,
+            updated_at = NOW()
+        WHERE assigned_user_id = ${sourceUser.id}::uuid
+          AND lower(COALESCE(stage, 'new')) NOT IN ('won', 'lost', 'closed_won', 'closed_lost')
+        RETURNING id
+      `),
+      tx.execute<{ id: string }>(sql`
+        UPDATE users
+        SET spv_user_id = ${targetUserId}::uuid,
+            updated_at = NOW()
+        WHERE spv_user_id = ${sourceUser.id}::uuid
+          AND deleted_at IS NULL
+        RETURNING id
+      `),
+      tx.execute<{ id: string }>(sql`
+        UPDATE ai_recommendations
+        SET assigned_user_id = ${targetUserId}::uuid
+        WHERE assigned_user_id = ${sourceUser.id}::uuid
+          AND lower(COALESCE(status, 'unread')) NOT IN ('dismissed', 'completed', 'done', 'executed', 'applied', 'expired', 'archived')
+        RETURNING id
+      `),
+    ]);
+
+    const movedConversations = convRes.rows.length;
+    const movedDeals = dealRes.rows.length;
+    const movedSubordinates = subRes.rows.length;
+    const movedRecommendations = recRes.rows.length;
+    const totalMoved =
+      movedConversations + movedDeals + movedSubordinates + movedRecommendations;
+
+    if (totalMoved > 0) {
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub ?? null,
+        actorEmail: req.user?.email ?? null,
+        action: 'user.reassigned',
+        targetType: 'user',
+        targetId: sourceUser.id,
+        metadata: this.withImpersonationMeta(req, {
+          email: sourceUser.email,
+          targetUserId,
+          targetEmail,
+          movedConversations,
+          movedDeals,
+          movedSubordinates,
+          movedRecommendations,
+        }),
+      });
+    }
+
+    return {
+      sourceUserId: sourceUser.id,
+      targetUserId,
+      targetEmail,
+      movedConversations,
+      movedDeals,
+      movedSubordinates,
+      movedRecommendations,
+      totalMoved,
+    };
+  }
+
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
     const callerRole = (req.user?.role ?? 'agent').toLowerCase();
@@ -232,6 +390,62 @@ export class UsersController {
 
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       return tx.select().from(auditLogs).orderBy(desc(auditLogs.createdAt)).limit(limit);
+    });
+  }
+
+  @Get(':id/work-summary')
+  async getWorkSummary(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+    this.assertUuid(id);
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [existing] = await tx
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.id, id), isNull(users.deletedAt)))
+        .limit(1);
+      if (!existing) {
+        throw new NotFoundException('Pengguna tidak ditemukan.');
+      }
+      return this.getWorkSummaryInTx(tx, id);
+    });
+  }
+
+  @Post(':id/reassign')
+  async reassignWork(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: ReassignUserWorkDto,
+  ) {
+    this.assertUuid(id);
+    const tenantId = req.tenantId!;
+    const callerRole = (req.user?.role ?? 'agent').toLowerCase();
+    const isPrivileged = callerRole === 'owner' || callerRole === 'super_admin';
+
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: users.id, email: users.email, role: users.role })
+        .from(users)
+        .where(and(eq(users.id, id), isNull(users.deletedAt)))
+        .limit(1);
+      if (!existing) {
+        throw new NotFoundException('Pengguna tidak ditemukan.');
+      }
+
+      const targetRole = (existing.role ?? '').toLowerCase();
+      if (targetRole === 'super_admin' && callerRole !== 'super_admin') {
+        throw new ForbiddenException('Tidak diizinkan mengalihkan tugas milik Super Admin.');
+      }
+      if (targetRole === 'owner' && !isPrivileged) {
+        throw new ForbiddenException('Hanya Owner yang dapat mengalihkan tugas akun Owner.');
+      }
+
+      const result = await this.reassignWorkInTx(
+        tx,
+        req,
+        tenantId,
+        { id: existing.id, email: existing.email },
+        dto.targetUserId ?? null,
+      );
+      return { ok: true, ...result };
     });
   }
 
@@ -264,16 +478,12 @@ export class UsersController {
     try {
       return await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
         const [existing] = await tx
-          .select({ id: users.id, deletedAt: users.deletedAt })
+          .select({ id: users.id })
           .from(users)
-          .where(eq(users.email, cleanEmail))
+          .where(and(sql`lower(${users.email}) = ${cleanEmail}`, isNull(users.deletedAt)))
           .limit(1);
         if (existing) {
-          throw new BadRequestException(
-            existing.deletedAt
-              ? 'Email tersebut pernah digunakan oleh akun yang sudah dihapus (arsip). Gunakan email lain atau hubungi Super Admin.'
-              : 'Email tersebut sudah terdaftar di workspace ini.',
-          );
+          throw new BadRequestException('Email tersebut sudah terdaftar aktif di workspace ini.');
         }
 
         if (spvUserId) {
@@ -325,9 +535,7 @@ export class UsersController {
       });
     } catch (err) {
       if (this.isUniqueViolation(err)) {
-        throw new BadRequestException(
-          'Email tersebut sudah terdaftar atau masih tersimpan di arsip akun terhapus.',
-        );
+        throw new BadRequestException('Email tersebut sudah terdaftar aktif di workspace ini.');
       }
       throw err;
     }
@@ -426,16 +634,18 @@ export class UsersController {
 
         if (nextEmail !== existing.email) {
           const [dup] = await tx
-            .select({ id: users.id, deletedAt: users.deletedAt })
+            .select({ id: users.id })
             .from(users)
-            .where(and(eq(users.email, nextEmail), ne(users.id, id)))
+            .where(
+              and(
+                sql`lower(${users.email}) = ${nextEmail}`,
+                ne(users.id, id),
+                isNull(users.deletedAt),
+              ),
+            )
             .limit(1);
           if (dup) {
-            throw new BadRequestException(
-              dup.deletedAt
-                ? 'Email tersebut pernah digunakan oleh akun yang sudah dihapus (arsip). Gunakan email lain.'
-                : 'Email tersebut sudah digunakan oleh akun lain.',
-            );
+            throw new BadRequestException('Email tersebut sudah digunakan oleh akun aktif lain.');
           }
         }
 
@@ -459,6 +669,16 @@ export class UsersController {
               'Workspace harus memiliki minimal satu akun Owner aktif.',
             );
           }
+        }
+
+        if (dto.reassignToUserId !== undefined) {
+          await this.reassignWorkInTx(
+            tx,
+            req,
+            tenantId,
+            { id: existing.id, email: existing.email },
+            dto.reassignToUserId,
+          );
         }
 
         const [updated] = await tx
@@ -532,9 +752,7 @@ export class UsersController {
       });
     } catch (err) {
       if (this.isUniqueViolation(err)) {
-        throw new BadRequestException(
-          'Email tersebut sudah digunakan oleh akun lain atau masih tersimpan di arsip akun terhapus.',
-        );
+        throw new BadRequestException('Email tersebut sudah digunakan oleh akun aktif lain.');
       }
       throw err;
     }
@@ -610,7 +828,11 @@ export class UsersController {
   }
 
   @Delete(':id')
-  async remove(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+  async remove(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('reassignToUserId') reassignToUserId?: string,
+  ) {
     this.assertUuid(id);
     if (req.user?.sub === id) {
       throw new BadRequestException('Tidak dapat menghapus akun yang sedang Anda gunakan.');
@@ -619,7 +841,7 @@ export class UsersController {
     const tenantId = req.tenantId!;
     const out = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
-        .select({ role: users.role, email: users.email })
+        .select({ id: users.id, role: users.role, email: users.email })
         .from(users)
         .where(and(eq(users.id, id), isNull(users.deletedAt)))
         .limit(1);
@@ -628,6 +850,17 @@ export class UsersController {
       }
       if (existing.role === 'owner' || existing.role === 'super_admin') {
         throw new ForbiddenException('Akun Owner utama atau Super Admin tidak dapat dihapus.');
+      }
+
+      if (reassignToUserId !== undefined) {
+        const target = reassignToUserId === 'unassign' ? null : reassignToUserId;
+        await this.reassignWorkInTx(
+          tx,
+          req,
+          tenantId,
+          { id: existing.id, email: existing.email },
+          target,
+        );
       }
 
       await tx.execute(

@@ -47,7 +47,7 @@ async function seed(): Promise<void> {
     await client.query(
       `INSERT INTO users (tenant_id, email, password_hash, full_name, role)
        VALUES ($1, $2, $3, $4, 'owner')
-       ON CONFLICT (tenant_id, email) DO NOTHING`,
+       ON CONFLICT (tenant_id, lower(email)) WHERE deleted_at IS NULL DO NOTHING`,
       [tenantId, 'admin@internal.local', adminPasswordHash, 'Admin Internal'],
     );
 

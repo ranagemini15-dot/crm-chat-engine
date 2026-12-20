@@ -15,6 +15,8 @@ import {
   Trash2,
   Users,
   X,
+  AlertTriangle,
+  ArrowRight,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -37,6 +39,22 @@ interface UserItem {
   spvUserId: string | null;
   briefingOptIn: boolean;
   createdAt: string;
+}
+
+interface WorkSummary {
+  userId: string;
+  openConversations: number;
+  openDeals: number;
+  subordinates: number;
+  activeRecommendations: number;
+  totalActive: number;
+}
+
+interface OffboardModalState {
+  mode: 'deactivate' | 'delete' | 'reassign';
+  user: UserItem;
+  summary: WorkSummary;
+  pendingPatch?: Record<string, unknown>;
 }
 
 
@@ -114,6 +132,10 @@ export default function UsersPage() {
 
   // Read-only detail modals
   const [detailUser, setDetailUser] = useState<UserItem | null>(null);
+  const [offboardModal, setOffboardModal] = useState<OffboardModalState | null>(null);
+  const [offboardTargetId, setOffboardTargetId] = useState<string>('');
+  const [offboardBusy, setOffboardBusy] = useState(false);
+  const [offboardError, setOffboardError] = useState('');
 
 
   const isPrivileged = callerRole === 'owner' || callerRole === 'super_admin';
@@ -289,12 +311,32 @@ export default function UsersPage() {
     setSaving(true);
     try {
       if (editingUser) {
+        const patchBody = {
+          ...commonPayload,
+          ...(cleanPassword ? { password: cleanPassword } : {}),
+        };
+        if (editingUser.isActive && !isActive) {
+          const summary = await apiFetch<WorkSummary>(
+            `/users/${encodeURIComponent(editingUser.id)}/work-summary`,
+          );
+          if (summary.totalActive > 0) {
+            setSaving(false);
+            setShowModal(false);
+            const firstCand = users.find((x) => x.isActive && x.id !== editingUser.id);
+            setOffboardTargetId(firstCand?.id ?? '');
+            setOffboardError('');
+            setOffboardModal({
+              mode: 'deactivate',
+              user: editingUser,
+              summary,
+              pendingPatch: patchBody,
+            });
+            return;
+          }
+        }
         await apiFetch(`/users/${encodeURIComponent(editingUser.id)}`, {
           method: 'PATCH',
-          body: JSON.stringify({
-            ...commonPayload,
-            ...(cleanPassword ? { password: cleanPassword } : {}),
-          }),
+          body: JSON.stringify(patchBody),
         });
         toast(`Akun "${cleanName}" berhasil diperbarui.`, 'success');
       } else {
@@ -316,6 +358,45 @@ export default function UsersPage() {
     }
   };
 
+  const fetchWorkSummary = async (userId: string): Promise<WorkSummary> => {
+    return apiFetch<WorkSummary>(`/users/${encodeURIComponent(userId)}/work-summary`);
+  };
+
+  const openOffboardDialog = (
+    mode: OffboardModalState['mode'],
+    u: UserItem,
+    summary: WorkSummary,
+    pendingPatch?: Record<string, unknown>,
+  ) => {
+    const firstCand = users.find((x) => x.isActive && x.id !== u.id);
+    setOffboardTargetId(firstCand?.id ?? '');
+    setOffboardError('');
+    setOffboardModal({ mode, user: u, summary, pendingPatch });
+  };
+
+  const handleOpenReassign = async (u: UserItem) => {
+    if (!canManageTarget(u)) {
+      toast('Hanya Owner yang dapat mengalihkan tugas akun Owner.', 'info');
+      return;
+    }
+    setBusyId(`reassign:${u.id}`);
+    try {
+      const summary = await fetchWorkSummary(u.id);
+      if (summary.totalActive === 0) {
+        toast(
+          `"${u.fullName}" tidak memiliki tiket, deal, bawahan, atau rekomendasi AI aktif.`,
+          'info',
+        );
+        return;
+      }
+      openOffboardDialog('reassign', u, summary);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memeriksa tugas aktif pengguna.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleToggleActive = async (u: UserItem) => {
     if (!canManageTarget(u)) {
       toast('Hanya Owner yang dapat mengubah status akun Owner.', 'info');
@@ -323,6 +404,13 @@ export default function UsersPage() {
     }
     setBusyId(`toggle:${u.id}`);
     try {
+      if (u.isActive) {
+        const summary = await fetchWorkSummary(u.id);
+        if (summary.totalActive > 0) {
+          openOffboardDialog('deactivate', u, summary);
+          return;
+        }
+      }
       await apiFetch(`/users/${encodeURIComponent(u.id)}`, {
         method: 'PATCH',
         body: JSON.stringify({ isActive: !u.isActive }),
@@ -365,6 +453,21 @@ export default function UsersPage() {
   };
 
   const handleDelete = async (u: UserItem) => {
+    setBusyId(`del:${u.id}`);
+    try {
+      const summary = await fetchWorkSummary(u.id);
+      if (summary.totalActive > 0) {
+        openOffboardDialog('delete', u, summary);
+        return;
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memeriksa tugas aktif pengguna.', 'error');
+      setBusyId(null);
+      return;
+    } finally {
+      setBusyId(null);
+    }
+
     const ok = await confirmDialog({
       title: 'Hapus Pengguna',
       message: `Hapus (nonaktifkan permanen) pengguna "${u.fullName}" (${u.email})? Histori percakapan dan audit log tetap tersimpan.`,
@@ -382,6 +485,57 @@ export default function UsersPage() {
       toast(err instanceof Error ? err.message : 'Gagal menghapus pengguna.', 'error');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleConfirmOffboard = async () => {
+    if (!offboardModal) return;
+    setOffboardBusy(true);
+    setOffboardError('');
+    const targetValue = offboardTargetId.trim() || null;
+
+    try {
+      if (offboardModal.mode === 'reassign') {
+        const res = await apiFetch<{ totalMoved: number }>(
+          `/users/${encodeURIComponent(offboardModal.user.id)}/reassign`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ targetUserId: targetValue }),
+          },
+        );
+        toast(
+          `${res.totalMoved} tugas aktif milik "${offboardModal.user.fullName}" berhasil dialihkan.`,
+          'success',
+        );
+      } else if (offboardModal.mode === 'deactivate') {
+        await apiFetch(`/users/${encodeURIComponent(offboardModal.user.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...(offboardModal.pendingPatch ?? {}),
+            isActive: false,
+            reassignToUserId: targetValue,
+          }),
+        });
+        toast(
+          `Tugas aktif dialihkan dan akun "${offboardModal.user.fullName}" dinonaktifkan.`,
+          'success',
+        );
+      } else {
+        const q = targetValue ? encodeURIComponent(targetValue) : 'unassign';
+        await apiFetch(`/users/${encodeURIComponent(offboardModal.user.id)}?reassignToUserId=${q}`, {
+          method: 'DELETE',
+        });
+        toast(
+          `Tugas aktif dialihkan dan akun "${offboardModal.user.fullName}" dihapus.`,
+          'success',
+        );
+      }
+      setOffboardModal(null);
+      await loadUsers();
+    } catch (err) {
+      setOffboardError(err instanceof Error ? err.message : 'Gagal memproses pengalihan tugas.');
+    } finally {
+      setOffboardBusy(false);
     }
   };
 
@@ -571,7 +725,8 @@ export default function UsersPage() {
                     const isBusy =
                       busyId === `toggle:${u.id}` ||
                       busyId === `logout:${u.id}` ||
-                      busyId === `del:${u.id}`;
+                      busyId === `del:${u.id}` ||
+                      busyId === `reassign:${u.id}`;
 
                     return (
                       <tr key={u.id} className="transition-colors hover:bg-muted/35">
@@ -651,6 +806,21 @@ export default function UsersPage() {
                               className="rounded-lg p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
                             >
                               <Eye className="h-3.5 w-3.5" strokeWidth={1.75} />
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={!manageable || isBusy}
+                              onClick={() => void handleOpenReassign(u)}
+                              title={
+                                manageable
+                                  ? 'Alih Tugaskan Tiket, Deal & Bawahan Aktif'
+                                  : 'Hanya Owner yang dapat mengalihkan tugas akun Owner'
+                              }
+                              aria-label="Alih Tugaskan Pekerjaan"
+                              className="rounded-lg p-1.5 text-muted-foreground hover:bg-sky-500/10 hover:text-sky-700 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:text-sky-300"
+                            >
+                              <ArrowRight className="h-3.5 w-3.5" strokeWidth={1.75} />
                             </button>
 
                             <button
@@ -1050,6 +1220,136 @@ export default function UsersPage() {
                   Edit Pengguna
                 </button>
               ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Modal Alih Tugaskan & Offboarding */}
+      {offboardModal ? (
+        <div
+          className="crm-modal-backdrop fixed inset-0 z-[100] flex items-center justify-center p-4"
+          onClick={() => !offboardBusy && setOffboardModal(null)}
+        >
+          <div
+            className="crm-modal-panel w-full max-w-md border border-border bg-card p-5 text-card-foreground shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-border pb-3">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4" strokeWidth={1.75} />
+                </div>
+                <div>
+                  <h4 className="text-sm font-bold text-foreground">
+                    {offboardModal.mode === 'delete'
+                      ? 'Alih Tugaskan & Hapus Akun'
+                      : offboardModal.mode === 'deactivate'
+                        ? 'Alih Tugaskan & Nonaktifkan Akun'
+                        : 'Alih Tugaskan Pekerjaan Aktif'}
+                  </h4>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {offboardModal.user.fullName} ({offboardModal.user.email})
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={offboardBusy}
+                onClick={() => setOffboardModal(null)}
+                aria-label="Tutup modal pengalihan tugas"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3.5 text-xs">
+              <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-3 tabular-nums">
+                <div>
+                  <div className="text-[11px] text-muted-foreground">Tiket / Chat Terbuka</div>
+                  <div className="text-base font-bold text-foreground">
+                    {offboardModal.summary.openConversations}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-muted-foreground">Deal Pipeline Aktif</div>
+                  <div className="text-base font-bold text-foreground">
+                    {offboardModal.summary.openDeals}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-muted-foreground">Bawahan (SPV)</div>
+                  <div className="text-base font-bold text-foreground">
+                    {offboardModal.summary.subordinates}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-muted-foreground">Rekomendasi AI Aktif</div>
+                  <div className="text-base font-bold text-foreground">
+                    {offboardModal.summary.activeRecommendations}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-foreground">
+                  Pindahkan ke Pengguna Aktif
+                </label>
+                <select
+                  value={offboardTargetId}
+                  onChange={(e) => setOffboardTargetId(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-input bg-background px-3 text-xs text-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
+                >
+                  <option value="">Biarkan belum ditugaskan (antrean umum)</option>
+                  {users
+                    .filter((x) => x.isActive && x.id !== offboardModal.user.id)
+                    .map((cand) => (
+                      <option key={cand.id} value={cand.id}>
+                        {cand.fullName} ({ROLE_LABELS[cand.role] ?? cand.role})
+                      </option>
+                    ))}
+                </select>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Tiket yang sudah selesai/ditutup dan deal Won/Lost tidak diubah agar histori
+                  laporan dan Agent Scorecard tetap akurat.
+                </p>
+              </div>
+
+              {offboardError ? (
+                <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-rose-700 dark:text-rose-300">
+                  {offboardError}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2 border-t border-border pt-4">
+              <button
+                type="button"
+                disabled={offboardBusy}
+                onClick={() => setOffboardModal(null)}
+                className="h-9 rounded-xl border border-border bg-background px-4 text-xs font-semibold text-foreground hover:bg-muted"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={offboardBusy}
+                onClick={() => void handleConfirmOffboard()}
+                className={`h-9 rounded-xl px-4 text-xs font-semibold text-white disabled:opacity-50 ${
+                  offboardModal.mode === 'reassign'
+                    ? 'bg-primary text-primary-foreground hover:bg-primary-hover'
+                    : 'bg-rose-600 hover:bg-rose-700'
+                }`}
+              >
+                {offboardBusy
+                  ? 'Memproses...'
+                  : offboardModal.mode === 'delete'
+                    ? 'Alihkan & Hapus'
+                    : offboardModal.mode === 'deactivate'
+                      ? 'Alihkan & Nonaktifkan'
+                      : 'Alihkan Sekarang'}
+              </button>
             </div>
           </div>
         </div>
