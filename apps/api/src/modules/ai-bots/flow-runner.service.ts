@@ -1,48 +1,88 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
+import { safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { DatabaseService } from '../../database/database.service';
 import {
   commerceOrders,
   contacts,
+  conversations,
   salesDeals,
   waFlows,
   waFlowSubmissions,
   type WaFlowStep,
 } from '../../database/schema';
 import { RedisService } from '../redis/redis.service';
-
-interface ActiveFlowState {
-  flowId: string;
-  currentStepIndex: number;
-  answers: Record<string, string>;
-}
+import { BotSessionService } from './bot-session.service';
+import { HandoverService } from './handover.service';
 
 export interface FlowHandleResult {
   handled: boolean;
   replyText?: string;
   flowName?: string;
   completed?: boolean;
+  handedOver?: boolean;
+  handoverReason?: string;
+  retryExhausted?: boolean;
   nativeFlow?: {
     metaFlowId: string;
     headerText: string;
     bodyText: string;
     ctaText: string;
   };
+  interactiveButtons?: {
+    bodyText: string;
+    buttons: Array<{ id: string; title: string }>;
+  };
+  interactiveList?: {
+    title: string;
+    description: string;
+    buttonText: string;
+    sections: Array<{
+      title: string;
+      rows: Array<{ title: string; description?: string; rowId: string }>;
+    }>;
+  };
 }
+
+const DEFAULT_SESSION_TTL_MIN = 30;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MAX_STEPS_PER_SESSION = 30;
+const MAX_AUTO_NODES_PER_MESSAGE = 5;
+
+const AUTO_STEP_TYPES = new Set(['update_contact', 'call_webhook', 'assign_agent']);
 
 @Injectable()
 export class FlowRunnerService {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
+    private readonly botSessionService: BotSessionService,
+    private readonly handoverService: HandoverService,
     private readonly logger: PinoLogger,
   ) {
     this.logger.setContext(FlowRunnerService.name);
   }
 
-  private getStateKey(tenantId: string, contactId: string): string {
+  private getLegacyStateKey(tenantId: string, contactId: string): string {
     return `wa_flow_state:${tenantId}:${contactId}`;
+  }
+
+  private interpolateVars(template: string, answers: Record<string, string>, contactName?: string | null): string {
+    let out = template;
+    for (const [k, v] of Object.entries(answers)) {
+      out = out.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'gi'), v);
+    }
+    return out.replace(/\{\{\s*name\s*\}\}/gi, answers.nama || answers.name || contactName || 'Kak');
+  }
+
+  private toStringAnswers(raw: Record<string, unknown>): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw ?? {})) {
+      if (v === undefined || v === null) continue;
+      out[k] = typeof v === 'string' ? v : JSON.stringify(v);
+    }
+    return out;
   }
 
   async processInbound(params: {
@@ -54,25 +94,67 @@ export class FlowRunnerService {
     engineType?: string;
     forcedFlowId?: string | null;
     nfmResponseJson?: Record<string, unknown>;
+    channelId?: string;
+    phone?: string;
+    botRole?: string;
+    ttlMinutes?: number;
+    maxStepsPerSession?: number;
   }): Promise<FlowHandleResult> {
-    const stateKey = this.getStateKey(params.tenantId, params.contactId);
+    const ttlMinutes = params.ttlMinutes ?? DEFAULT_SESSION_TTL_MIN;
+    const maxStepsPerSession = params.maxStepsPerSession ?? DEFAULT_MAX_STEPS_PER_SESSION;
 
     // 1. Handle Native Meta Cloud API Flow response (nfm_reply)
     if (params.nfmResponseJson && Object.keys(params.nfmResponseJson).length > 0) {
       return this.completeNativeFlowSubmission(params, params.nfmResponseJson);
     }
 
-    // 2. Check existing active conversational flow in Redis
-    const rawState = await this.redisService.client.get(stateKey);
-    if (rawState) {
-      const state = JSON.parse(rawState) as ActiveFlowState;
-      const trimmed = params.inboundText.trim();
+    // 2. Cek sesi flow aktif di BotSessionService (persisten per conversationId)
+    const session = await this.botSessionService.getOrCreateSession({
+      tenantId: params.tenantId,
+      conversationId: params.conversationId,
+      contactId: params.contactId,
+      botRole: params.botRole ?? null,
+      ttlMinutes,
+    });
 
+    if (session.flowId) {
+      const trimmed = params.inboundText.trim();
       if (/^(batal|cancel|keluar|stop\s*form)$/i.test(trimmed)) {
-        await this.redisService.client.del(stateKey);
+        await this.botSessionService.updateSession({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          clearFlow: true,
+          collectedVariables: {},
+          resetRetry: true,
+          ttlMinutes,
+        });
+        await this.redisService.client
+          .del(this.getLegacyStateKey(params.tenantId, params.contactId))
+          .catch(() => null);
         return {
           handled: true,
           replyText: 'Baik Kak, pengisian formulir telah dibatalkan. Ada lagi yang bisa kami bantu?',
+        };
+      }
+
+      if (session.stepCount >= maxStepsPerSession) {
+        const reason = `Batas maksimal langkah flow tercapai (${maxStepsPerSession} langkah)`;
+        await this.triggerFlowHandover({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          channelId: params.channelId,
+          phone: params.phone,
+          botRole: params.botRole,
+          reason,
+        });
+        return {
+          handled: true,
+          handedOver: true,
+          handoverReason: reason,
+          replyText:
+            'Mohon maaf Kak, agar lebih cepat dan akurat, percakapan ini langsung kami sambungkan ke Admin/CS kami ya.',
         };
       }
 
@@ -80,81 +162,93 @@ export class FlowRunnerService {
         const [row] = await tx
           .select()
           .from(waFlows)
-          .where(and(eq(waFlows.id, state.flowId), eq(waFlows.isActive, true)))
+          .where(and(eq(waFlows.id, session.flowId!), eq(waFlows.isActive, true), isNull(waFlows.deletedAt)))
           .limit(1);
         return row;
       });
 
-      if (!flow || !flow.steps.length) {
-        await this.redisService.client.del(stateKey);
+      const currentIndex = Math.max(0, Number(session.currentNode ?? '0') || 0);
+      if (!flow || !flow.steps.length || !flow.steps[currentIndex]) {
+        await this.botSessionService.updateSession({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          clearFlow: true,
+          resetRetry: true,
+          ttlMinutes,
+        });
         return { handled: false };
       }
 
-      const currentStep = flow.steps[state.currentStepIndex];
-      if (!currentStep) {
-        await this.redisService.client.del(stateKey);
-        return { handled: false };
-      }
-
+      const currentStep = flow.steps[currentIndex];
       const validated = this.validateStepAnswer(currentStep, trimmed);
+
       if (!validated.valid) {
+        const maxRetries = Math.min(Math.max(Number(currentStep.maxRetries ?? DEFAULT_MAX_RETRIES), 1), 6);
+        const updatedSession = await this.botSessionService.updateSession({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          retryIncrement: 1,
+          stepIncrement: 1,
+          ttlMinutes,
+        });
+
+        if (updatedSession.retryCount >= maxRetries) {
+          const reason = `Gagal validasi input flow "${flow.name}" pada langkah "${currentStep.label}" sebanyak ${updatedSession.retryCount}x`;
+          await this.triggerFlowHandover({
+            tenantId: params.tenantId,
+            conversationId: params.conversationId,
+            contactId: params.contactId,
+            channelId: params.channelId,
+            phone: params.phone,
+            botRole: params.botRole,
+            reason,
+          });
+          return {
+            handled: true,
+            flowName: flow.name,
+            handedOver: true,
+            retryExhausted: true,
+            handoverReason: reason,
+            replyText:
+              'Mohon maaf Kak, sepertinya format jawaban masih belum sesuai. Agar lebih mudah, saya sambungkan langsung ke Admin/CS kami ya ',
+          };
+        }
+
+        const attemptInfo = `_(Percobaan ${updatedSession.retryCount}/${maxRetries})_`;
+        const promptObj = this.buildStepResponse(flow, currentStep, currentIndex, params.engineType);
         return {
           handled: true,
           flowName: flow.name,
-          replyText: `${validated.errorMessage}\n\n${this.formatStepPrompt(currentStep, state.currentStepIndex + 1, flow.steps.length)}`,
+          replyText: `${validated.errorMessage} ${attemptInfo}\n\n${promptObj.replyText}`,
+          interactiveButtons: promptObj.interactiveButtons,
+          interactiveList: promptObj.interactiveList,
         };
       }
 
-      const nextAnswers = { ...state.answers, [currentStep.key]: validated.value! };
-      const nextIndex = state.currentStepIndex + 1;
-
-      if (nextIndex < flow.steps.length) {
-        await this.redisService.client.set(
-          stateKey,
-          JSON.stringify({
-            flowId: flow.id,
-            currentStepIndex: nextIndex,
-            answers: nextAnswers,
-          } satisfies ActiveFlowState),
-          'EX',
-          7200,
-        );
-
-        const nextStep = flow.steps[nextIndex];
-        return {
-          handled: true,
-          flowName: flow.name,
-          replyText: this.formatStepPrompt(nextStep, nextIndex + 1, flow.steps.length),
-        };
-      }
-
-      // All steps completed!
-      await this.redisService.client.del(stateKey);
-      const completionText = await this.finalizeSubmission({
-        tenantId: params.tenantId,
-        flow,
-        contactId: params.contactId,
-        conversationId: params.conversationId,
-        contactName: params.contactName,
-        answers: nextAnswers,
-      });
-
-      return {
-        handled: true,
-        flowName: flow.name,
-        completed: true,
-        replyText: completionText,
+      const nextAnswers = {
+        ...this.toStringAnswers(session.collectedVariables),
+        [currentStep.key]: validated.value!,
       };
+
+      return this.advanceFromIndex({
+        params,
+        flow,
+        startIndex: currentIndex + 1,
+        answers: nextAnswers,
+        ttlMinutes,
+      });
     }
 
-    // 3. Check if a new Flow is triggered (by CTWA forcedFlowId or triggerKeywords)
+    // 3. Cek trigger Flow baru (CTWA forcedFlowId atau triggerKeywords)
     const matchedFlow = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
         const activeFlows = await tx
           .select()
           .from(waFlows)
-          .where(eq(waFlows.isActive, true));
+          .where(and(eq(waFlows.isActive, true), isNull(waFlows.deletedAt)));
 
         if (params.forcedFlowId) {
           const forced = activeFlows.find((f) => f.id === params.forcedFlowId);
@@ -175,7 +269,6 @@ export class FlowRunnerService {
       return { handled: false };
     }
 
-    // Native Meta Flow mode (only if channel is Cloud API & metaFlowId is set)
     if (
       params.engineType === 'WHATSAPP_CLOUD' &&
       matchedFlow.mode === 'native_cloud_flow' &&
@@ -199,24 +292,246 @@ export class FlowRunnerService {
       return { handled: false };
     }
 
-    // Start conversational flow at step 0
-    await this.redisService.client.set(
-      stateKey,
-      JSON.stringify({
-        flowId: matchedFlow.id,
-        currentStepIndex: 0,
-        answers: {},
-      } satisfies ActiveFlowState),
-      'EX',
-      7200,
-    );
+    return this.advanceFromIndex({
+      params,
+      flow: matchedFlow,
+      startIndex: 0,
+      answers: {},
+      ttlMinutes,
+      includeHeader: true,
+    });
+  }
 
-    const firstPrompt = this.formatStepPrompt(matchedFlow.steps[0], 1, matchedFlow.steps.length, matchedFlow.name);
+  private async advanceFromIndex(args: {
+    params: {
+      tenantId: string;
+      contactId: string;
+      conversationId: string;
+      contactName?: string | null;
+      engineType?: string;
+      channelId?: string;
+      phone?: string;
+      botRole?: string;
+    };
+    flow: typeof waFlows.$inferSelect;
+    startIndex: number;
+    answers: Record<string, string>;
+    ttlMinutes: number;
+    includeHeader?: boolean;
+  }): Promise<FlowHandleResult> {
+    const { params, flow, ttlMinutes } = args;
+    let idx = args.startIndex;
+    const answers = { ...args.answers };
+    let autoExecuted = 0;
+
+    while (idx < flow.steps.length && AUTO_STEP_TYPES.has(flow.steps[idx].fieldType)) {
+      if (autoExecuted >= MAX_AUTO_NODES_PER_MESSAGE) {
+        this.logger.warn(
+          { tenantId: params.tenantId, flowId: flow.id, idx },
+          'Flow auto-node loop protection triggered',
+        );
+        break;
+      }
+      autoExecuted++;
+      const step = flow.steps[idx];
+
+      if (step.fieldType === 'update_contact') {
+        await this.executeUpdateContactNode(params.tenantId, params.contactId, step, answers, params.contactName);
+      } else if (step.fieldType === 'call_webhook') {
+        await this.executeWebhookNode(params.tenantId, params.conversationId, params.contactId, flow, step, answers);
+      } else if (step.fieldType === 'assign_agent') {
+        const reason = step.prompt?.trim() || `Alih tugas dari Flow "${flow.name}"`;
+        await this.triggerFlowHandover({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          channelId: params.channelId,
+          phone: params.phone,
+          botRole: params.botRole,
+          reason,
+          assignedAgentId: step.assignAgentId || null,
+          assignedTeam: step.assignTeam || null,
+        });
+        return {
+          handled: true,
+          flowName: flow.name,
+          handedOver: true,
+          handoverReason: reason,
+          replyText:
+            step.validationHint?.trim() ||
+            'Terima kasih Kak, informasi sudah kami catat dan percakapan langsung kami sambungkan ke Admin/CS kami.',
+        };
+      }
+      idx++;
+    }
+
+    if (idx < flow.steps.length) {
+      await this.botSessionService.updateSession({
+        tenantId: params.tenantId,
+        conversationId: params.conversationId,
+        contactId: params.contactId,
+        botRole: params.botRole ?? null,
+        flowId: flow.id,
+        currentNode: String(idx),
+        collectedVariables: answers,
+        stepIncrement: 1 + autoExecuted,
+        resetRetry: true,
+        ttlMinutes,
+      });
+
+      const nextStep = flow.steps[idx];
+      const promptObj = this.buildStepResponse(
+        flow,
+        nextStep,
+        idx,
+        params.engineType,
+        args.includeHeader,
+      );
+      return {
+        handled: true,
+        flowName: flow.name,
+        replyText: promptObj.replyText,
+        interactiveButtons: promptObj.interactiveButtons,
+        interactiveList: promptObj.interactiveList,
+      };
+    }
+
+    // Semua langkah selesai
+    await this.botSessionService.updateSession({
+      tenantId: params.tenantId,
+      conversationId: params.conversationId,
+      contactId: params.contactId,
+      clearFlow: true,
+      collectedVariables: answers,
+      stepIncrement: 1 + autoExecuted,
+      resetRetry: true,
+      status: 'completed',
+      ttlMinutes,
+    });
+    await this.redisService.client
+      .del(this.getLegacyStateKey(params.tenantId, params.contactId))
+      .catch(() => null);
+
+    const completionText = await this.finalizeSubmission({
+      tenantId: params.tenantId,
+      flow,
+      contactId: params.contactId,
+      conversationId: params.conversationId,
+      contactName: params.contactName,
+      answers,
+    });
+
     return {
       handled: true,
-      flowName: matchedFlow.name,
-      replyText: firstPrompt,
+      flowName: flow.name,
+      completed: true,
+      replyText: completionText,
     };
+  }
+
+  private async executeUpdateContactNode(
+    tenantId: string,
+    contactId: string,
+    step: WaFlowStep,
+    answers: Record<string, string>,
+    contactName?: string | null,
+  ): Promise<void> {
+    const rawVal = step.prompt?.trim() ? this.interpolateVars(step.prompt.trim(), answers, contactName) : (answers[step.key] ?? '').trim();
+    if (!rawVal) return;
+
+    const field = step.contactField ?? 'tag';
+    await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      if (field === 'name') {
+        await tx.update(contacts).set({ name: rawVal, updatedAt: new Date() }).where(eq(contacts.id, contactId));
+      } else if (field === 'email') {
+        await tx.update(contacts).set({ email: rawVal, updatedAt: new Date() }).where(eq(contacts.id, contactId));
+      } else if (field === 'companyName') {
+        await tx
+          .update(contacts)
+          .set({
+            metadata: sql`COALESCE(metadata, '{}'::jsonb) || jsonb_build_object('companyName', ${rawVal})`,
+            updatedAt: new Date(),
+          })
+          .where(eq(contacts.id, contactId));
+      } else {
+        await tx
+          .update(contacts)
+          .set({
+            tags: sql`CASE WHEN NOT (${rawVal} = ANY(tags)) THEN array_append(tags, ${rawVal}) ELSE tags END`,
+            updatedAt: new Date(),
+          })
+          .where(eq(contacts.id, contactId));
+      }
+    });
+  }
+
+  private async executeWebhookNode(
+    tenantId: string,
+    conversationId: string,
+    contactId: string,
+    flow: typeof waFlows.$inferSelect,
+    step: WaFlowStep,
+    answers: Record<string, string>,
+  ): Promise<void> {
+    const url = step.webhookUrl?.trim();
+    if (!url) return;
+    const method = step.webhookMethod === 'GET' ? 'GET' : 'POST';
+    try {
+      await safeOutboundFetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body:
+          method === 'POST'
+            ? JSON.stringify({
+                flowId: flow.id,
+                flowName: flow.name,
+                stepKey: step.key,
+                tenantId,
+                conversationId,
+                contactId,
+                answers,
+              })
+            : undefined,
+        timeoutMs: 8000,
+        maxRedirects: 2,
+      });
+    } catch (err) {
+      this.logger.warn(
+        { tenantId, flowId: flow.id, stepKey: step.key, error: err instanceof Error ? err.message : 'Webhook failed' },
+        'Flow webhook node blocked or failed (non-fatal)',
+      );
+    }
+  }
+
+  private async triggerFlowHandover(args: {
+    tenantId: string;
+    conversationId: string;
+    contactId: string;
+    channelId?: string;
+    phone?: string;
+    botRole?: string;
+    reason: string;
+    assignedAgentId?: string | null;
+    assignedTeam?: string | null;
+  }): Promise<void> {
+    await this.botSessionService
+      .closeSession(args.tenantId, args.conversationId, 'handover', args.contactId)
+      .catch(() => null);
+
+    if (args.channelId && args.phone) {
+      await this.handoverService.requestHandover({
+        tenantId: args.tenantId,
+        conversationId: args.conversationId,
+        phone: args.phone,
+        channelId: args.channelId,
+        contactId: args.contactId,
+        botRole: args.botRole,
+        reason: args.reason,
+        notifyCustomer: false,
+        assignedAgentId: args.assignedAgentId ?? null,
+        assignedTeam: args.assignedTeam ?? null,
+      });
+    }
   }
 
   async findActiveOrderFlow(tenantId: string, preferredFlowId?: string | null) {
@@ -224,7 +539,7 @@ export class FlowRunnerService {
       const activeFlows = await tx
         .select()
         .from(waFlows)
-        .where(eq(waFlows.isActive, true));
+        .where(and(eq(waFlows.isActive, true), isNull(waFlows.deletedAt)));
 
       if (!activeFlows.length) return null;
 
@@ -249,9 +564,11 @@ export class FlowRunnerService {
   async startOrderFlowFromBot(params: {
     tenantId: string;
     contactId: string;
+    conversationId?: string;
     engineType?: string;
     preferredFlowId?: string | null;
     prefill?: { productName?: string; qty?: number; notes?: string };
+    ttlMinutes?: number;
   }): Promise<FlowHandleResult> {
     const matchedFlow = await this.findActiveOrderFlow(params.tenantId, params.preferredFlowId);
     if (!matchedFlow) {
@@ -288,7 +605,11 @@ export class FlowRunnerService {
         params.prefill?.productName &&
         /(produk|product|item|barang|paket|judul|quran|buku)/.test(keyAndLabel)
       ) {
-        if (step.fieldType === 'select' && step.options && step.options.length > 0) {
+        if (
+          (step.fieldType === 'select' || step.fieldType === 'buttons' || step.fieldType === 'list') &&
+          step.options &&
+          step.options.length > 0
+        ) {
           const target = params.prefill.productName.toLowerCase();
           const matchedOption = step.options.find(
             (opt) => opt.toLowerCase().includes(target) || target.includes(opt.toLowerCase()),
@@ -313,31 +634,63 @@ export class FlowRunnerService {
     const firstUnfilledIdx = matchedFlow.steps.findIndex((s) => !prefillAnswers[s.key]);
     const startIdx = firstUnfilledIdx >= 0 ? firstUnfilledIdx : 0;
 
-    await this.redisService.client.set(
-      this.getStateKey(params.tenantId, params.contactId),
-      JSON.stringify({
+    let conversationId = params.conversationId;
+    if (!conversationId) {
+      conversationId = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+        const [latest] = await tx
+          .select({ id: conversations.id })
+          .from(conversations)
+          .where(eq(conversations.contactId, params.contactId))
+          .orderBy(desc(conversations.lastMessageAt))
+          .limit(1);
+        return latest?.id;
+      });
+    }
+
+    if (conversationId) {
+      await this.botSessionService.updateSession({
+        tenantId: params.tenantId,
+        conversationId,
+        contactId: params.contactId,
         flowId: matchedFlow.id,
-        currentStepIndex: startIdx,
-        answers: prefillAnswers,
-      } satisfies ActiveFlowState),
-      'EX',
-      7200,
-    );
+        currentNode: String(startIdx),
+        collectedVariables: prefillAnswers,
+        stepIncrement: 1,
+        resetRetry: true,
+        ttlMinutes: params.ttlMinutes ?? DEFAULT_SESSION_TTL_MIN,
+      });
+    } else {
+      await this.redisService.client.set(
+        this.getLegacyStateKey(params.tenantId, params.contactId),
+        JSON.stringify({
+          flowId: matchedFlow.id,
+          currentStepIndex: startIdx,
+          answers: prefillAnswers,
+        }),
+        'EX',
+        (params.ttlMinutes ?? DEFAULT_SESSION_TTL_MIN) * 60,
+      );
+    }
 
     const intro =
       Object.keys(prefillAnswers).length > 0
         ? `Baik Kak, pesanan awal sudah kami siapkan (${Object.values(prefillAnswers).join(', ')}). Yuk lengkapi data pemesanannya lewat formulir singkat berikut:\n\n`
         : '';
 
+    const promptObj = this.buildStepResponse(
+      matchedFlow,
+      matchedFlow.steps[startIdx],
+      startIdx,
+      params.engineType,
+      true,
+    );
+
     return {
       handled: true,
       flowName: matchedFlow.name,
-      replyText: `${intro}${this.formatStepPrompt(
-        matchedFlow.steps[startIdx],
-        startIdx + 1,
-        matchedFlow.steps.length,
-        matchedFlow.name,
-      )}`,
+      replyText: `${intro}${promptObj.replyText}`,
+      interactiveButtons: promptObj.interactiveButtons,
+      interactiveList: promptObj.interactiveList,
     };
   }
 
@@ -354,7 +707,7 @@ export class FlowRunnerService {
       const [row] = await tx
         .select()
         .from(waFlows)
-        .where(and(eq(waFlows.isActive, true), eq(waFlows.mode, 'native_cloud_flow')))
+        .where(and(eq(waFlows.isActive, true), eq(waFlows.mode, 'native_cloud_flow'), isNull(waFlows.deletedAt)))
         .limit(1);
       return row;
     });
@@ -363,11 +716,7 @@ export class FlowRunnerService {
       return { handled: false };
     }
 
-    const stringAnswers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(nfmData)) {
-      stringAnswers[k] = typeof v === 'string' ? v : JSON.stringify(v);
-    }
-
+    const stringAnswers = this.toStringAnswers(nfmData);
     const completionText = await this.finalizeSubmission({
       tenantId: params.tenantId,
       flow,
@@ -502,12 +851,62 @@ export class FlowRunnerService {
           .where(eq(contacts.id, params.contactId));
       }
 
-      let msg = params.flow.completionMessage;
-      for (const [k, v] of Object.entries(params.answers)) {
-        msg = msg.replace(new RegExp(`\\{\\{\\s*${k}\\s*\\}\\}`, 'gi'), v);
-      }
-      return msg.replace(/\{\{\s*name\s*\}\}/gi, displayName);
+      return this.interpolateVars(params.flow.completionMessage, params.answers, displayName);
     });
+  }
+
+  private buildStepResponse(
+    flow: typeof waFlows.$inferSelect,
+    step: WaFlowStep,
+    index: number,
+    engineType?: string,
+    includeHeader = false,
+  ): {
+    replyText: string;
+    interactiveButtons?: FlowHandleResult['interactiveButtons'];
+    interactiveList?: FlowHandleResult['interactiveList'];
+  } {
+    const replyText = this.formatStepPrompt(
+      step,
+      index + 1,
+      flow.steps.length,
+      includeHeader ? flow.name : undefined,
+    );
+
+    if (step.fieldType === 'buttons' && step.options?.length && engineType === 'WHATSAPP_CLOUD') {
+      return {
+        replyText,
+        interactiveButtons: {
+          bodyText: step.prompt,
+          buttons: step.options.slice(0, 3).map((opt, idx) => ({
+            id: `flow_btn_${idx + 1}`,
+            title: opt.trim().slice(0, 20),
+          })),
+        },
+      };
+    }
+
+    if (step.fieldType === 'list' && step.options?.length) {
+      return {
+        replyText,
+        interactiveList: {
+          title: (step.headerText || flow.name).slice(0, 60),
+          description: step.prompt.slice(0, 500),
+          buttonText: (step.buttonText || 'Pilih Opsi').slice(0, 20),
+          sections: [
+            {
+              title: (step.label || 'Pilihan').slice(0, 24),
+              rows: step.options.slice(0, 10).map((opt, idx) => ({
+                title: opt.trim().slice(0, 24),
+                rowId: `flow_row_${idx + 1}`,
+              })),
+            },
+          ],
+        },
+      };
+    }
+
+    return { replyText };
   }
 
   private formatStepPrompt(
@@ -516,10 +915,13 @@ export class FlowRunnerService {
     totalSteps: number,
     flowTitle?: string,
   ): string {
-    const header = flowTitle ? `📋 *${flowTitle}*\n\n` : '';
+    const header = flowTitle ? ` *${flowTitle}*\n\n` : '';
     const progress = `_(Langkah ${stepNum}/${totalSteps})_\n`;
     let body = `${step.prompt}`;
-    if (step.fieldType === 'select' && step.options?.length) {
+    if (
+      (step.fieldType === 'select' || step.fieldType === 'buttons' || step.fieldType === 'list') &&
+      step.options?.length
+    ) {
       const list = step.options.map((opt, idx) => `${idx + 1}. ${opt}`).join('\n');
       body += `\n\n${list}\n_(Balas dengan angka atau nama pilihan)_`;
     }
@@ -535,17 +937,30 @@ export class FlowRunnerService {
       return { valid: false, errorMessage: 'Mohon isi jawaban terlebih dahulu ya Kak.' };
     }
 
-    if (step.fieldType === 'select' && step.options?.length) {
-      const idx = Number(input);
-      if (Number.isInteger(idx) && idx >= 1 && idx <= step.options.length) {
-        return { valid: true, value: step.options[idx - 1] };
+    if (
+      (step.fieldType === 'select' || step.fieldType === 'buttons' || step.fieldType === 'list') &&
+      step.options?.length
+    ) {
+      const idMatch = /^flow_(?:btn|row)_(\d+)$/i.exec(input);
+      if (idMatch) {
+        const idx = Number(idMatch[1]);
+        if (idx >= 1 && idx <= step.options.length) {
+          return { valid: true, value: step.options[idx - 1] };
+        }
       }
+
+      const numIdx = Number(input);
+      if (Number.isInteger(numIdx) && numIdx >= 1 && numIdx <= step.options.length) {
+        return { valid: true, value: step.options[numIdx - 1] };
+      }
+
       const matched = step.options.find(
         (opt) => opt.toLowerCase() === input.toLowerCase(),
       );
       if (matched) {
         return { valid: true, value: matched };
       }
+
       return {
         valid: false,
         errorMessage: `Pilihan belum sesuai. Mohon balas dengan angka 1-${step.options.length}.`,
@@ -571,6 +986,57 @@ export class FlowRunnerService {
         };
       }
       return { valid: true, value: input };
+    }
+
+    if (step.fieldType === 'phone') {
+      const digits = input.replace(/[^\d+]/g, '').replace(/^\+/, '');
+      if (!/^\d{8,15}$/.test(digits)) {
+        return {
+          valid: false,
+          errorMessage:
+            step.validationHint || 'Format nomor HP belum valid. Contoh: 081234567890 atau 6281234567890',
+        };
+      }
+      const normalized = digits.startsWith('0') ? `62${digits.slice(1)}` : digits;
+      return { valid: true, value: normalized };
+    }
+
+    if (step.fieldType === 'date') {
+      let y = 0;
+      let m = 0;
+      let d = 0;
+      const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(input);
+      const idFmt = /^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/.exec(input);
+      if (iso) {
+        y = Number(iso[1]);
+        m = Number(iso[2]);
+        d = Number(iso[3]);
+      } else if (idFmt) {
+        d = Number(idFmt[1]);
+        m = Number(idFmt[2]);
+        y = Number(idFmt[3]);
+      } else {
+        return {
+          valid: false,
+          errorMessage:
+            step.validationHint || 'Format tanggal belum valid. Contoh: 25/12/2026 atau 2026-12-25',
+        };
+      }
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      if (
+        y < 1900 ||
+        y > 2100 ||
+        dt.getUTCFullYear() !== y ||
+        dt.getUTCMonth() !== m - 1 ||
+        dt.getUTCDate() !== d
+      ) {
+        return {
+          valid: false,
+          errorMessage: step.validationHint || 'Tanggal yang dimasukkan tidak valid pada kalender.',
+        };
+      }
+      const padded = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      return { valid: true, value: padded };
     }
 
     return { valid: true, value: input };

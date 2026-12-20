@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
+import { CryptoService } from '../../common/crypto.service';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import {
@@ -26,6 +27,7 @@ import { Roles, RolesGuard } from '../auth/roles.guard';
 const actionSchema = z.object({
   type: z.enum([
     'add_tag',
+    'update_contact_field',
     'set_ticket_priority',
     'assign_agent',
     'create_deal',
@@ -33,6 +35,12 @@ const actionSchema = z.object({
     'call_webhook',
   ]),
   config: z.record(z.unknown()).default({}),
+});
+
+const webhookSecretsSchema = z.object({
+  authHeaderName: z.string().max(100).optional(),
+  authHeaderValue: z.string().max(500).optional(),
+  headers: z.record(z.string().max(500)).optional(),
 });
 
 const workflowSchema = z.object({
@@ -44,10 +52,14 @@ const workflowSchema = z.object({
     'ctwa_lead',
     'flow_completed',
     'ticket_escalated',
+    'first_greeting',
+    'out_of_office',
   ]),
   triggerConfig: z.record(z.unknown()).default({}),
-  actions: z.array(actionSchema).min(1),
+  actions: z.array(actionSchema).min(1).max(10),
   isActive: z.boolean().default(true),
+  webhookSecrets: webhookSecretsSchema.optional(),
+  clearWebhookSecrets: z.boolean().optional(),
 });
 
 @Controller('workflows')
@@ -57,16 +69,37 @@ export class WorkflowsController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
+    private readonly cryptoService: CryptoService,
   ) {}
+
+  private sanitizeWorkflow<T extends { encryptedSecrets?: string | null }>(row: T) {
+    const { encryptedSecrets, ...safe } = row;
+    return {
+      ...safe,
+      hasWebhookSecrets: Boolean(encryptedSecrets),
+    };
+  }
+
+  private validateWebhookActions(actions: Array<{ type: string; config: Record<string, unknown> }>) {
+    for (const act of actions) {
+      if (act.type === 'call_webhook') {
+        const rawUrl = String(act.config?.url ?? '').trim();
+        if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
+          throw new BadRequestException('URL webhook harus diawali http:// atau https://');
+        }
+      }
+    }
+  }
 
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      return tx
+      const rows = await tx
         .select()
         .from(automationWorkflows)
         .where(isNull(automationWorkflows.deletedAt))
         .orderBy(desc(automationWorkflows.createdAt));
+      return rows.map((r) => this.sanitizeWorkflow(r));
     });
   }
 
@@ -78,6 +111,14 @@ export class WorkflowsController {
     }
 
     const d = parsed.data;
+    this.validateWebhookActions(d.actions);
+    const encryptedSecrets =
+      d.webhookSecrets &&
+      (d.webhookSecrets.authHeaderValue?.trim() ||
+        Object.keys(d.webhookSecrets.headers ?? {}).length > 0)
+        ? this.cryptoService.encrypt(JSON.stringify(d.webhookSecrets))
+        : null;
+
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [created] = await tx
         .insert(automationWorkflows)
@@ -88,10 +129,11 @@ export class WorkflowsController {
           triggerType: d.triggerType,
           triggerConfig: d.triggerConfig,
           actions: d.actions,
+          encryptedSecrets,
           isActive: d.isActive,
         })
         .returning();
-      return created;
+      return this.sanitizeWorkflow(created);
     });
   }
 
@@ -106,20 +148,38 @@ export class WorkflowsController {
       throw new BadRequestException(parsed.error.flatten());
     }
 
+    const { webhookSecrets, clearWebhookSecrets, ...rest } = parsed.data;
+    if (rest.actions) {
+      this.validateWebhookActions(rest.actions);
+    }
+
+    const encryptedSecretsUpdate = clearWebhookSecrets
+      ? null
+      : webhookSecrets !== undefined
+        ? webhookSecrets.authHeaderValue?.trim() ||
+          Object.keys(webhookSecrets.headers ?? {}).length > 0
+          ? this.cryptoService.encrypt(JSON.stringify(webhookSecrets))
+          : null
+        : undefined;
+
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
       const [updated] = await tx
         .update(automationWorkflows)
         .set({
-          ...parsed.data,
+          ...rest,
+          ...(rest.name !== undefined ? { name: rest.name.trim() } : {}),
+          ...(encryptedSecretsUpdate !== undefined
+            ? { encryptedSecrets: encryptedSecretsUpdate }
+            : {}),
           updatedAt: new Date(),
         })
-        .where(eq(automationWorkflows.id, id))
+        .where(and(eq(automationWorkflows.id, id), isNull(automationWorkflows.deletedAt)))
         .returning();
 
       if (!updated) {
         throw new NotFoundException('Workflow tidak ditemukan.');
       }
-      return updated;
+      return this.sanitizeWorkflow(updated);
     });
   }
 

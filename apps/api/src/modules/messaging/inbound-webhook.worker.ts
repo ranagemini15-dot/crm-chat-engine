@@ -201,6 +201,7 @@ export class InboundWebhookWorker implements OnModuleInit, OnModuleDestroy {
             actionId: resolvedActionId,
             referral,
             nfmResponseJson,
+            externalMessageId: waMessageId,
           });
         } catch (err) {
           // Lepas kunci dedup saat gagal transien agar retry BullMQ tetap dapat diproses

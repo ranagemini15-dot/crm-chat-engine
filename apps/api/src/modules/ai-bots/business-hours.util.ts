@@ -7,6 +7,62 @@ export interface CustomerBehaviorAnalysis {
 }
 
 /**
+ * Checks whether targetDate falls inside the configured business hours and optional workDays (0=Sun..6=Sat).
+ */
+export function isWithinBusinessHours(
+  targetDate: Date,
+  timeZone = 'Asia/Jakarta',
+  startHour = 8,
+  endHour = 20,
+  workDays?: number[],
+): boolean {
+  const safeTz = timeZone || 'Asia/Jakarta';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: safeTz,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(targetDate);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Jakarta',
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(targetDate);
+  }
+
+  const weekdayStr = parts.find((p) => p.type === 'weekday')?.value ?? '';
+  const dayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  const localDay = dayMap[weekdayStr];
+  if (Array.isArray(workDays) && workDays.length > 0 && localDay !== undefined) {
+    if (!workDays.includes(localDay)) {
+      return false;
+    }
+  }
+
+  const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? 0);
+  const localHour = rawHour === 24 ? 0 : rawHour;
+  if (startHour === endHour) return true;
+  if (startHour < endHour) {
+    return localHour >= startHour && localHour < endHour;
+  }
+  return localHour >= startHour || localHour < endHour;
+}
+
+/**
  * Ensures a scheduled follow-up timestamp falls within business hours (default 08:00 - 20:00).
  * If >= 20:00, shifts to next day 08:30 local time. If < 08:00, shifts to same day 08:30 local time.
  */
@@ -34,17 +90,14 @@ export function adjustToBusinessHours(
     return targetDate;
   }
 
-  // Compute offset in ms to shift to target 08:30 local time
   const result = new Date(targetDate.getTime());
   if (localHour >= endHour) {
-    // Shift forward to next day 08:30
     const hoursToMidnight = 24 - localHour;
     const deltaMinutes = hoursToMidnight * 60 - localMinute + startHour * 60 + 30;
     result.setTime(result.getTime() + deltaMinutes * 60 * 1000);
     return result;
   }
 
-  // localHour < startHour -> shift forward to today 08:30
   const deltaMinutes = (startHour - localHour) * 60 - localMinute + 30;
   result.setTime(result.getTime() + deltaMinutes * 60 * 1000);
   return result;

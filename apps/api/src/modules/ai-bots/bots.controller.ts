@@ -109,6 +109,10 @@ class TestBotChatDto {
   @IsOptional()
   @IsArray()
   history?: Array<{ role: 'user' | 'model'; text: string }>;
+
+  @IsOptional()
+  @IsBoolean()
+  simulateOutsideHours?: boolean;
 }
 
 @Controller('bots')
@@ -373,6 +377,7 @@ export class BotsController {
       botRole: role,
       message: dto.message,
       history: dto.history,
+      simulateOutsideHours: dto.simulateOutsideHours,
     });
   }
 }

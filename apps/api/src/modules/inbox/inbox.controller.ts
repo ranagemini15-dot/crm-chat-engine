@@ -474,7 +474,7 @@ export class InboxController {
       }
     }
 
-    const result = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+    const txOut = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select()
         .from(conversations)
@@ -506,6 +506,28 @@ export class InboxController {
           ? formatTeamSubject(dto.assignedTeam)
           : existing.ticketSubject;
 
+      let shouldAutoResumeBot = false;
+      let contactPhone: string | null = null;
+      if (nextTicketStatus === 'resolved' && existing.activeHandler === ActiveHandler.HUMAN) {
+        const [[tenantRow], [contactRow]] = await Promise.all([
+          tx
+            .select({ quotas: tenants.quotas })
+            .from(tenants)
+            .where(eq(tenants.id, tenantId))
+            .limit(1),
+          tx
+            .select({ phone: contacts.phone })
+            .from(contacts)
+            .where(eq(contacts.id, existing.contactId))
+            .limit(1),
+        ]);
+        const quotas = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined) ?? {};
+        if (quotas.autoResumeOnResolve !== false) {
+          shouldAutoResumeBot = true;
+          contactPhone = contactRow?.phone ?? null;
+        }
+      }
+
       const [updated] = await tx
         .update(conversations)
         .set({
@@ -515,6 +537,9 @@ export class InboxController {
           followUpDueAt: nextFollowUpDueAt,
           assignedAgentId: nextAssignedAgentId,
           ticketSubject: nextTicketSubject,
+          ...(shouldAutoResumeBot
+            ? { activeHandler: ActiveHandler.BOT_CS, handoverReason: null }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, id))
@@ -522,11 +547,22 @@ export class InboxController {
           id: conversations.id,
           ticketStatus: conversations.ticketStatus,
           status: conversations.status,
+          activeHandler: conversations.activeHandler,
           assignedAgentId: conversations.assignedAgentId,
           ticketSubject: conversations.ticketSubject,
           followUpStatus: conversations.followUpStatus,
           followUpDueAt: conversations.followUpDueAt,
         });
+
+      if (shouldAutoResumeBot) {
+        await tx.execute(sql`
+          UPDATE bot_sessions
+          SET status = 'completed', updated_at = NOW()
+          WHERE tenant_id = ${tenantId}::uuid
+            AND conversation_id = ${id}::uuid
+            AND status = 'active'
+        `);
+      }
 
       let assignedAgentName: string | null = null;
       if (updated.assignedAgentId) {
@@ -539,20 +575,50 @@ export class InboxController {
       }
 
       return {
-        ...updated,
-        assignedAgentName,
-        assignedTeam: parseTeamFromSubject(updated.ticketSubject),
-        snoozedUntil:
-          updated.followUpStatus === 'snoozed' && updated.followUpDueAt
-            ? updated.followUpDueAt
-            : null,
+        result: {
+          ...updated,
+          assignedAgentName,
+          assignedTeam: parseTeamFromSubject(updated.ticketSubject),
+          snoozedUntil:
+            updated.followUpStatus === 'snoozed' && updated.followUpDueAt
+              ? updated.followUpDueAt
+              : null,
+        },
+        shouldAutoResumeBot,
+        contactId: existing.contactId,
+        contactPhone,
       };
     });
+
+    const { result, shouldAutoResumeBot, contactId, contactPhone } = txOut;
+
+    if (shouldAutoResumeBot) {
+      await Promise.all([
+        contactPhone
+          ? this.redisService.client
+              .set(`conv_handler:${tenantId}:${contactPhone}`, ActiveHandler.BOT_CS, 'EX', 86400)
+              .catch(() => null)
+          : Promise.resolve(null),
+        this.redisService.client
+          .del(`bot_sess:${tenantId}:${id}`)
+          .catch(() => null),
+        this.redisService.client
+          .del(`wa_flow_state:${tenantId}:${contactId}`)
+          .catch(() => null),
+        this.redisService.client
+          .del(`handover_sla_meta:${tenantId}:${id}`)
+          .catch(() => null),
+        this.redisService.client
+          .zrem(`handover_sla_zset:${tenantId}`, id)
+          .catch(() => null),
+      ]);
+    }
 
     this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
       conversationId: id,
       ticketStatus: result.ticketStatus,
       status: result.status,
+      activeHandler: result.activeHandler,
       assignedAgentId: result.assignedAgentId,
       assignedAgentName: result.assignedAgentName,
       assignedTeam: result.assignedTeam,

@@ -1,3 +1,4 @@
+import { safeOutboundFetch } from '../../common/ssrf-guard.util';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { and, eq, inArray } from 'drizzle-orm';
 import mysql from 'mysql2/promise';
@@ -265,11 +266,12 @@ export class ProductDbConnectorService {
     if (dbType === 'rest_api') {
       const cfg = this.parseRestApiConfig(connectionUrl);
       try {
-        const res = await fetch(cfg.url, {
+        const res = await safeOutboundFetch(cfg.url, {
           method: cfg.method,
           headers: this.buildRestApiHeaders(cfg),
           body: cfg.method === 'POST' ? JSON.stringify({}) : undefined,
-          signal: AbortSignal.timeout(5000),
+          timeoutMs: 5000,
+          maxRedirects: 2,
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} ${res.statusText}`);
@@ -343,11 +345,12 @@ export class ProductDbConnectorService {
       }
 
       try {
-        const res = await fetch(requestUrl, {
+        const res = await safeOutboundFetch(requestUrl, {
           method: cfg.method,
           headers: this.buildRestApiHeaders(cfg),
           body: requestBody,
-          signal: AbortSignal.timeout(5000),
+          timeoutMs: 5000,
+          maxRedirects: 2,
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status} ${res.statusText}`);

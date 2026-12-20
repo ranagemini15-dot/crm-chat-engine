@@ -409,6 +409,7 @@ export const botIntentRules = pgTable('bot_intent_rules', {
     .references(() => tenants.id, { onDelete: 'cascade' }),
   intentName: varchar('intent_name', { length: 150 }).notNull(),
   triggerKeywords: text('trigger_keywords').array().notNull().default([]),
+  matchType: varchar('match_type', { length: 16 }).notNull().default('contains'),
   targetBotRole: varchar('target_bot_role', { length: 32 }).notNull(),
   attitudePrompt: text('attitude_prompt').notNull(),
   autoReplyTemplate: text('auto_reply_template'),
@@ -428,10 +429,29 @@ export interface WaFlowStep {
   key: string;
   label: string;
   prompt: string;
-  fieldType: 'text' | 'number' | 'phone' | 'select' | 'email' | 'date';
+  fieldType:
+    | 'text'
+    | 'number'
+    | 'phone'
+    | 'select'
+    | 'email'
+    | 'date'
+    | 'buttons'
+    | 'list'
+    | 'update_contact'
+    | 'call_webhook'
+    | 'assign_agent';
   options?: string[];
   required: boolean;
   validationHint?: string;
+  maxRetries?: number;
+  headerText?: string;
+  buttonText?: string;
+  contactField?: 'name' | 'email' | 'companyName' | 'tag';
+  webhookUrl?: string;
+  webhookMethod?: 'GET' | 'POST';
+  assignAgentId?: string;
+  assignTeam?: string;
 }
 
 export const waFlows = pgTable('wa_flows', {
@@ -599,7 +619,7 @@ export const omnichannelConnectors = pgTable('omnichannel_connectors', {
 
 export interface WorkflowActionStep {
   type:
-    | 'add_tag'
+    | 'add_tag' | 'update_contact_field'
     | 'set_ticket_priority'
     | 'assign_agent'
     | 'create_deal'
@@ -618,6 +638,7 @@ export const automationWorkflows = pgTable('automation_workflows', {
   triggerType: varchar('trigger_type', { length: 50 }).notNull(),
   triggerConfig: jsonb('trigger_config').$type<Record<string, unknown>>().notNull().default({}),
   actions: jsonb('actions').$type<WorkflowActionStep[]>().notNull().default([]),
+  encryptedSecrets: text('encrypted_secrets'),
   runsCount: integer('runs_count').notNull().default(0),
   lastRunAt: timestamp('last_run_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),

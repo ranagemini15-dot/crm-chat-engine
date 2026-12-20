@@ -3,7 +3,10 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  Activity,
   Bot,
+  FlaskConical,
+  ShieldCheck,
   Brain,
   CheckCircle2,
   Database,
@@ -27,34 +30,12 @@ import { AppShell } from '@/components/AppShell';
 import { EmptyState } from '@/components/EmptyState';
 import { PasswordInput } from '@/components/PasswordInput';
 import { WhatsAppText } from '@/components/WhatsAppText';
+import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
-
-interface BotToolsConfig {
-  replyLength?: 'short' | 'normal' | 'detailed';
-  toneStyle?: 'warm_emoji' | 'formal' | 'casual';
-  fallbackMessage?: string;
-  autoHandover?: boolean;
-  picName?: string;
-  picWaPhone?: string;
-  preferredFlowId?: string;
-}
-
-interface BotConfigItem {
-  id?: string;
-  botRole: string;
-  displayName?: string | null;
-  description?: string | null;
-  channelId?: string | null;
-  channelIds?: string[];
-  channelName?: string | null;
-  channelNames?: string[];
-  isActive: boolean;
-  systemPrompt: string;
-  modelName: string;
-  apiKey?: string | null;
-  hasApiKey?: boolean;
-  toolsConfig?: BotToolsConfig;
-}
+import { BotGuardrailsPanel } from './components/BotGuardrailsPanel';
+import { BotSandboxModal } from './components/BotSandboxModal';
+import { BotSessionsDrawer } from './components/BotSessionsDrawer';
+import type { BotConfigItem, BotToolsConfig, SandboxMeta } from './types';
 
 interface ChannelOption {
   id: string;
@@ -191,6 +172,7 @@ const PERSONA_PRESETS = [
 ];
 
 export default function BotsStudioPage() {
+  const { toast, confirmDialog } = useUiFeedback();
   const [configs, setConfigs] = useState<BotConfigItem[]>([]);
   const [channels, setChannels] = useState<ChannelOption[]>([]);
   const [documents, setDocuments] = useState<GroupedDocument[]>([]);
@@ -211,9 +193,13 @@ export default function BotsStudioPage() {
 
   // Edit Bot Modal
   const [editingBot, setEditingBot] = useState<BotConfigItem | null>(null);
-  const [editTab, setEditTab] = useState<'persona' | 'behavior' | 'model'>('persona');
+  const [editTab, setEditTab] = useState<'persona' | 'behavior' | 'guardrails' | 'model'>('persona');
   const [editApiKey, setEditApiKey] = useState('');
+  const [clearEditApiKey, setClearEditApiKey] = useState(false);
   const [editSaving, setEditSaving] = useState(false);
+  const [showSessionsDrawer, setShowSessionsDrawer] = useState(false);
+  const [showSandboxModal, setShowSandboxModal] = useState(false);
+  const [simOutsideHours, setSimOutsideHours] = useState(false);
   const [waFlows, setWaFlows] = useState<Array<{ id: string; name: string; isActive: boolean }>>([]);
 
   // Brain Inspector Modal ("Isi Otak")
@@ -249,6 +235,8 @@ export default function BotsStudioPage() {
         fileName: string;
         fallbackUrl: string | null;
       }>;
+      tokensUsed?: number;
+      sandboxMeta?: SandboxMeta;
     }>
   >([]);
   const [simLoading, setSimLoading] = useState(false);
@@ -642,36 +630,52 @@ export default function BotsStudioPage() {
     if (!editingBot) return;
     setEditSaving(true);
     try {
+      const payload: Record<string, unknown> = {
+        displayName: editingBot.displayName ?? editingBot.botRole,
+        description: editingBot.description ?? '',
+        channelId: editingBot.channelId ?? null,
+        channelIds:
+          editingBot.channelIds ??
+          (editingBot.channelId ? [editingBot.channelId] : []),
+        isActive: editingBot.isActive,
+        systemPrompt: editingBot.systemPrompt,
+        modelName: editingBot.modelName || 'gemini-3.5-flash-lite',
+        toolsConfig: editingBot.toolsConfig ?? {},
+      };
+      if (clearEditApiKey) {
+        payload.clearApiKey = true;
+      } else if (editApiKey.trim()) {
+        payload.apiKey = editApiKey.trim();
+      }
       await apiFetch(`/bots/${editingBot.botRole}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          displayName: editingBot.displayName ?? editingBot.botRole,
-          description: editingBot.description ?? '',
-          channelId: editingBot.channelId ?? null,
-          channelIds:
-            editingBot.channelIds ??
-            (editingBot.channelId ? [editingBot.channelId] : []),
-          isActive: editingBot.isActive,
-          systemPrompt: editingBot.systemPrompt,
-          modelName: editingBot.modelName || 'gemini-3.5-flash-lite',
-          toolsConfig: editingBot.toolsConfig ?? {},
-          apiKey: editApiKey.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
-      setNotice(`Pengaturan "${editingBot.displayName || editingBot.botRole}" berhasil disimpan!`);
+      toast(`Pengaturan "${editingBot.displayName || editingBot.botRole}" berhasil disimpan!`, 'success');
       setEditingBot(null);
       setEditApiKey('');
+      setClearEditApiKey(false);
       await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan bot.', 'info');
     } finally {
       setEditSaving(false);
     }
   };
 
   const handleDeleteBot = async (botRole: string) => {
-    await apiFetch(`/bots/${botRole}`, { method: 'DELETE' });
-    setEditingBot(null);
-    setNotice('Bot berhasil dihapus.');
-    await loadAll();
+    const ok = await confirmDialog(
+      `Hapus bot "${botRole}"? Konfigurasi bot ini akan dihapus permanen.`,
+    );
+    if (!ok) return;
+    try {
+      await apiFetch(`/bots/${botRole}`, { method: 'DELETE' });
+      setEditingBot(null);
+      toast('Bot berhasil dihapus.', 'success');
+      await loadAll();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus bot.', 'info');
+    }
   };
 
   const handleUploadDocInBrain = async (e: React.FormEvent) => {
@@ -843,14 +847,28 @@ export default function BotsStudioPage() {
           fileName: string;
           fallbackUrl: string | null;
         }>;
+        tokensUsed?: number;
+        sandboxMeta?: SandboxMeta;
       }>(`/bots/${brainBot.botRole}/test-chat`, {
         method: 'POST',
-        body: JSON.stringify({ message: userMsg, history }),
+        body: JSON.stringify({
+          message: userMsg,
+          history,
+          simulateOutsideHours: simOutsideHours,
+        }),
       });
       setSimThread((prev) => [
         ...prev,
-        { role: 'model', text: res.reply, attachments: res.attachments },
+        {
+          role: 'model',
+          text: res.reply,
+          attachments: res.attachments,
+          tokensUsed: res.tokensUsed,
+          sandboxMeta: res.sandboxMeta,
+        },
       ]);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Simulasi bot gagal dijalankan.', 'info');
     } finally {
       setSimLoading(false);
     }
@@ -1603,10 +1621,26 @@ export default function BotsStudioPage() {
           <button
             type="button"
             onClick={() => setShowIntentsModal(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted"
           >
-            <Route className="h-4 w-4 text-emerald-600" />
+            <Route className="h-4 w-4 text-primary" strokeWidth={1.75} />
             Aturan Intent ({intentRules.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSessionsDrawer(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted"
+          >
+            <Activity className="h-4 w-4 text-primary" strokeWidth={1.75} />
+            Sesi Aktif
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSandboxModal(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground hover:bg-muted"
+          >
+            <FlaskConical className="h-4 w-4 text-primary" strokeWidth={1.75} />
+            Uji Sandbox
           </button>
           <button
             type="button"
@@ -1769,7 +1803,8 @@ export default function BotsStudioPage() {
                       toolsConfig: bot.toolsConfig ?? {},
                     });
                     setEditTab('persona');
-                    setEditApiKey(bot.apiKey ?? '');
+                    setEditApiKey('');
+                    setClearEditApiKey(false);
                   }}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-xs font-medium text-gray-700 hover:bg-gray-50 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
                 >
@@ -2108,20 +2143,23 @@ export default function BotsStudioPage() {
               </button>
             </div>
 
-            <div className="flex gap-2 border-b border-gray-100 bg-gray-50/70 px-6 py-2.5 text-xs font-semibold dark:border-neutral-800 dark:bg-neutral-800/50">
+            <div className="flex flex-wrap gap-2 border-b border-border bg-muted/40 px-6 py-2.5 text-xs font-semibold">
               {[
                 { id: 'persona', label: '1. Profil & Persona' },
                 { id: 'behavior', label: '2. Gaya & Batasan' },
-                { id: 'model', label: '3. Model AI & API Key' },
+                { id: 'guardrails', label: '3. Guardrail & Jam Kerja' },
+                { id: 'model', label: '4. Model AI & API Key' },
               ].map((t) => (
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setEditTab(t.id as 'persona' | 'behavior' | 'model')}
-                  className={`rounded-lg px-3 py-1.5 ${
+                  onClick={() =>
+                    setEditTab(t.id as 'persona' | 'behavior' | 'guardrails' | 'model')
+                  }
+                  className={`rounded-lg px-3 py-1.5 transition ${
                     editTab === t.id
-                      ? 'bg-primary text-white'
-                      : 'text-gray-600 hover:bg-gray-200/60 dark:text-neutral-300'
+                      ? 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:bg-muted'
                   }`}
                 >
                   {t.label}
@@ -2439,6 +2477,15 @@ export default function BotsStudioPage() {
                 </div>
               )}
 
+              {editTab === 'guardrails' && (
+                <BotGuardrailsPanel
+                  toolsConfig={editingBot.toolsConfig ?? {}}
+                  onChange={(nextTools: BotToolsConfig) =>
+                    setEditingBot({ ...editingBot, toolsConfig: nextTools })
+                  }
+                />
+              )}
+
               {editTab === 'model' && (
                 <div className="space-y-3.5">
                   <div>
@@ -2462,25 +2509,56 @@ export default function BotsStudioPage() {
                   </div>
 
                   <div>
-                    <div className="mb-1 flex items-center justify-between gap-2">
-                      <label className="block text-xs font-semibold text-gray-700 dark:text-neutral-300">
+                    <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-semibold text-foreground">
                         Gemini API Key Khusus Bot Ini (Opsional)
                       </label>
-                      {editApiKey.trim() && (
-                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700">
-                          Tersimpan Terenkripsi
+                      {editingBot.hasApiKey && !clearEditApiKey && (
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+                          Tersimpan Terenkripsi ({editingBot.apiKeyMasked || ''})
+                        </span>
+                      )}
+                      {editingBot.apiKeyInvalid && !clearEditApiKey && (
+                        <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+                          Key lama tidak dapat dibaca  silakan ganti
+                        </span>
+                      )}
+                      {clearEditApiKey && (
+                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-700">
+                          Akan dihapus saat disimpan
                         </span>
                       )}
                     </div>
                     <PasswordInput
-                      placeholder="Kosongkan untuk memakai GEMINI_API_KEY utama"
+                      placeholder={
+                        editingBot.hasApiKey
+                          ? 'Isi key baru hanya jika ingin mengganti key tersimpan...'
+                          : 'Kosongkan untuk memakai GEMINI_API_KEY utama'
+                      }
                       value={editApiKey}
-                      onChange={(e) => setEditApiKey(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 px-3 py-2 text-xs dark:border-neutral-700 dark:bg-neutral-800"
+                      onChange={(e) => {
+                        setEditApiKey(e.target.value);
+                        if (e.target.value.trim()) setClearEditApiKey(false);
+                      }}
+                      className="w-full rounded-xl border border-border bg-background px-3 py-2 text-xs text-foreground"
                     />
-                    <p className="mt-1 text-[11px] text-gray-500">
-                      Jika diisi, API Key disimpan terenkripsi AES-256-GCM khusus untuk bot ini. Klik ikon mata untuk melihat atau memeriksa key yang tersimpan.
-                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] text-muted-foreground">
+                        Demi keamanan, key asli tidak pernah dikirim kembali ke browser (disimpan terenkripsi AES-256-GCM di server).
+                      </p>
+                      {(editingBot.hasApiKey || editingBot.apiKeyInvalid) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClearEditApiKey((prev) => !prev);
+                            setEditApiKey('');
+                          }}
+                          className="text-[11px] font-semibold text-rose-600 hover:underline dark:text-rose-400"
+                        >
+                          {clearEditApiKey ? 'Batalkan Hapus Key' : 'Hapus API Key Tersimpan'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
@@ -3027,11 +3105,11 @@ export default function BotsStudioPage() {
                           >
                             <WhatsAppText text={msg.text} />
                             {msg.attachments && msg.attachments.length > 0 && (
-                              <div className="mt-2 space-y-1.5 border-t border-gray-100 pt-2">
+                              <div className="mt-2 space-y-1.5 border-t border-border pt-2">
                                 {msg.attachments.map((att) => (
                                   <div
                                     key={att.id}
-                                    className="flex items-center gap-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800"
+                                    className="flex items-center gap-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300"
                                   >
                                     <FileText className="h-3.5 w-3.5 shrink-0" />
                                     <span>
@@ -3040,6 +3118,22 @@ export default function BotsStudioPage() {
                                     </span>
                                   </div>
                                 ))}
+                              </div>
+                            )}
+                            {msg.role === 'model' && msg.sandboxMeta && (
+                              <div className="mt-2 flex flex-wrap gap-1 border-t border-border pt-1.5 text-[10px] text-muted-foreground">
+                                <span>Rule: <strong className="text-foreground">{msg.sandboxMeta.triggeredRule}</strong></span>
+                                <span className="tabular-nums"> Token: {(msg.tokensUsed ?? 0).toLocaleString('id-ID')}</span>
+                                {msg.sandboxMeta.strictGroundingActive && (
+                                  <span className="inline-flex items-center gap-0.5 text-emerald-700 dark:text-emerald-300">
+                                     <ShieldCheck className="h-2.5 w-2.5" /> Strict
+                                  </span>
+                                )}
+                                {msg.sandboxMeta.wouldTriggerHandover && (
+                                  <span className="font-semibold text-rose-600 dark:text-rose-400">
+                                     Akan Handover
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -3060,6 +3154,15 @@ export default function BotsStudioPage() {
                     </div>
                   )}
 
+                  <label className="inline-flex items-center gap-2 text-[11px] font-medium text-muted-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={simOutsideHours}
+                      onChange={(e) => setSimOutsideHours(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-primary"
+                    />
+                    Simulasi di luar jam kerja (uji pesan Out-of-Office)
+                  </label>
                   <form onSubmit={handleSimulateInBrain} className="flex gap-2">
                     <input
                       value={simMessage}
@@ -3090,6 +3193,17 @@ export default function BotsStudioPage() {
           </div>
         </div>
       )}
+
+      <BotSessionsDrawer
+        open={showSessionsDrawer}
+        onOpenChange={setShowSessionsDrawer}
+      />
+
+      <BotSandboxModal
+        open={showSandboxModal}
+        onClose={() => setShowSandboxModal(false)}
+        bots={configs}
+      />
 
       {/* MODAL 5: Galeri Universal (Semua Bot) */}
       {showGlobalGallery && (

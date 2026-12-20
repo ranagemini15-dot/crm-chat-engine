@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -13,6 +14,7 @@ import {
 import {
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -31,6 +33,10 @@ class CreateIntentRuleDto {
 
   @IsArray()
   triggerKeywords!: string[];
+
+  @IsOptional()
+  @IsIn(['contains', 'exact', 'regex'])
+  matchType?: 'contains' | 'exact' | 'regex';
 
   @IsString()
   targetBotRole!: string;
@@ -59,6 +65,10 @@ class UpdateIntentRuleDto {
   @IsOptional()
   @IsArray()
   triggerKeywords?: string[];
+
+  @IsOptional()
+  @IsIn(['contains', 'exact', 'regex'])
+  matchType?: 'contains' | 'exact' | 'regex';
 
   @IsOptional()
   @IsString()
@@ -90,6 +100,27 @@ export class IntentRulesController {
     private readonly auditLogService: AuditLogService,
   ) {}
 
+  private validateKeywords(keywords: string[], matchType: string): string[] {
+    const cleaned = keywords.map((k) => k.trim()).filter(Boolean);
+    if (matchType === 'regex') {
+      for (const kw of cleaned) {
+        if (kw.length > 120) {
+          throw new BadRequestException('Pola regex maksimal 120 karakter.');
+        }
+        if (/(\([^)]*[+*][^)]*\))[+*]/.test(kw) || /\.\*\.\*/.test(kw)) {
+          throw new BadRequestException(`Pola regex berisiko lambat (ReDoS): ${kw}`);
+        }
+        try {
+          new RegExp(kw, 'i');
+        } catch {
+          throw new BadRequestException(`Pola regex tidak valid: ${kw}`);
+        }
+      }
+      return cleaned;
+    }
+    return cleaned.map((k) => k.toLowerCase());
+  }
+
   @Get()
   async list(@Req() req: AuthenticatedRequest) {
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
@@ -110,7 +141,8 @@ export class IntentRulesController {
         .values({
           tenantId,
           intentName: dto.intentName,
-          triggerKeywords: dto.triggerKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean),
+          triggerKeywords: this.validateKeywords(dto.triggerKeywords, dto.matchType ?? 'contains'),
+          matchType: dto.matchType ?? 'contains',
           targetBotRole: dto.targetBotRole,
           attitudePrompt: dto.attitudePrompt,
           autoReplyTemplate: dto.autoReplyTemplate?.trim() || null,
@@ -145,8 +177,9 @@ export class IntentRulesController {
         .set({
           intentName: dto.intentName ?? existing.intentName,
           triggerKeywords: dto.triggerKeywords
-            ? dto.triggerKeywords.map((k) => k.trim().toLowerCase()).filter(Boolean)
+            ? this.validateKeywords(dto.triggerKeywords, dto.matchType ?? existing.matchType ?? 'contains')
             : existing.triggerKeywords,
+          matchType: dto.matchType ?? existing.matchType ?? 'contains',
           targetBotRole: dto.targetBotRole ?? existing.targetBotRole,
           attitudePrompt: dto.attitudePrompt ?? existing.attitudePrompt,
           autoReplyTemplate:

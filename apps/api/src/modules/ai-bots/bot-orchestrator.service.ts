@@ -43,7 +43,12 @@ import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 import { RedisService } from '../redis/redis.service';
-import { adjustToBusinessHours, analyzeCustomerBehavior } from './business-hours.util';
+import { BotSessionService } from './bot-session.service';
+import {
+  adjustToBusinessHours,
+  analyzeCustomerBehavior,
+  isWithinBusinessHours,
+} from './business-hours.util';
 import { FlowRunnerService } from './flow-runner.service';
 import { HandoverService } from './handover.service';
 import { LlmProviderAdapter, type LlmToolDefinition } from './llm-provider.adapter';
@@ -91,6 +96,7 @@ export class BotOrchestratorService {
     @Optional() private readonly aiAdvisorService?: AiAdvisorService,
     @Optional() private readonly partnerOfferEngine?: PartnerOfferEngineService,
     @Optional() private readonly ctwaCapiService?: CtwaCapiService,
+    @Optional() private readonly botSessionService?: BotSessionService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -107,10 +113,31 @@ export class BotOrchestratorService {
   }): Promise<{ handledBy: string; skippedLlm: boolean; replyText?: string }> {
     const cleanPhone = normalizeInboundIdentifier(params.phone);
 
+    // Permanent DB idempotency check (protects against webhook retries after Redis TTL expires)
+    if (params.externalMessageId) {
+      const existingMsg = await this.databaseService.runInTenantTransaction(
+        params.tenantId,
+        async (tx) => {
+          const [row] = await tx
+            .select({ id: messages.id })
+            .from(messages)
+            .where(eq(messages.externalMessageId, params.externalMessageId!))
+            .limit(1);
+          return row;
+        },
+      );
+      if (existingMsg) {
+        this.logger.info(
+          { tenantId: params.tenantId, externalMessageId: params.externalMessageId },
+          'Skipping duplicate inbound message (DB idempotency)',
+        );
+        return { handledBy: 'idempotent_duplicate', skippedLlm: true };
+      }
+    }
+
     // Upsert contact & conversation, and persist inbound message inside RLS transaction
-    const { contact, conversation, inboundMsg } = await this.databaseService.runInTenantTransaction(
-      params.tenantId,
-      async (tx) => {
+    const { contact, conversation, inboundMsg, isDuplicate } =
+      await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
         const now = new Date();
         const [c] = await tx
           .insert(contacts)
@@ -161,7 +188,12 @@ export class BotOrchestratorService {
             content: params.text,
             externalMessageId: params.externalMessageId ?? null,
           })
+          .onConflictDoNothing()
           .returning();
+
+        if (!msg) {
+          return { contact: c, conversation: conv, inboundMsg: null, isDuplicate: true };
+        }
 
         await tx
           .update(conversations)
@@ -172,15 +204,17 @@ export class BotOrchestratorService {
           })
           .where(eq(conversations.id, conv.id));
 
-        return { contact: c, conversation: conv, inboundMsg: msg };
-      },
-    );
+        return { contact: c, conversation: conv, inboundMsg: msg, isDuplicate: false };
+      });
+
+    if (isDuplicate || !inboundMsg) {
+      return { handledBy: 'idempotent_duplicate', skippedLlm: true };
+    }
 
     this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
       conversationId: conversation.id,
       message: inboundMsg,
     });
-
     // Analyze customer behavior & prospect interest on every inbound message
     const behavior = analyzeCustomerBehavior(params.text);
     const existingMeta = (contact.metadata as Record<string, unknown>) ?? {};
@@ -239,6 +273,19 @@ export class BotOrchestratorService {
       return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
     }
 
+    // Redis mutex lock per conversationId agar bubble chat beruntun tidak memicu eksekusi paralel
+    const convLockToken = this.botSessionService
+      ? await this.botSessionService.acquireConversationLock(params.tenantId, conversation.id, 20)
+      : null;
+    if (this.botSessionService && !convLockToken) {
+      this.logger.info(
+        { tenantId: params.tenantId, conversationId: conversation.id },
+        'Conversation lock active; skipping parallel bot execution for burst message',
+      );
+      return { handledBy: 'locked_burst_skip', skippedLlm: true };
+    }
+
+    try {
     // Reset previous countdown to 0 when customer continues chatting;
     // Start a fresh dynamic countdown (respecting tenant's businessHours) only if high buying intent.
     const lowerForIntent = params.text.toLowerCase();
@@ -408,6 +455,140 @@ export class BotOrchestratorService {
       }
     }
 
+    // STEP 2.3: Rate-limit balasan per kontak (anti-spam burst)
+    if (this.botSessionService) {
+      const rl = await this.botSessionService.checkContactReplyRateLimit(
+        params.tenantId,
+        cleanPhone,
+        { minIntervalSec: 3, maxPerMinute: 8 },
+      );
+      if (!rl.allowed) {
+        this.logger.info(
+          { tenantId: params.tenantId, phone: cleanPhone, reason: rl.reason },
+          'Bot reply rate-limited for contact burst',
+        );
+        return { handledBy: 'rate_limited', skippedLlm: true };
+      }
+    }
+
+    // STEP 2.4: Trigger first_greeting & out_of_office (business hours)
+    try {
+      const [priorMsgRow, activeSessCheck, primaryBotCfg] = await Promise.all([
+        this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+          const [cntRow] = await tx
+            .select({ cnt: sql<number>`count(*)::int` })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.conversationId, conversation.id),
+                sql`${messages.id} <> ${inboundMsg.id}`,
+              ),
+            );
+          return cntRow;
+        }),
+        this.botSessionService
+          ? this.botSessionService.getOrCreateSession({
+              tenantId: params.tenantId,
+              conversationId: conversation.id,
+              contactId: contact.id,
+            })
+          : Promise.resolve(null),
+        this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+          const [bound] = await tx
+            .select({ botRole: botConfigs.botRole, toolsConfig: botConfigs.toolsConfig })
+            .from(botConfigs)
+            .where(
+              and(
+                eq(botConfigs.isActive, true),
+                sql`(${botConfigs.channelId} = ${params.channelId} OR ${params.channelId} = ANY(${botConfigs.channelIds}))`,
+              ),
+            )
+            .limit(1);
+          if (bound) return bound;
+          const [fallbackCs] = await tx
+            .select({ botRole: botConfigs.botRole, toolsConfig: botConfigs.toolsConfig })
+            .from(botConfigs)
+            .where(eq(botConfigs.botRole, BotRole.BOT_CS))
+            .limit(1);
+          return fallbackCs;
+        }),
+      ]);
+
+      const hasActiveFlow = Boolean(activeSessCheck?.flowId);
+      const isFirstMessage = (priorMsgRow?.cnt ?? 0) === 0;
+
+      if (isFirstMessage) {
+        const wfGreet = await this.workflowEngine.evaluateAndRun({
+          tenantId: params.tenantId,
+          triggerType: 'first_greeting',
+          contactId: contact.id,
+          conversationId: conversation.id,
+          channelId: params.channelId,
+          phone: cleanPhone,
+          text: params.text,
+          contactName: contact.name,
+        });
+        if (wfGreet.handedOver) {
+          return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+        }
+      }
+
+      const bTc = (primaryBotCfg?.toolsConfig as Record<string, unknown> | undefined) ?? {};
+      const oooStart = typeof bTc.businessHoursStart === 'number' ? bTc.businessHoursStart : startHour;
+      const oooEnd = typeof bTc.businessHoursEnd === 'number' ? bTc.businessHoursEnd : endHour;
+      const oooWorkDays = Array.isArray(bTc.workDays) ? (bTc.workDays as number[]) : undefined;
+      const isOutsideNow = !isWithinBusinessHours(new Date(), tenantTz, oooStart, oooEnd, oooWorkDays);
+
+      if (!hasActiveFlow && isOutsideNow) {
+        const oooCooldownKey = `ooo_sent:${params.tenantId}:${conversation.id}`;
+        const alreadySentOoo = await this.redisService.client.get(oooCooldownKey).catch(() => null);
+
+        if (!alreadySentOoo) {
+          const wfOoo = await this.workflowEngine.evaluateAndRun({
+            tenantId: params.tenantId,
+            triggerType: 'out_of_office',
+            contactId: contact.id,
+            conversationId: conversation.id,
+            channelId: params.channelId,
+            phone: cleanPhone,
+            text: params.text,
+            contactName: contact.name,
+          });
+          if (wfOoo.handedOver) {
+            return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+          }
+
+          if (
+            bTc.outOfOfficeEnabled === true &&
+            typeof bTc.outOfOfficeMessage === 'string' &&
+            bTc.outOfOfficeMessage.trim()
+          ) {
+            const oooReply = bTc.outOfOfficeMessage.trim();
+            await this.redisService.client.set(oooCooldownKey, '1', 'EX', 14400).catch(() => null);
+            await this.sendAndSaveBotReply(
+              params.tenantId,
+              conversation.id,
+              params.channelId,
+              cleanPhone,
+              primaryBotCfg?.botRole ?? BotRole.BOT_CS,
+              RoutingPurpose.CS_SUPPORT,
+              oooReply,
+              undefined,
+              { preserveHandler: true },
+            );
+            return { handledBy: 'out_of_office', skippedLlm: true, replyText: oooReply };
+          }
+        } else if (bTc.outOfOfficeEnabled === true && bTc.outOfOfficePauseBot === true) {
+          return { handledBy: 'out_of_office_silent', skippedLlm: true };
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        { tenantId: params.tenantId, error: err instanceof Error ? err.message : 'Trigger error' },
+        'first_greeting / out_of_office check failed (non-fatal)',
+      );
+    }
+
     // STEP 2.5: Click-to-WhatsApp Ads (CTWA) Attribution & WhatsApp Flows
     const ctwaResult = await this.detectAndRecordCtwaAttribution({
       tenantId: params.tenantId,
@@ -419,28 +600,41 @@ export class BotOrchestratorService {
       referral: params.referral,
     });
 
-    // Evaluate Operational Automation Workflows (non-blocking for standard triggers)
-    void this.workflowEngine.evaluateAndRun({
-      tenantId: params.tenantId,
-      triggerType: ctwaResult ? 'ctwa_lead' : 'keyword_match',
-      contactId: contact.id,
-      conversationId: conversation.id,
-      channelId: params.channelId,
-      phone: cleanPhone,
-      text: params.text,
-      contactName: contact.name,
-    });
-    void this.workflowEngine.evaluateAndRun({
-      tenantId: params.tenantId,
-      triggerType: 'message_received',
-      contactId: contact.id,
-      conversationId: conversation.id,
-      channelId: params.channelId,
-      phone: cleanPhone,
-      text: params.text,
-      contactName: contact.name,
-    });
+    // Evaluate Operational Automation Workflows sequentially so assign_agent immediately stops the bot
+    try {
+      const wfPrimary = await this.workflowEngine.evaluateAndRun({
+        tenantId: params.tenantId,
+        triggerType: ctwaResult ? 'ctwa_lead' : 'keyword_match',
+        contactId: contact.id,
+        conversationId: conversation.id,
+        channelId: params.channelId,
+        phone: cleanPhone,
+        text: params.text,
+        contactName: contact.name,
+      });
+      if (wfPrimary.handedOver) {
+        return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+      }
 
+      const wfGeneral = await this.workflowEngine.evaluateAndRun({
+        tenantId: params.tenantId,
+        triggerType: 'message_received',
+        contactId: contact.id,
+        conversationId: conversation.id,
+        channelId: params.channelId,
+        phone: cleanPhone,
+        text: params.text,
+        contactName: contact.name,
+      });
+      if (wfGeneral.handedOver) {
+        return { handledBy: ActiveHandler.HUMAN, skippedLlm: true };
+      }
+    } catch (err) {
+      this.logger.warn(
+        { tenantId: params.tenantId, error: err instanceof Error ? err.message : 'Workflow error' },
+        'Workflow evaluation failed (non-fatal)',
+      );
+    }
     const channelRow = await this.databaseService.runInTenantTransaction(
       params.tenantId,
       async (tx) => {
@@ -462,6 +656,9 @@ export class BotOrchestratorService {
       engineType: channelRow?.engineType,
       forcedFlowId: ctwaResult?.flowId ?? null,
       nfmResponseJson: params.nfmResponseJson,
+      channelId: params.channelId,
+      phone: cleanPhone,
+      botRole: conversation.activeHandler,
     });
 
     if (flowResult.handled) {
@@ -496,6 +693,27 @@ export class BotOrchestratorService {
         return { handledBy: 'wa_flow', skippedLlm: true, replyText: flowIntro };
       }
 
+      if (flowResult.handedOver) {
+        if (flowResult.replyText) {
+          await this.sendAndSaveBotReply(
+            params.tenantId,
+            conversation.id,
+            params.channelId,
+            cleanPhone,
+            'wa_flow',
+            RoutingPurpose.CS_SUPPORT,
+            flowResult.replyText,
+            undefined,
+            { preserveHandler: true },
+          );
+        }
+        return {
+          handledBy: ActiveHandler.HUMAN,
+          skippedLlm: true,
+          replyText: flowResult.replyText,
+        };
+      }
+
       if (flowResult.replyText) {
         if (flowResult.completed) {
           void this.workflowEngine.evaluateAndRun({
@@ -509,6 +727,60 @@ export class BotOrchestratorService {
             contactName: contact.name,
           });
         }
+        // Try native WhatsApp List Menu when available; gracefully fallback to numbered text
+        if (
+          flowResult.interactiveList &&
+          channelRow?.instanceName &&
+          channelRow.engineType !== 'TELEGRAM' &&
+          channelRow.engineType !== 'WEB_CHAT'
+        ) {
+          let listSent = false;
+          try {
+            await this.evolutionApiClient.sendPresence(channelRow.instanceName, cleanPhone, {
+              presence: 'composing',
+              delayMs: 700,
+            });
+            await new Promise((r) => setTimeout(r, 700));
+            await this.evolutionApiClient.sendList(
+              channelRow.instanceName,
+              cleanPhone,
+              flowResult.interactiveList,
+            );
+            listSent = true;
+          } catch (err) {
+            this.logger.warn(
+              { tenantId: params.tenantId, error: err instanceof Error ? err.message : 'sendList failed' },
+              'Interactive sendList failed; falling back to numbered text',
+            );
+          }
+
+          if (listSent) {
+            const saved = await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
+              const [msg] = await tx
+                .insert(messages)
+                .values({
+                  tenantId: params.tenantId,
+                  conversationId: conversation.id,
+                  channelId: params.channelId,
+                  direction: MessageDirection.OUTBOUND,
+                  senderType: 'wa_flow',
+                  content: flowResult.replyText!,
+                })
+                .returning();
+              await tx
+                .update(conversations)
+                .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+                .where(eq(conversations.id, conversation.id));
+              return msg;
+            });
+            this.inboxGateway.emitToTenant(params.tenantId, 'message:new', {
+              conversationId: conversation.id,
+              message: saved,
+            });
+            return { handledBy: 'wa_flow', skippedLlm: true, replyText: flowResult.replyText };
+          }
+        }
+
         await this.sendAndSaveBotReply(
           params.tenantId,
           conversation.id,
@@ -734,6 +1006,11 @@ export class BotOrchestratorService {
       actionId: params.actionId,
       attitudeOverride: matchedRule?.attitudePrompt,
     });
+    } finally {
+      if (this.botSessionService && convLockToken) {
+        await this.botSessionService.releaseConversationLock(params.tenantId, conversation.id, convLockToken);
+      }
+    }
   }
 
   async buildPromptWithPartnerOffer(
@@ -774,6 +1051,8 @@ export class BotOrchestratorService {
       toneStyle?: 'warm_emoji' | 'formal' | 'casual';
       fallbackMessage?: string;
       autoHandover?: boolean;
+      strictGrounding?: boolean;
+      lowConfidenceHandover?: boolean;
     };
 
     const directives: string[] = [];
@@ -799,6 +1078,21 @@ export class BotOrchestratorService {
 
     if (tc.autoHandover === false) {
       directives.push('Jangan mengalihkan ke admin manusia kecuali pelanggan meminta secara eksplisit.');
+    }
+
+    if (tc.strictGrounding !== false) {
+      directives.push(
+        'Anti-Halusinasi (Strict Grounding): HANYA jawab berdasarkan data Knowledge Base, Katalog Produk, Promo, Galeri, Arahan Harian, dan konteks resmi yang diberikan. DILARANG mengarang harga, stok, nomor rekening, diskon, atau kebijakan yang tidak tercantum.',
+      );
+      directives.push(
+        'Jika data belum tersedia atau Anda tidak yakin, akui dengan sopan bahwa informasi tersebut belum ada di data resmi dan tawarkan untuk menyambungkan pelanggan ke Admin/CS manusia.',
+      );
+    }
+
+    if (tc.lowConfidenceHandover === true) {
+      directives.push(
+        'Jika pertanyaan pelanggan benar-benar di luar konteks bisnis/data resmi dan membutuhkan bantuan manusia, akhiri jawaban dengan penanda persis [HANDOVER_RECOMMENDED].',
+      );
     }
 
     const parts = [base];
@@ -876,8 +1170,67 @@ export class BotOrchestratorService {
     botRole: string;
     message: string;
     history?: Array<{ role: 'user' | 'model'; text: string }>;
+    simulateOutsideHours?: boolean;
   }) {
-    const config = await this.getBotConfig(params.tenantId, params.botRole);
+    const [config, [tenantRow], matchedRule] = await Promise.all([
+      this.getBotConfig(params.tenantId, params.botRole),
+      this.databaseService.db
+        .select({ timezone: tenants.timezone, businessHours: tenants.businessHours })
+        .from(tenants)
+        .where(eq(tenants.id, params.tenantId))
+        .limit(1),
+      this.matchIntentRule(params.tenantId, params.message),
+    ]);
+
+    const tc = (config?.toolsConfig ?? {}) as Record<string, unknown>;
+    const strictGroundingActive = tc.strictGrounding !== false;
+    const maxTokensPerSession = Number(tc.maxTokensPerSession ?? 15000) || 15000;
+    const sessionTimeoutMinutes = Number(tc.sessionTimeoutMinutes ?? 30) || 30;
+    const tz = tenantRow?.timezone || 'Asia/Jakarta';
+    const startHour =
+      typeof tc.businessHoursStart === 'number'
+        ? tc.businessHoursStart
+        : (tenantRow?.businessHours?.startHour ?? 8);
+    const endHour =
+      typeof tc.businessHoursEnd === 'number'
+        ? tc.businessHoursEnd
+        : (tenantRow?.businessHours?.endHour ?? 20);
+    const workDays = Array.isArray(tc.workDays) ? (tc.workDays as number[]) : undefined;
+    const isOutsideHours =
+      params.simulateOutsideHours === true
+        ? true
+        : !isWithinBusinessHours(new Date(), tz, startHour, endHour, workDays);
+
+    const lowerMsg = params.message.toLowerCase();
+    const keywordHandover =
+      HUMAN_HANDOVER_KEYWORDS.some((kw) => lowerMsg.includes(kw)) ||
+      ANGRY_KEYWORDS.some((kw) => lowerMsg.includes(kw)) ||
+      matchedRule?.targetBotRole === ActiveHandler.HUMAN;
+
+    if (
+      tc.outOfOfficeEnabled === true &&
+      isOutsideHours &&
+      typeof tc.outOfOfficeMessage === 'string' &&
+      tc.outOfOfficeMessage.trim()
+    ) {
+      return {
+        botRole: params.botRole,
+        reply: tc.outOfOfficeMessage.trim(),
+        attachments: [],
+        ragMatches: [],
+        tokensUsed: 0,
+        sandboxMeta: {
+          triggeredRule: 'out_of_office',
+          matchedIntent: matchedRule?.intentName ?? null,
+          isOutsideHours: true,
+          wouldTriggerHandover: keywordHandover,
+          strictGroundingActive,
+          maxTokensPerSession,
+          sessionTimeoutMinutes,
+        },
+      };
+    }
+
     const ragChunks = await this.ragSearchService.search({
       tenantId: params.tenantId,
       botRole: params.botRole,
@@ -893,9 +1246,17 @@ export class BotOrchestratorService {
     const mediaItems = await this.getBotMediaItems(params.tenantId, params.botRole);
     const mediaCtx = this.buildMediaLibraryContext(mediaItems);
 
-    const apiKeyOverride = config?.encryptedApiKeys
-      ? this.cryptoService.decrypt(config.encryptedApiKeys)
-      : undefined;
+    let apiKeyOverride: string | undefined;
+    if (config?.encryptedApiKeys) {
+      try {
+        apiKeyOverride = this.cryptoService.decrypt(config.encryptedApiKeys);
+      } catch {
+        this.logger.warn(
+          { tenantId: params.tenantId, botRole: params.botRole },
+          'Failed to decrypt bot API key in simulateBotChat',
+        );
+      }
+    }
 
     const contextChunks = [
       ...ragChunks.map((c) => c.content),
@@ -903,12 +1264,15 @@ export class BotOrchestratorService {
       ...(mediaCtx.chunk ? [mediaCtx.chunk] : []),
     ];
 
+    const hasHistory = Boolean(params.history && params.history.length > 0);
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
       systemPrompt: this.buildEffectiveSystemPrompt(
         config,
         `Anda adalah ${params.botRole} yang ramah dan membantu.`,
+        matchedRule?.attitudePrompt,
+        hasHistory,
       ),
       userMessage: params.message,
       contextChunks,
@@ -925,6 +1289,10 @@ export class BotOrchestratorService {
       fallbackUrl: string | null;
     }> = [];
     let replyText = llmRes.text;
+    const aiRecommendedHandover = replyText.includes('[HANDOVER_RECOMMENDED]');
+    if (aiRecommendedHandover) {
+      replyText = replyText.replace(/\[HANDOVER_RECOMMENDED\]/g, '').trim();
+    }
 
     for (const call of llmRes.toolCalls) {
       if (call.name === 'send_library_media') {
@@ -940,7 +1308,7 @@ export class BotOrchestratorService {
           });
           if (!replyText) {
             const caption = String(
-              call.args.caption ?? `Ini kak, saya kirimkan ${item.title} ya 😊`,
+              call.args.caption ?? `Ini kak, saya kirimkan ${item.title} ya`,
             );
             replyText = item.fallbackUrl
               ? `${caption}\n\nKalau ingin lihat lebih lengkap, bisa cek di: ${item.fallbackUrl}`
@@ -956,9 +1324,17 @@ export class BotOrchestratorService {
       attachments,
       ragMatches: ragChunks,
       tokensUsed: llmRes.totalTokens,
+      sandboxMeta: {
+        triggeredRule: matchedRule ? `intent:${matchedRule.intentName}` : 'ai_llm',
+        matchedIntent: matchedRule?.intentName ?? null,
+        isOutsideHours,
+        wouldTriggerHandover: keywordHandover || aiRecommendedHandover,
+        strictGroundingActive,
+        maxTokensPerSession,
+        sessionTimeoutMinutes,
+      },
     };
   }
-
   private async executeBot(params: {
     tenantId: string;
     botRole: string;
@@ -1278,6 +1654,83 @@ export class BotOrchestratorService {
       ),
     ]);
 
+    // Tahap 2D: Session AI token cap & natural composing presence before calling LLM
+    const sessionTokenCap = Math.min(
+      Math.max(Number(botToolsCfg.maxTokensPerSession ?? 15000) || 15000, 1000),
+      200000,
+    );
+    const sessionTtlMinutes = Math.min(
+      Math.max(Number(botToolsCfg.sessionTimeoutMinutes ?? 30) || 30, 5),
+      240,
+    );
+    if (this.botSessionService) {
+      const activeSess = await this.botSessionService
+        .getOrCreateSession({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          botRole: params.botRole,
+          ttlMinutes: sessionTtlMinutes,
+        })
+        .catch(() => null);
+
+      if (activeSess && activeSess.tokensUsed >= sessionTokenCap) {
+        const capFallback =
+          'Terima kasih atas kesabaran Kakak. Agar pertanyaan lanjutan dapat ditangani lebih akurat tanpa batas sesi AI, kami sambungkan ke Admin/CS kami ya.';
+        const allowAutoHo = botToolsCfg.autoHandover !== false;
+        if (allowAutoHo) {
+          await this.handoverService.requestHandover({
+            tenantId: params.tenantId,
+            conversationId: params.conversationId,
+            phone: params.phone,
+            channelId: params.channelId,
+            contactId: params.contactId,
+            reason: `Batas token AI per sesi tercapai (${activeSess.tokensUsed}/${sessionTokenCap})`,
+            notifyCustomer: false,
+            botRole: params.botRole,
+          });
+        }
+        await this.sendAndSaveBotReply(
+          params.tenantId,
+          params.conversationId,
+          params.channelId,
+          params.phone,
+          params.botRole,
+          purpose,
+          capFallback,
+          undefined,
+          { preserveHandler: allowAutoHo },
+        );
+        return {
+          handledBy: allowAutoHo ? ActiveHandler.HUMAN : params.botRole,
+          skippedLlm: true,
+          replyText: capFallback,
+        };
+      }
+    }
+
+    const typingChannel = await this.databaseService.runInTenantTransaction(
+      params.tenantId,
+      async (tx) => {
+        const [ch] = await tx
+          .select({ engineType: waChannels.engineType, instanceName: waChannels.instanceName })
+          .from(waChannels)
+          .where(eq(waChannels.id, params.channelId))
+          .limit(1);
+        return ch;
+      },
+    );
+    if (
+      typingChannel?.instanceName &&
+      typingChannel.engineType !== 'TELEGRAM' &&
+      typingChannel.engineType !== 'WEB_CHAT'
+    ) {
+      await this.evolutionApiClient.sendPresence(typingChannel.instanceName, params.phone, {
+        presence: 'composing',
+        delayMs: 2500,
+      });
+    }
+
     const llmRes = await this.llmAdapter.generate({
       tenantId: params.tenantId,
       modelName: config?.modelName ?? 'gemini-3.5-flash-lite',
@@ -1305,7 +1758,25 @@ export class BotOrchestratorService {
       apiKeyOverride,
     });
 
-    if (faqCacheKey && llmRes.text && llmRes.toolCalls.length === 0) {
+    if (this.botSessionService && (llmRes.totalTokens ?? 0) > 0) {
+      await this.botSessionService
+        .updateSession({
+          tenantId: params.tenantId,
+          conversationId: params.conversationId,
+          contactId: params.contactId,
+          botRole: params.botRole,
+          tokensIncrement: llmRes.totalTokens,
+          ttlMinutes: sessionTtlMinutes,
+        })
+        .catch(() => null);
+    }
+
+    if (
+      faqCacheKey &&
+      llmRes.text &&
+      !llmRes.text.includes('[HANDOVER_RECOMMENDED]') &&
+      llmRes.toolCalls.length === 0
+    ) {
       await this.redisService.client.set(faqCacheKey, llmRes.text, 'EX', 21600);
     }
 
@@ -1458,7 +1929,9 @@ export class BotOrchestratorService {
           const flowResult = await this.flowRunner.startOrderFlowFromBot({
             tenantId: params.tenantId,
             contactId: params.contactId,
+            conversationId: params.conversationId,
             engineType: chRow?.engineType,
+            ttlMinutes: sessionTtlMinutes,
             preferredFlowId,
             prefill: {
               productName: call.args.productName ? String(call.args.productName) : undefined,
@@ -1671,7 +2144,18 @@ export class BotOrchestratorService {
       });
     }
 
-    if (llmRes.text && !sentMediaViaTool) {
+    const aiRecommendedHandover = Boolean(
+      llmRes.text && llmRes.text.includes('[HANDOVER_RECOMMENDED]'),
+    );
+    const cleanedLlmText = (llmRes.text ?? '')
+      .replace(/\[HANDOVER_RECOMMENDED\]/g, '')
+      .trim();
+    const finalReplyText =
+      aiRecommendedHandover && !cleanedLlmText
+        ? 'Mohon tunggu sebentar Kak, percakapan ini kami sambungkan ke Admin/CS kami agar dibantu lebih lanjut.'
+        : cleanedLlmText;
+
+    if (finalReplyText && !sentMediaViaTool) {
       await this.sendAndSaveBotReply(
         params.tenantId,
         params.conversationId,
@@ -1679,28 +2163,36 @@ export class BotOrchestratorService {
         params.phone,
         params.botRole,
         purpose,
-        llmRes.text,
+        finalReplyText,
+        undefined,
+        { skipTypingDelay: true },
       );
 
-      if (
+      const needsCoordHandover =
         /(koordinasi(?:kan)?|tanyakan\s+(?:terlebih\s+dahulu\s+)?(?:dengan|ke)\s+(?:tim|pengelola|admin|manajemen)|cek\s+ke\s+(?:tim|pengelola|admin)|mohon\s+izin\s+sebentar.*(?:tim|pengelola|admin))/i.test(
-          llmRes.text,
-        )
-      ) {
+          finalReplyText,
+        );
+      const shouldAiHandover =
+        aiRecommendedHandover && botToolsCfg.autoHandover !== false;
+
+      if (needsCoordHandover || shouldAiHandover) {
         await this.handoverService.requestHandover({
           tenantId: params.tenantId,
           conversationId: params.conversationId,
           phone: params.phone,
           channelId: params.channelId,
-          reason: `Butuh koordinasi pengelola terkait: "${params.userText.slice(0, 140)}"`,
+          contactId: params.contactId,
+          reason: shouldAiHandover
+            ? `Fallback AI / keyakinan rendah terkait: "${params.userText.slice(0, 140)}"`
+            : `Butuh koordinasi pengelola terkait: "${params.userText.slice(0, 140)}"`,
           notifyCustomer: false,
           botRole: params.botRole,
         });
-        return { handledBy: ActiveHandler.HUMAN, skippedLlm: false, replyText: llmRes.text };
+        return { handledBy: ActiveHandler.HUMAN, skippedLlm: false, replyText: finalReplyText };
       }
     }
 
-    if (llmRes.text && chatHistory.length >= 2) {
+    if (finalReplyText && chatHistory.length >= 2) {
       void this.updateConversationMemoryAsync({
         tenantId: params.tenantId,
         contactId: params.contactId,
@@ -1709,13 +2201,12 @@ export class BotOrchestratorService {
         previousMemory: savedMemory,
         chatHistory,
         latestUserText: params.userText,
-        latestBotReply: llmRes.text,
+        latestBotReply: finalReplyText,
       });
     }
 
-    return { handledBy: params.botRole, skippedLlm: false, replyText: llmRes.text };
+    return { handledBy: params.botRole, skippedLlm: false, replyText: finalReplyText };
   }
-
   async relayManagerAnswerViaBot(params: {
     tenantId: string;
     conversationId: string;
@@ -1943,19 +2434,40 @@ export class BotOrchestratorService {
       return tx
         .select()
         .from(botIntentRules)
-        .where(eq(botIntentRules.isActive, true))
+        .where(and(eq(botIntentRules.isActive, true), isNull(botIntentRules.deletedAt)))
         .orderBy(desc(botIntentRules.priority));
     });
 
-    const lower = text.toLowerCase();
+    const trimmed = text.trim();
+    const lower = trimmed.toLowerCase();
+
     for (const rule of rules) {
-      if (rule.triggerKeywords.some((kw) => kw && lower.includes(kw.toLowerCase()))) {
+      const mode = String(rule.matchType ?? 'contains').toLowerCase();
+      const matched = rule.triggerKeywords.some((rawKw) => {
+        const kw = String(rawKw ?? '').trim();
+        if (!kw) return false;
+        if (mode === 'exact') {
+          return lower === kw.toLowerCase();
+        }
+        if (mode === 'regex') {
+          if (kw.length > 120) return false;
+          if (/(\([^)]*[+*][^)]*\))[+*]/.test(kw) || /\.\*\.\*/.test(kw)) {
+            return false;
+          }
+          try {
+            return new RegExp(kw, 'i').test(trimmed);
+          } catch {
+            return false;
+          }
+        }
+        return lower.includes(kw.toLowerCase());
+      });
+      if (matched) {
         return rule;
       }
     }
     return undefined;
   }
-
   private async classifyIntent(
     tenantId: string,
     text: string,
@@ -2021,11 +2533,16 @@ export class BotOrchestratorService {
       fileName: string;
       mediaType: 'image' | 'document';
     },
+    options?: {
+      skipTypingDelay?: boolean;
+      typingDelayMs?: number;
+      preserveHandler?: boolean;
+    },
   ): Promise<void> {
     const text = this.normalizeWhatsAppText(rawText);
     const channelInfo = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [ch] = await tx
-        .select({ engineType: waChannels.engineType })
+        .select({ engineType: waChannels.engineType, instanceName: waChannels.instanceName })
         .from(waChannels)
         .where(eq(waChannels.id, channelId))
         .limit(1);
@@ -2049,12 +2566,27 @@ export class BotOrchestratorService {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ chat_id: chatId, text }),
+            signal: AbortSignal.timeout(8000),
           });
         } catch {
           // Non-fatal in offline/test mode
         }
       }
     } else if (channelInfo?.engineType !== 'WEB_CHAT') {
+      if (!options?.skipTypingDelay && channelInfo?.instanceName) {
+        const delayMs =
+          options?.typingDelayMs !== undefined
+            ? Math.min(Math.max(Math.round(options.typingDelayMs), 0), 2500)
+            : Math.min(1200, Math.max(700, 600 + Math.round(text.length * 4)));
+        if (delayMs > 0) {
+          await this.evolutionApiClient.sendPresence(channelInfo.instanceName, phone, {
+            presence: 'composing',
+            delayMs,
+          });
+          await new Promise((r) => setTimeout(r, delayMs));
+        }
+      }
+
       try {
         await this.channelRouter.sendMessage({
           tenantId,
@@ -2076,6 +2608,8 @@ export class BotOrchestratorService {
       }
     }
 
+    const shouldPreserve = options?.preserveHandler === true || senderType === 'system';
+
     const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [msg] = await tx
         .insert(messages)
@@ -2091,7 +2625,11 @@ export class BotOrchestratorService {
 
       await tx
         .update(conversations)
-        .set({ activeHandler: senderType, lastMessageAt: new Date(), updatedAt: new Date() })
+        .set({
+          ...(shouldPreserve ? {} : { activeHandler: senderType }),
+          lastMessageAt: new Date(),
+          updatedAt: new Date(),
+        })
         .where(eq(conversations.id, conversationId));
 
       return msg;
@@ -2102,7 +2640,6 @@ export class BotOrchestratorService {
       message: saved,
     });
   }
-
   private async detectAndRecordCtwaAttribution(params: {
     tenantId: string;
     contactId: string;

@@ -1,11 +1,22 @@
+import { randomUUID } from 'crypto';
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, desc, eq, isNull, ne } from 'drizzle-orm';
 import { ActiveHandler, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
-import { botConfigs, contacts, conversations, tenants, users } from '../../database/schema';
+import {
+  botConfigs,
+  contacts,
+  conversations,
+  messages,
+  tenants,
+  users,
+} from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
+import { BotSessionService } from './bot-session.service';
+
+export type HandoverAssignMode = 'round_robin' | 'unassigned' | 'agent' | 'team';
 
 @Injectable()
 export class HandoverService {
@@ -14,6 +25,7 @@ export class HandoverService {
     private readonly redisService: RedisService,
     private readonly channelRouter: ChannelRouterService,
     private readonly inboxGateway: InboxGateway,
+    private readonly botSessionService: BotSessionService,
   ) {}
 
   async requestHandover(params: {
@@ -24,16 +36,40 @@ export class HandoverService {
     reason: string;
     notifyCustomer?: boolean;
     botRole?: string;
-  }): Promise<void> {
+    contactId?: string | null;
+    assignMode?: HandoverAssignMode;
+    assignedAgentId?: string | null;
+    assignedTeam?: string | null;
+    includeContextSummary?: boolean;
+  }): Promise<{ assignedAgentId: string | null; assignedAgentName: string | null }> {
     let assignedAgent: { id: string; fullName: string } | undefined;
     let escalationWaPhone = '';
+    let resolvedContactId: string | null = params.contactId ?? null;
+    const assignMode: HandoverAssignMode =
+      params.assignMode ??
+      (params.assignedAgentId ? 'agent' : params.assignedTeam ? 'team' : 'round_robin');
 
     await this.databaseService.runInTenantTransaction(params.tenantId, async (tx) => {
-      const [activeAgents, [tenantRow], botRow] = await Promise.all([
+      const [[convRow], activeAgents, [tenantRow], botRow] = await Promise.all([
+        tx
+          .select({
+            id: conversations.id,
+            contactId: conversations.contactId,
+            internalNotes: conversations.internalNotes,
+          })
+          .from(conversations)
+          .where(eq(conversations.id, params.conversationId))
+          .limit(1),
         tx
           .select({ id: users.id, fullName: users.fullName })
           .from(users)
-          .where(eq(users.isActive, true)),
+          .where(
+            and(
+              eq(users.isActive, true),
+              isNull(users.deletedAt),
+              ne(users.role, 'super_admin'),
+            ),
+          ),
         tx
           .select({ quotas: tenants.quotas })
           .from(tenants)
@@ -49,6 +85,10 @@ export class HandoverService {
           : Promise.resolve(undefined),
       ]);
 
+      if (!resolvedContactId && convRow?.contactId) {
+        resolvedContactId = convRow.contactId;
+      }
+
       const botPicPhone = (botRow?.toolsConfig as Record<string, unknown> | undefined)?.picWaPhone;
       const tenantPicPhone = (tenantRow?.quotas as unknown as Record<string, unknown> | undefined)
         ?.escalationWaPhone;
@@ -58,29 +98,96 @@ export class HandoverService {
         '';
       escalationWaPhone = rawPicPhone.replace(/\D/g, '').replace(/^0/, '62');
 
-      if (activeAgents.length > 0) {
+      if (assignMode === 'agent' && params.assignedAgentId) {
+        assignedAgent = activeAgents.find((a) => a.id === params.assignedAgentId);
+      } else if (assignMode === 'round_robin' && activeAgents.length > 0) {
         const rrIdx = await this.redisService.client.incr(`handover_rr:${params.tenantId}`);
         assignedAgent = activeAgents[(rrIdx - 1) % activeAgents.length];
       }
+
+      let nextNotes = Array.isArray(convRow?.internalNotes) ? [...convRow.internalNotes] : [];
+      if (params.includeContextSummary !== false) {
+        const recent = await tx
+          .select({
+            direction: messages.direction,
+            senderType: messages.senderType,
+            content: messages.content,
+          })
+          .from(messages)
+          .where(eq(messages.conversationId, params.conversationId))
+          .orderBy(desc(messages.createdAt))
+          .limit(6);
+
+        const summaryLines = recent
+          .reverse()
+          .map((m) => {
+            const who =
+              m.direction === 'inbound'
+                ? 'Pelanggan'
+                : m.senderType === ActiveHandler.HUMAN
+                  ? 'Agen'
+                  : 'Bot';
+            const cleanText = String(m.content ?? '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, 140);
+            return cleanText ? `- ${who}: ${cleanText}` : '';
+          })
+          .filter(Boolean);
+
+        const teamTag = params.assignedTeam?.trim()
+          ? ` | Tim: ${params.assignedTeam.trim()}`
+          : '';
+        const modeTag = assignMode === 'unassigned' ? ' | Status: Open (Unassigned)' : '';
+        const noteText =
+          `[Ringkasan Handover AI] Alasan: ${params.reason}${teamTag}${modeTag}` +
+          (summaryLines.length > 0 ? `\n${summaryLines.join('\n')}` : '');
+
+        nextNotes.push({
+          id: `ho_${randomUUID().slice(0, 8)}`,
+          authorName: 'Sistem AI Handover',
+          text: noteText,
+          createdAt: new Date().toISOString(),
+        });
+        if (nextNotes.length > 50) {
+          nextNotes = nextNotes.slice(-50);
+        }
+      }
+
+      const reasonText = params.assignedTeam?.trim()
+        ? `${params.reason} (Tim: ${params.assignedTeam.trim()})`
+        : params.reason;
 
       await tx
         .update(conversations)
         .set({
           activeHandler: ActiveHandler.HUMAN,
-          handoverReason: params.reason,
+          handoverReason: reasonText,
           ticketStatus: 'open',
-          ...(assignedAgent ? { assignedAgentId: assignedAgent.id } : {}),
+          status: 'open',
+          assignedAgentId:
+            assignMode === 'unassigned' || assignMode === 'team'
+              ? null
+              : assignedAgent
+                ? assignedAgent.id
+                : null,
+          internalNotes: nextNotes,
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, params.conversationId));
     });
 
-    await this.redisService.client.set(
-      `conv_handler:${params.tenantId}:${params.phone}`,
-      ActiveHandler.HUMAN,
-      'EX',
-      86400,
-    );
+    await Promise.all([
+      this.redisService.client.set(
+        `conv_handler:${params.tenantId}:${params.phone}`,
+        ActiveHandler.HUMAN,
+        'EX',
+        86400,
+      ),
+      this.botSessionService
+        .closeSession(params.tenantId, params.conversationId, 'handover', resolvedContactId)
+        .catch(() => null),
+    ]);
 
     if (params.notifyCustomer !== false) {
       try {
@@ -101,8 +208,14 @@ export class HandoverService {
       phone: params.phone,
       reason: params.reason,
       activeHandler: ActiveHandler.HUMAN,
-      assignedAgentId: assignedAgent?.id ?? null,
-      assignedAgentName: assignedAgent?.fullName ?? null,
+      ticketStatus: 'open',
+      assignedAgentId:
+        assignMode === 'unassigned' || assignMode === 'team' ? null : (assignedAgent?.id ?? null),
+      assignedAgentName:
+        assignMode === 'unassigned' || assignMode === 'team'
+          ? null
+          : (assignedAgent?.fullName ?? null),
+      assignedTeam: params.assignedTeam ?? null,
     });
 
     if (escalationWaPhone && escalationWaPhone !== params.phone.replace(/\D/g, '')) {
@@ -150,17 +263,26 @@ export class HandoverService {
           recipientPhone: escalationWaPhone,
           preferredChannelId: params.channelId,
           text:
-            `🔔 *Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
+            ` *Eskalasi Bot Membutuhkan Keputusan Pengelola*\n\n` +
             `Kode Tiket: *#${ticketCode}*\n` +
             `Pelanggan: ${params.phone}\n` +
             `Alasan: ${params.reason}\n\n` +
-            `💡 *Cara Balas Cepat:* Balas langsung pesan WA ini dengan keputusan Anda (atau awali *#${ticketCode}* jika ada beberapa antrean) — Bot akan merangkai & mengirimkannya ke pelanggan.\n` +
+            ` *Cara Balas Cepat:* Balas langsung pesan WA ini dengan keputusan Anda (atau awali *#${ticketCode}* jika ada beberapa antrean)  Bot akan merangkai & mengirimkannya ke pelanggan.\n` +
             `Atau buka *Live Chat / Inbox* -> tab *"Jawab via Bot"*.`,
         });
       } catch {
         // Non-fatal: WA notification to PIC is best-effort
       }
     }
+
+    return {
+      assignedAgentId:
+        assignMode === 'unassigned' || assignMode === 'team' ? null : (assignedAgent?.id ?? null),
+      assignedAgentName:
+        assignMode === 'unassigned' || assignMode === 'team'
+          ? null
+          : (assignedAgent?.fullName ?? null),
+    };
   }
 
   async takeover(tenantId: string, conversationId: string) {
@@ -193,12 +315,17 @@ export class HandoverService {
       return existing;
     });
 
-    await this.redisService.client.set(
-      `conv_handler:${tenantId}:${conv.phone}`,
-      ActiveHandler.HUMAN,
-      'EX',
-      86400,
-    );
+    await Promise.all([
+      this.redisService.client.set(
+        `conv_handler:${tenantId}:${conv.phone}`,
+        ActiveHandler.HUMAN,
+        'EX',
+        86400,
+      ),
+      this.botSessionService
+        .closeSession(tenantId, conversationId, 'paused', conv.contactId)
+        .catch(() => null),
+    ]);
 
     return { conversationId, activeHandler: ActiveHandler.HUMAN };
   }
@@ -208,6 +335,7 @@ export class HandoverService {
       const [existing] = await tx
         .select({
           id: conversations.id,
+          contactId: conversations.contactId,
           phone: contacts.phone,
         })
         .from(conversations)
@@ -231,7 +359,18 @@ export class HandoverService {
       return existing;
     });
 
-    await this.redisService.client.set(`conv_handler:${tenantId}:${conv.phone}`, botRole, 'EX', 86400);
+    await Promise.all([
+      this.redisService.client.set(`conv_handler:${tenantId}:${conv.phone}`, botRole, 'EX', 86400),
+      this.redisService.client
+        .del(`wa_flow_state:${tenantId}:${conv.contactId}`)
+        .catch(() => null),
+      this.redisService.client
+        .del(`handover_sla_meta:${tenantId}:${conversationId}`)
+        .catch(() => null),
+      this.redisService.client
+        .zrem(`handover_sla_zset:${tenantId}`, conversationId)
+        .catch(() => null),
+    ]);
     return { conversationId, activeHandler: botRole };
   }
 }
