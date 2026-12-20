@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   formatPhoneDisplay,
@@ -152,6 +154,18 @@ describe('Contacts Scale & Data Integrity Unit Tests', () => {
         () => 0,
       );
       assert.equal(text, 'Halo Budi, cabang Bandung Timur (Jawa Barat), email budi@toko.id!');
+    });
+  });
+
+  describe('PostgreSQL query regression guards', () => {
+    it('never uses EXISTS subqueries inside FILTER (WHERE ...) in ContactsController', () => {
+      const controllerPath = resolve(
+        __dirname,
+        '../../../src/modules/crm/contacts.controller.ts',
+      );
+      const src = readFileSync(controllerPath, 'utf8');
+      assert.equal(/filter\s*\(\s*where[\s\S]{0,120}buildBlacklistTagExistsSql/i.test(src), false);
+      assert.equal(/filter\s*\(\s*where[\s\S]{0,120}buildNoUserGroupSql/i.test(src), false);
     });
   });
 });

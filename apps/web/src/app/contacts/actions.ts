@@ -53,6 +53,9 @@ function normalizeErrorMessage(status: number, rawMessage?: string | string[]): 
   if (status === 403) {
     return msg || 'Peran akun Anda tidak memiliki izin untuk melakukan tindakan ini.';
   }
+  if (status >= 500 && (!msg || /^internal server error$/i.test(msg.trim()))) {
+    return 'Server sedang mengalami kendala saat memuat data kontak. Periksa log API atau pastikan migrasi database terbaru sudah dijalankan.';
+  }
   if (msg) return msg;
   return 'Terjadi kendala saat memproses permintaan. Silakan coba lagi.';
 }
@@ -92,6 +95,13 @@ async function serverApiFetch<T>(
 
     if (!response.ok) {
       const errObj = parsed as { message?: string | string[]; code?: string };
+      if (response.status >= 500) {
+        console.error('[contacts/actions] API error', {
+          path,
+          status: response.status,
+          body: text.slice(0, 500),
+        });
+      }
       return {
         ok: false,
         code: errObj.code ?? `HTTP_${response.status}`,

@@ -466,6 +466,40 @@ export class ContactsController {
     return `${plaintext.slice(0, 3)}••••${plaintext.slice(-3)}`;
   }
 
+  private isMissingSchemaError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const obj = err as { code?: unknown; cause?: { code?: unknown } };
+    const code = String(obj.code ?? obj.cause?.code ?? '');
+    return code === '42703' || code === '42P01';
+  }
+
+  private getLegacyContactColumns() {
+    return {
+      id: contacts.id,
+      tenantId: contacts.tenantId,
+      phone: contacts.phone,
+      name: contacts.name,
+      email: contacts.email,
+      tags: contacts.tags,
+      leadScore: contacts.leadScore,
+      optInBroadcast: contacts.optInBroadcast,
+      adSource: contacts.adSource,
+      loyaltyPoints: contacts.loyaltyPoints,
+      loyaltyTier: contacts.loyaltyTier,
+      erpPartnerId: contacts.erpPartnerId,
+      erpPartnerCode: contacts.erpPartnerCode,
+      erpSalesPersonCode: contacts.erpSalesPersonCode,
+      metadata: contacts.metadata,
+      isActive: contacts.isActive,
+      inactiveReason: contacts.inactiveReason,
+      consecutiveFailCount: contacts.consecutiveFailCount,
+      deletedAt: contacts.deletedAt,
+      deletedBy: contacts.deletedBy,
+      createdAt: contacts.createdAt,
+      updatedAt: contacts.updatedAt,
+    };
+  }
+
   // =========================================================================
   // LIST CONTACTS (SQL Filter + Cursor Pagination + Legacy Array Compat)
   // =========================================================================
@@ -486,75 +520,101 @@ export class ContactsController {
     const usePagination =
       paginated === 'true' || cursor !== undefined || limit !== undefined;
 
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const conditions = await this.contactJobsService.buildFilterConditions(tx, {
-        search,
-        tag,
-        active,
-        optIn,
-        segmentId,
-      });
+    const executeList = async (legacyOnly: boolean) =>
+      this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const conditions = await this.contactJobsService.buildFilterConditions(tx, {
+          search,
+          tag,
+          active,
+          optIn,
+          segmentId: legacyOnly ? undefined : segmentId,
+        });
 
-      if (!usePagination) {
-        return tx
-          .select()
-          .from(contacts)
-          .where(and(...conditions))
-          .orderBy(desc(contacts.updatedAt), desc(contacts.id))
-          .limit(5000);
-      }
+        const selectCols = legacyOnly ? this.getLegacyContactColumns() : undefined;
 
-      const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
-      const decodedCursor = decodeContactCursor(cursor);
-      const pageConditions = decodedCursor
-        ? [
-            ...conditions,
-            sql`(${contacts.updatedAt}, ${contacts.id}) < (${decodedCursor.ts}::timestamptz, ${decodedCursor.id}::uuid)`,
-          ]
-        : conditions;
+        if (!usePagination) {
+          return (
+            selectCols ? tx.select(selectCols) : tx.select()
+          )
+            .from(contacts)
+            .where(and(...conditions))
+            .orderBy(desc(contacts.updatedAt), desc(contacts.id))
+            .limit(5000);
+        }
 
-      const [rows, countRow, statsRow] = await Promise.all([
-        tx
-          .select()
+        const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+        const decodedCursor = decodeContactCursor(cursor);
+        const pageConditions = decodedCursor
+          ? [
+              ...conditions,
+              sql`(${contacts.updatedAt}, ${contacts.id}) < (${decodedCursor.ts}::timestamptz, ${decodedCursor.id}::uuid)`,
+            ]
+          : conditions;
+
+        // Sequential queries on single pg transaction client (no Promise.all on tx, no subquery inside FILTER)
+        const rows = await (selectCols ? tx.select(selectCols) : tx.select())
           .from(contacts)
           .where(and(...pageConditions))
           .orderBy(desc(contacts.updatedAt), desc(contacts.id))
-          .limit(safeLimit + 1),
-        tx
+          .limit(safeLimit + 1);
+
+        const [countRow] = await tx
           .select({ total: sql<number>`count(*)::int` })
           .from(contacts)
-          .where(and(...conditions)),
-        tx
+          .where(and(...conditions));
+
+        const [baseStats] = await tx
           .select({
             totalAll: sql<number>`count(*)::int`,
             totalActive: sql<number>`count(*) filter (where ${contacts.isActive} = true)::int`,
             totalInactive: sql<number>`count(*) filter (where ${contacts.isActive} = false)::int`,
-            totalOptOut: sql<number>`count(*) filter (where ${contacts.optInBroadcast} = false or ${buildBlacklistTagExistsSql()})::int`,
-            unassignedCount: sql<number>`count(*) filter (where ${buildNoUserGroupSql()})::int`,
           })
           .from(contacts)
-          .where(isNull(contacts.deletedAt)),
-      ]);
+          .where(isNull(contacts.deletedAt));
 
-      const hasMore = rows.length > safeLimit;
-      const items = hasMore ? rows.slice(0, safeLimit) : rows;
-      const last = items[items.length - 1];
-      const nextCursor = hasMore && last ? encodeContactCursor(last.updatedAt, last.id) : null;
+        const [optOutRow] = await tx
+          .select({ total: sql<number>`count(*)::int` })
+          .from(contacts)
+          .where(
+            and(
+              isNull(contacts.deletedAt),
+              or(eq(contacts.optInBroadcast, false), buildBlacklistTagExistsSql()),
+            ),
+          );
 
-      return {
-        items,
-        nextCursor,
-        hasMore,
-        totalCount: countRow[0]?.total ?? 0,
-        stats: statsRow[0] ?? {
-          totalAll: 0,
-          totalActive: 0,
-          totalInactive: 0,
-          totalOptOut: 0,
-          unassignedCount: 0,
-        },
-      };
-    });
+        const [unassignedRow] = await tx
+          .select({ total: sql<number>`count(*)::int` })
+          .from(contacts)
+          .where(and(isNull(contacts.deletedAt), buildNoUserGroupSql()));
+
+        const hasMore = rows.length > safeLimit;
+        const items = hasMore ? rows.slice(0, safeLimit) : rows;
+        const last = items[items.length - 1];
+        const nextCursor = hasMore && last ? encodeContactCursor(last.updatedAt, last.id) : null;
+
+        return {
+          items,
+          nextCursor,
+          hasMore,
+          totalCount: countRow?.total ?? 0,
+          stats: {
+            totalAll: baseStats?.totalAll ?? 0,
+            totalActive: baseStats?.totalActive ?? 0,
+            totalInactive: baseStats?.totalInactive ?? 0,
+            totalOptOut: optOutRow?.total ?? 0,
+            unassignedCount: unassignedRow?.total ?? 0,
+          },
+        };
+      });
+
+    try {
+      return await executeList(false);
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) {
+        return executeList(true);
+      }
+      throw err;
+    }
   }
 
   // =========================================================================
@@ -717,19 +777,19 @@ export class ContactsController {
   async listGroups(@Req() req: AuthenticatedRequest) {
     const tenantId = req.tenantId!;
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [groups, countRows] = await Promise.all([
-        tx
-          .select()
-          .from(contactGroups)
-          .where(isNull(contactGroups.deletedAt))
-          .orderBy(asc(contactGroups.name)),
-        tx.execute(sql`
-          SELECT trim(t) AS tag_name, COUNT(*)::int AS cnt
-          FROM contacts, LATERAL unnest(tags) AS t
-          WHERE deleted_at IS NULL AND trim(t) <> '' AND trim(t) NOT LIKE 'offer:%'
-          GROUP BY trim(t)
-        `),
-      ]);
+      const groups = await tx
+        .select()
+        .from(contactGroups)
+        .where(isNull(contactGroups.deletedAt))
+        .orderBy(asc(contactGroups.name));
+
+      const countRows = await tx.execute(sql`
+        SELECT trim(_u.tag_val) AS tag_name, COUNT(*)::int AS cnt
+        FROM contacts
+        CROSS JOIN LATERAL unnest(tags) AS _u(tag_val)
+        WHERE deleted_at IS NULL AND trim(_u.tag_val) <> '' AND trim(_u.tag_val) NOT LIKE 'offer:%'
+        GROUP BY trim(_u.tag_val)
+      `);
 
       const tagCounts = new Map<string, number>();
       for (const row of countRows.rows ?? []) {
@@ -1084,13 +1144,18 @@ export class ContactsController {
 
   @Get('custom-fields')
   async listCustomFields(@Req() req: AuthenticatedRequest) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) =>
-      tx
-        .select()
-        .from(contactCustomFields)
-        .where(isNull(contactCustomFields.deletedAt))
-        .orderBy(asc(contactCustomFields.sortOrder), asc(contactCustomFields.label)),
-    );
+    try {
+      return await this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) =>
+        tx
+          .select()
+          .from(contactCustomFields)
+          .where(isNull(contactCustomFields.deletedAt))
+          .orderBy(asc(contactCustomFields.sortOrder), asc(contactCustomFields.label)),
+      );
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) return [];
+      throw err;
+    }
   }
 
   @Post('custom-fields')
@@ -1207,15 +1272,16 @@ export class ContactsController {
 
   @Get('segments')
   async listSegments(@Req() req: AuthenticatedRequest) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const segs = await tx
-        .select()
-        .from(contactSegments)
-        .where(isNull(contactSegments.deletedAt))
-        .orderBy(asc(contactSegments.name));
+    try {
+      return await this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+        const segs = await tx
+          .select()
+          .from(contactSegments)
+          .where(isNull(contactSegments.deletedAt))
+          .orderBy(asc(contactSegments.name));
 
-      const results = await Promise.all(
-        segs.map(async (seg) => {
+        const results: Array<(typeof segs)[number] & { estimatedCount: number }> = [];
+        for (const seg of segs) {
           const segSql = buildSegmentWhereSql(
             seg.rules as SegmentRuleDef[],
             seg.matchMode === 'any' ? 'any' : 'all',
@@ -1225,12 +1291,15 @@ export class ContactsController {
             .select({ count: sql<number>`count(*)::int` })
             .from(contacts)
             .where(cond);
-          return { ...seg, estimatedCount: cntRow?.count ?? 0 };
-        }),
-      );
+          results.push({ ...seg, estimatedCount: cntRow?.count ?? 0 });
+        }
 
-      return results;
-    });
+        return results;
+      });
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) return [];
+      throw err;
+    }
   }
 
   @Post('segments/preview')
@@ -1239,18 +1308,16 @@ export class ContactsController {
       const segSql = buildSegmentWhereSql(dto.rules, dto.matchMode === 'any' ? 'any' : 'all');
       const cond = segSql ? and(isNull(contacts.deletedAt), segSql) : isNull(contacts.deletedAt);
 
-      const [[cntRow], sample] = await Promise.all([
-        tx
-          .select({ count: sql<number>`count(*)::int` })
-          .from(contacts)
-          .where(cond),
-        tx
-          .select({ id: contacts.id, name: contacts.name, phone: contacts.phone, tags: contacts.tags })
-          .from(contacts)
-          .where(cond)
-          .orderBy(desc(contacts.updatedAt))
-          .limit(5),
-      ]);
+      const [cntRow] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(contacts)
+        .where(cond);
+      const sample = await tx
+        .select({ id: contacts.id, name: contacts.name, phone: contacts.phone, tags: contacts.tags })
+        .from(contacts)
+        .where(cond)
+        .orderBy(desc(contacts.updatedAt))
+        .limit(5);
 
       return { count: cntRow?.count ?? 0, sample };
     });
@@ -1794,7 +1861,12 @@ export class ContactsController {
 
   @Get('import-jobs')
   async listImportJobs(@Req() req: AuthenticatedRequest) {
-    return this.contactJobsService.listJobs(req.tenantId!, 20);
+    try {
+      return await this.contactJobsService.listJobs(req.tenantId!, 20);
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) return [];
+      throw err;
+    }
   }
 
   @Get('import-jobs/:jobId')
@@ -2541,8 +2613,10 @@ export class ContactsController {
     @Param('id') id: string,
     @Query('limit') limit?: string,
   ) {
+    const tenantId = req.tenantId!;
     const safeLimit = Math.min(Math.max(Number(limit) || 40, 1), 100);
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+
+    const baseData = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [contactRow] = await tx
         .select({ id: contacts.id })
         .from(contacts)
@@ -2556,9 +2630,9 @@ export class ContactsController {
         .where(eq(conversations.contactId, id));
       const convIds = convRows.map((c) => c.id);
 
-      const [chatMsgs, bcLogs, notes, audits] = await Promise.all([
+      const chatMsgs =
         convIds.length > 0
-          ? tx
+          ? await tx
               .select({
                 id: messages.id,
                 direction: messages.direction,
@@ -2570,42 +2644,56 @@ export class ContactsController {
               .where(inArray(messages.conversationId, convIds))
               .orderBy(desc(messages.createdAt))
               .limit(safeLimit)
-          : Promise.resolve([]),
-        tx
-          .select({
-            id: broadcastLogs.id,
-            campaignName: broadcastCampaigns.name,
-            status: broadcastLogs.status,
-            errorReason: broadcastLogs.errorReason,
-            sentAt: broadcastLogs.sentAt,
-            createdAt: broadcastLogs.createdAt,
-          })
-          .from(broadcastLogs)
-          .leftJoin(broadcastCampaigns, eq(broadcastLogs.campaignId, broadcastCampaigns.id))
-          .where(eq(broadcastLogs.contactId, id))
-          .orderBy(desc(broadcastLogs.createdAt))
-          .limit(safeLimit),
+          : [];
+
+      const bcLogs = await tx
+        .select({
+          id: broadcastLogs.id,
+          campaignName: broadcastCampaigns.name,
+          status: broadcastLogs.status,
+          errorReason: broadcastLogs.errorReason,
+          sentAt: broadcastLogs.sentAt,
+          createdAt: broadcastLogs.createdAt,
+        })
+        .from(broadcastLogs)
+        .leftJoin(broadcastCampaigns, eq(broadcastLogs.campaignId, broadcastCampaigns.id))
+        .where(eq(broadcastLogs.contactId, id))
+        .orderBy(desc(broadcastLogs.createdAt))
+        .limit(safeLimit);
+
+      const audits = await tx
+        .select({
+          id: auditLogs.id,
+          action: auditLogs.action,
+          actorEmail: auditLogs.actorEmail,
+          metadata: auditLogs.metadata,
+          createdAt: auditLogs.createdAt,
+        })
+        .from(auditLogs)
+        .where(and(eq(auditLogs.targetType, 'contact'), eq(auditLogs.targetId, id)))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(safeLimit);
+
+      return { chatMsgs, bcLogs, audits };
+    });
+
+    let notes: Array<typeof contactNotes.$inferSelect> = [];
+    try {
+      notes = await this.databaseService.runInTenantTransaction(tenantId, async (tx) =>
         tx
           .select()
           .from(contactNotes)
           .where(eq(contactNotes.contactId, id))
           .orderBy(desc(contactNotes.createdAt))
           .limit(safeLimit),
-        tx
-          .select({
-            id: auditLogs.id,
-            action: auditLogs.action,
-            actorEmail: auditLogs.actorEmail,
-            metadata: auditLogs.metadata,
-            createdAt: auditLogs.createdAt,
-          })
-          .from(auditLogs)
-          .where(and(eq(auditLogs.targetType, 'contact'), eq(auditLogs.targetId, id)))
-          .orderBy(desc(auditLogs.createdAt))
-          .limit(safeLimit),
-      ]);
+      );
+    } catch (err) {
+      if (!this.isMissingSchemaError(err)) throw err;
+      notes = [];
+    }
 
-      const items = [
+    const { chatMsgs, bcLogs, audits } = baseData;
+    const items = [
         ...chatMsgs.map((m) => ({
           id: `msg:${m.id}`,
           type: 'chat' as const,
@@ -2652,7 +2740,6 @@ export class ContactsController {
         .slice(0, safeLimit);
 
       return { items };
-    });
   }
 
   @Post(':id/notes')
@@ -2865,41 +2952,59 @@ export class ContactsController {
   async toggleOptIn(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
     const tenantId = req.tenantId!;
 
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [existing] = await tx
-        .select()
-        .from(contacts)
-        .where(and(eq(contacts.id, id), isNull(contacts.deletedAt)))
-        .limit(1);
-      if (!existing) {
-        throw new NotFoundException('Kontak tidak ditemukan.');
-      }
+    const runToggle = async (legacyOnly: boolean) =>
+      this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+        const [existing] = await (
+          legacyOnly ? tx.select(this.getLegacyContactColumns()) : tx.select()
+        )
+          .from(contacts)
+          .where(and(eq(contacts.id, id), isNull(contacts.deletedAt)))
+          .limit(1);
+        if (!existing) {
+          throw new NotFoundException('Kontak tidak ditemukan.');
+        }
 
-      const nextOptIn = !existing.optInBroadcast;
-      const [updated] = await tx
-        .update(contacts)
-        .set({
-          optInBroadcast: nextOptIn,
-          optOutAt: nextOptIn ? null : new Date(),
-          optOutReason: nextOptIn ? null : 'Dihentikan manual oleh admin',
-          optOutSource: nextOptIn ? null : 'manual',
-          updatedAt: new Date(),
-        })
-        .where(eq(contacts.id, id))
-        .returning();
+        const nextOptIn = !existing.optInBroadcast;
+        const updateQuery = tx
+          .update(contacts)
+          .set(
+            legacyOnly
+              ? { optInBroadcast: nextOptIn, updatedAt: new Date() }
+              : {
+                  optInBroadcast: nextOptIn,
+                  optOutAt: nextOptIn ? null : new Date(),
+                  optOutReason: nextOptIn ? null : 'Dihentikan manual oleh admin',
+                  optOutSource: nextOptIn ? null : 'manual',
+                  updatedAt: new Date(),
+                },
+          )
+          .where(eq(contacts.id, id));
 
-      await this.auditLogService.log(tx, {
-        tenantId,
-        actorUserId: req.user?.sub,
-        actorEmail: req.user?.email,
-        action: nextOptIn ? 'contact.opt_in' : 'contact.opt_out',
-        targetType: 'contact',
-        targetId: id,
-        metadata: { phone: existing.phone, source: 'manual' },
+        const [updated] = legacyOnly
+          ? await updateQuery.returning(this.getLegacyContactColumns())
+          : await updateQuery.returning();
+
+        await this.auditLogService.log(tx, {
+          tenantId,
+          actorUserId: req.user?.sub,
+          actorEmail: req.user?.email,
+          action: nextOptIn ? 'contact.opt_in' : 'contact.opt_out',
+          targetType: 'contact',
+          targetId: id,
+          metadata: { phone: existing.phone, source: 'manual' },
+        });
+
+        return updated;
       });
 
-      return updated;
-    });
+    try {
+      return await runToggle(false);
+    } catch (err) {
+      if (this.isMissingSchemaError(err)) {
+        return runToggle(true);
+      }
+      throw err;
+    }
   }
 
   @Delete(':id')
