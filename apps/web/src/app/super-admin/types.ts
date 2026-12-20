@@ -75,6 +75,7 @@ export interface SuperAdminOverview {
     postgres: string;
     redis: string;
     evolution: string;
+    minio?: string;
   };
   tenants: TenantItem[];
   channels: ChannelMonitorItem[];

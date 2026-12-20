@@ -62,6 +62,7 @@ export interface QueueHealthPayload {
     postgres: string;
     redis: string;
     evolution: string;
+    minio?: string;
   };
   queues: QueueHealthSummary[];
   failedJobs: FailedJobItem[];
@@ -253,8 +254,10 @@ export function QueueHealthTab({
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-4 py-2.5 text-xs">
           <Server className="h-3.5 w-3.5 text-muted-foreground" strokeWidth={1.75} />
           <span className="font-semibold text-foreground">Infrastruktur:</span>
-          {(['postgres', 'redis', 'evolution'] as const).map((svc) => {
-            const up = health.infrastructure[svc] === 'up';
+          {(['postgres', 'redis', 'evolution', 'minio'] as const).map((svc) => {
+            const status = health.infrastructure[svc];
+            if (svc === 'minio' && status === undefined) return null;
+            const up = status === 'up';
             return (
               <span
                 key={svc}

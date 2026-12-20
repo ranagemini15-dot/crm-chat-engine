@@ -79,6 +79,7 @@ export class AiAdvisorService implements OnModuleDestroy {
       host: this.configService.get<string>('REDIS_HOST', 'localhost'),
       port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
       db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
+      ...(this.configService.get<string>('REDIS_PASSWORD') ? { password: this.configService.get<string>('REDIS_PASSWORD') } : {}),
     };
     const opts = { removeOnComplete: 200, removeOnFail: 500 };
     this.advisorQueue = new Queue<AiAdvisorJobData>(QUEUE_AI_ADVISOR, {

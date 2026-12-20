@@ -137,6 +137,7 @@ export class SuperAdminController implements OnModuleDestroy {
       host: this.configService.get<string>('REDIS_HOST', 'localhost'),
       port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
       db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
+      ...(this.configService.get<string>('REDIS_PASSWORD') ? { password: this.configService.get<string>('REDIS_PASSWORD') } : {}),
     };
     for (const meta of PLATFORM_QUEUES) {
       this.queues.set(meta.name, new Queue(meta.name, { connection: bullConnection }));
@@ -1223,6 +1224,7 @@ export class SuperAdminController implements OnModuleDestroy {
     let postgres = 'down';
     let redis = 'down';
     let evolution = 'down';
+    let minio = 'down';
 
     try {
       await this.databaseService.db.execute(sql`SELECT 1`);
@@ -1240,12 +1242,24 @@ export class SuperAdminController implements OnModuleDestroy {
 
     try {
       const evoUrl = this.configService.get<string>('EVOLUTION_BASE_URL', 'http://localhost:8085');
-      const res = await fetch(evoUrl);
+      const res = await fetch(evoUrl, { signal: AbortSignal.timeout(5000) });
       evolution = res.ok ? 'up' : 'down';
     } catch {
       evolution = 'down';
     }
 
-    return { postgres, redis, evolution };
+    try {
+      const minioPort = this.configService.get<string>('MINIO_API_PORT', '9000');
+      const rawMinioBase = this.configService.get<string>('MINIO_BASE_URL', '').trim();
+      const minioBase = (rawMinioBase || `http://localhost:${minioPort}`).replace(/\/+$/, '');
+      const res = await fetch(`${minioBase}/minio/health/live`, {
+        signal: AbortSignal.timeout(5000),
+      });
+      minio = res.ok ? 'up' : 'down';
+    } catch {
+      minio = 'down';
+    }
+
+    return { postgres, redis, evolution, minio };
   }
 }

@@ -37,9 +37,9 @@ export function TenantsTab({
             <tr key={t.id} className="hover:bg-muted/50">
               <td className="px-6 py-4">
                 <div className="flex items-center gap-3">
-                  {t.quotas?.logoUrl ? (
+                  {(t.logoUrl ?? t.quotas?.logoUrl) ? (
                     <img
-                      src={t.quotas.logoUrl}
+                      src={t.logoUrl ?? t.quotas?.logoUrl}
                       alt={t.name}
                       className="h-9 w-9 shrink-0 rounded-xl border border-border bg-card object-contain p-0.5"
                     />
