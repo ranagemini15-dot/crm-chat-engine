@@ -1,11 +1,13 @@
 import { Type } from 'class-transformer';
 import {
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
   IsString,
   IsUUID,
+  Max,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -14,18 +16,22 @@ import type { CtaAction, CtaFallbackMode } from '@crm/shared';
 export class ThrottleConfigDto {
   @IsInt()
   @Min(0)
+  @Max(600000)
   minDelayMs!: number;
 
   @IsInt()
   @Min(0)
+  @Max(600000)
   maxDelayMs!: number;
 
   @IsInt()
   @Min(1)
+  @Max(500)
   batchPauseEvery!: number;
 
   @IsInt()
   @Min(0)
+  @Max(600000)
   batchPauseMs!: number;
 }
 
@@ -118,6 +124,14 @@ export class CreateCampaignDto {
   scheduledAt?: string;
 
   @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
+  @IsString()
+  idempotencyKey?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => ThrottleConfigDto)
   throttleConfig?: ThrottleConfigDto;
@@ -151,7 +165,36 @@ export class UpdateCampaignDto {
   scheduledAt?: string;
 
   @IsOptional()
+  @IsString()
+  timezone?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => ThrottleConfigDto)
   throttleConfig?: ThrottleConfigDto;
+}
+
+export class RetargetCampaignDto {
+  @IsIn(['failed', 'not_replied', 'cta_clicked'])
+  segment!: 'failed' | 'not_replied' | 'cta_clicked';
+
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsString()
+  templateContent?: string;
+
+  @IsOptional()
+  @IsUUID()
+  channelId?: string;
+
+  @IsOptional()
+  @IsString()
+  scheduledAt?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  autoLaunch?: boolean;
 }

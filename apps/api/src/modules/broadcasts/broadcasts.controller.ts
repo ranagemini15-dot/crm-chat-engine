@@ -5,6 +5,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -17,6 +18,7 @@ import { BroadcastsService } from './broadcasts.service';
 import {
   AnalyzeTargetDto,
   CreateCampaignDto,
+  RetargetCampaignDto,
   TargetAudienceFilterDto,
   UpdateCampaignDto,
 } from './dto/broadcast.dto';
@@ -59,6 +61,23 @@ export class BroadcastsController {
     return this.broadcastsService.getCampaignReport(this.requireTenantId(req), id);
   }
 
+  @Get(':id/logs')
+  getCampaignLogs(
+    @Req() req: RequestWithTenant,
+    @Param('id') id: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.broadcastsService.getCampaignLogs(this.requireTenantId(req), id, {
+      cursor,
+      limit,
+      status,
+      search,
+    });
+  }
+
   @Post()
   @UseGuards(QuotaGuard)
   @RequireQuota('dailyBroadcastLimit')
@@ -79,11 +98,41 @@ export class BroadcastsController {
   @UseGuards(QuotaGuard)
   @RequireQuota('dailyBroadcastLimit')
   launch(@Req() req: RequestWithTenant, @Param('id') id: string) {
-    return this.broadcastsService.launch(this.requireTenantId(req), id);
+    return this.broadcastsService.launch(
+      this.requireTenantId(req),
+      id,
+      req.header('idempotency-key'),
+    );
+  }
+
+  @Post(':id/pause')
+  pause(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.pause(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/resume')
+  resume(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.resume(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/cancel')
+  cancel(@Req() req: RequestWithTenant, @Param('id') id: string) {
+    return this.broadcastsService.cancel(this.requireTenantId(req), id);
   }
 
   @Post(':id/retry-failed')
   retryFailed(@Req() req: RequestWithTenant, @Param('id') id: string) {
     return this.broadcastsService.retryFailed(this.requireTenantId(req), id);
+  }
+
+  @Post(':id/retarget')
+  @UseGuards(QuotaGuard)
+  @RequireQuota('dailyBroadcastLimit')
+  retarget(
+    @Req() req: RequestWithTenant,
+    @Param('id') id: string,
+    @Body() dto: RetargetCampaignDto,
+  ) {
+    return this.broadcastsService.retarget(this.requireTenantId(req), id, dto);
   }
 }

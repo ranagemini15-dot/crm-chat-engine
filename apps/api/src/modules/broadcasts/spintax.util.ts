@@ -1,12 +1,14 @@
 export interface ContactTemplateVariables {
   name?: string | null;
   phone?: string;
+  company?: string | null;
+  city?: string | null;
+  email?: string | null;
   custom_attributes?: Record<string, unknown>;
 }
 
 /**
- * Resolves nested Spintax patterns like `{Halo|Hai|Selamat pagi}`
- * and interpolates `{{name}}` and `{{custom_attributes.*}}`.
+ * Resolves nested Spintax patterns like `{Halo|Hai|Selamat pagi}`.
  */
 export function renderSpintax(template: string, rng: () => number = Math.random): string {
   let result = template;
@@ -23,24 +25,55 @@ export function renderSpintax(template: string, rng: () => number = Math.random)
   return result;
 }
 
+function resolveVariableValue(path: string, contact: ContactTemplateVariables): string {
+  const attrs = contact.custom_attributes ?? {};
+
+  if (path === 'name') {
+    return typeof contact.name === 'string' ? contact.name.trim() : '';
+  }
+  if (path === 'phone') {
+    return typeof contact.phone === 'string' ? contact.phone.trim() : '';
+  }
+  if (path === 'company') {
+    const val = contact.company ?? attrs.company ?? attrs.companyName ?? attrs.perusahaan;
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path === 'city') {
+    const val = contact.city ?? attrs.city ?? attrs.kota;
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path === 'email') {
+    const val = contact.email ?? attrs.email;
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+  if (path.startsWith('custom_attributes.')) {
+    const key = path.slice('custom_attributes.'.length);
+    const val = attrs[key];
+    return val !== undefined && val !== null ? String(val).trim() : '';
+  }
+
+  const directVal = attrs[path];
+  return directVal !== undefined && directVal !== null ? String(directVal).trim() : '';
+}
+
+/**
+ * Interpolates variables with optional fallback syntax:
+ * `{{name|Kak}}`, `{{company|Perusahaan Anda}}`, `{{custom_attributes.order_id|-}}`.
+ */
 export function interpolateVariables(
   template: string,
   contact: ContactTemplateVariables,
 ): string {
-  return template.replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_match, path: string) => {
-    if (path === 'name') {
-      return contact.name ?? '';
-    }
-    if (path === 'phone') {
-      return contact.phone ?? '';
-    }
-    if (path.startsWith('custom_attributes.')) {
-      const key = path.slice('custom_attributes.'.length);
-      const val = contact.custom_attributes?.[key];
-      return val !== undefined && val !== null ? String(val) : '';
-    }
-    return '';
-  });
+  return template.replace(
+    /\{\{\s*([a-zA-Z0-9_.]+)(?:\s*\|\s*([^}]+?))?\s*\}\}/g,
+    (_match, path: string, fallback?: string) => {
+      const value = resolveVariableValue(path, contact);
+      if (value.length > 0) {
+        return value;
+      }
+      return fallback !== undefined ? fallback.trim() : '';
+    },
+  );
 }
 
 export function renderBroadcastMessage(

@@ -84,6 +84,7 @@ export function CampaignStatusBadge({ status }: { status: string }) {
     running: { label: 'Sedang Mengirim', tone: 'sky' },
     scheduled: { label: 'Terjadwal', tone: 'indigo' },
     paused: { label: 'Dijeda', tone: 'slate' },
+    cancelled: { label: 'Dibatalkan', tone: 'slate' },
     draft: { label: 'Draf', tone: 'slate' },
   };
   const item = map[status] ?? { label: status, tone: 'slate' as BadgeTone };
