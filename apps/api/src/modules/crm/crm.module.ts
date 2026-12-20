@@ -12,6 +12,7 @@ import { CommerceWorker } from './commerce.worker';
 import { CtwaPublicController } from './ctwa-public.controller';
 import { CtwaController } from './ctwa.controller';
 import { DashboardController } from './dashboard.controller';
+import { DashboardService } from './dashboard.service';
 import { ExternalLogsController } from './external-logs.controller';
 import { ExternalLoyaltyController } from './external-loyalty.controller';
 import { LoyaltyController } from './loyalty.controller';
@@ -59,7 +60,15 @@ import { WidgetPublicController } from './widget-public.controller';
     LoyaltyWorker,
     ReportsService,
     ReportsWorker,
+    DashboardService,
   ],
-  exports: [ContactJobsService, CtwaCapiService, CommerceService, LoyaltyService, ReportsService],
+  exports: [
+    ContactJobsService,
+    CtwaCapiService,
+    CommerceService,
+    LoyaltyService,
+    ReportsService,
+    DashboardService,
+  ],
 })
 export class CrmModule {}

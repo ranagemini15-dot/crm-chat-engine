@@ -27,20 +27,38 @@ export function DotMatrixBarChart({
   items,
   heightDots = 7,
 }: {
-  items: Array<{ label: string; value: number; highlight?: boolean }>;
+  items: Array<{ label: string; fullLabel?: string; value: number; highlight?: boolean }>;
   heightDots?: number;
 }) {
   const maxVal = Math.max(1, ...items.map((i) => i.value));
 
   return (
     <div className="flex h-48 items-end justify-between gap-2 pt-4">
-      {items.map((item) => {
+      {items.map((item, itemIdx) => {
         const activeDots =
           item.value === 0 ? 0 : Math.max(1, Math.round((item.value / maxVal) * heightDots));
+        const tooltipAlignClass =
+          items.length <= 1
+            ? 'left-1/2 -translate-x-1/2'
+            : itemIdx === 0
+              ? 'left-0'
+              : itemIdx === items.length - 1
+                ? 'right-0'
+                : 'left-1/2 -translate-x-1/2';
         return (
-          <div key={item.label} className="group relative flex flex-1 flex-col items-center gap-1.5">
-            <div className="pointer-events-none absolute -top-7 z-10 hidden rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-800 shadow-sm tabular-nums group-hover:block">
-              {item.value.toLocaleString('id-ID')}
+          <div
+            key={`${item.label}-${itemIdx}`}
+            className="group relative flex min-w-0 flex-1 flex-col items-center gap-1.5"
+          >
+            <div
+              className={`pointer-events-none absolute bottom-full z-20 mb-1.5 hidden w-max max-w-[220px] rounded-lg border border-border bg-popover px-2.5 py-1.5 text-left text-[11px] text-popover-foreground shadow-md group-hover:block ${tooltipAlignClass}`}
+            >
+              <div className="break-words font-medium leading-snug">
+                {item.fullLabel ?? item.label}
+              </div>
+              <div className="mt-0.5 font-semibold text-muted-foreground tabular-nums">
+                {item.value.toLocaleString('id-ID')}
+              </div>
             </div>
             <div className="flex flex-col-reverse gap-1">
               {Array.from({ length: heightDots }).map((_, dotIdx) => {
