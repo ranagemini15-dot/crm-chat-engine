@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import { Injectable, Optional } from '@nestjs/common';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import {
   ActiveHandler,
   BotRole,
+  evaluateLoyaltyTier,
   MessageDirection,
   normalizeInboundIdentifier,
   renderCtwaGreeting,
@@ -25,7 +26,9 @@ import {
   conversations,
   ctwaCampaigns,
   ctwaEvents,
+  loyaltyProgramConfigs,
   loyaltyRewards,
+  loyaltyTransactions,
   messages,
   omnichannelConnectors,
   salesDeals,
@@ -534,22 +537,89 @@ export class BotOrchestratorService {
 
     // STEP 2.8: Instant Loyalty Points & Tier Check via WhatsApp
     if (/^(cek\s*poin|poin\s*saya|loyalty|cek\s*member|tier\s*saya)$/i.test(params.text.trim())) {
-      const rewardsList = await this.databaseService.runInTenantTransaction(
+      const loyaltyData = await this.databaseService.runInTenantTransaction(
         params.tenantId,
         async (tx) => {
-          return tx
-            .select({ title: loyaltyRewards.title, pointsRequired: loyaltyRewards.pointsRequired })
-            .from(loyaltyRewards)
-            .where(eq(loyaltyRewards.isActive, true))
-            .limit(5);
+          const in30Days = new Date(Date.now() + 30 * 86_400_000);
+          const [rewardsList, [cfg], [expRow]] = await Promise.all([
+            tx
+              .select({
+                title: loyaltyRewards.title,
+                pointsRequired: loyaltyRewards.pointsRequired,
+                minTier: loyaltyRewards.minTier,
+              })
+              .from(loyaltyRewards)
+              .where(
+                and(
+                  eq(loyaltyRewards.isActive, true),
+                  isNull(loyaltyRewards.deletedAt),
+                  gt(loyaltyRewards.stockQty, 0),
+                ),
+              )
+              .orderBy(asc(loyaltyRewards.pointsRequired))
+              .limit(6),
+            tx
+              .select({
+                tiers: loyaltyProgramConfigs.tiers,
+                tierEvaluationMode: loyaltyProgramConfigs.tierEvaluationMode,
+              })
+              .from(loyaltyProgramConfigs)
+              .limit(1),
+            tx
+              .select({
+                expiring30d: sql<number>`COALESCE(SUM(${loyaltyTransactions.remainingPoints}), 0)::int`,
+                earliestExpiry: sql<Date | null>`MIN(${loyaltyTransactions.expiresAt})`,
+              })
+              .from(loyaltyTransactions)
+              .where(
+                and(
+                  eq(loyaltyTransactions.contactId, contact.id),
+                  gt(loyaltyTransactions.remainingPoints, 0),
+                  sql`${loyaltyTransactions.expiresAt} IS NOT NULL`,
+                  lte(loyaltyTransactions.expiresAt, in30Days),
+                ),
+              ),
+          ]);
+          return { rewardsList, cfg, expRow };
         },
       );
-      const rewardLines = rewardsList.length
-        ? `\n\n🎁 *Hadiah yang Bisa Ditukar:*\n${rewardsList
-            .map((r) => `• ${r.title} (${r.pointsRequired} poin)`)
+
+      const currentPoints = contact.loyaltyPoints ?? 0;
+      const evalMetric =
+        loyaltyData.cfg?.tierEvaluationMode === 'total_spend'
+          ? Number(contact.loyaltyTotalSpend ?? 0)
+          : Math.max(contact.loyaltyLifetimePoints ?? 0, currentPoints);
+      const tierInfo = evaluateLoyaltyTier(evalMetric, loyaltyData.cfg?.tiers);
+
+      const nextTierLine = tierInfo.nextTier
+        ? loyaltyData.cfg?.tierEvaluationMode === 'total_spend'
+          ? `\n• Progres ke *${tierInfo.nextTier}*: kurang belanja Rp ${tierInfo.pointsToNextTier.toLocaleString('id-ID')}`
+          : `\n• Progres ke *${tierInfo.nextTier}*: kurang *${tierInfo.pointsToNextTier.toLocaleString('id-ID')} poin*`
+        : `\n• Anda sudah berada di tier tertinggi (*${tierInfo.tier}*)!`;
+
+      const exp30 = loyaltyData.expRow?.expiring30d ?? 0;
+      const expLine =
+        exp30 > 0 && loyaltyData.expRow?.earliestExpiry
+          ? `\n⚠️ *${exp30.toLocaleString('id-ID')} poin* akan kedaluwarsa mulai ${new Date(
+              loyaltyData.expRow.earliestExpiry,
+            ).toLocaleDateString('id-ID', {
+              day: 'numeric',
+              month: 'short',
+              year: 'numeric',
+              timeZone: 'Asia/Jakarta',
+            })}.`
+          : '';
+
+      const rewardLines = loyaltyData.rewardsList.length
+        ? `\n\n🎁 *Hadiah yang Tersedia:*\n${loyaltyData.rewardsList
+            .map((r) => {
+              const ready = currentPoints >= r.pointsRequired ? '✅' : '🔒';
+              return `${ready} ${r.title} (${r.pointsRequired.toLocaleString('id-ID')} poin)`;
+            })
             .join('\n')}`
         : '';
-      const loyaltyReply = `🌟 *Info Member Loyalty Anda*\n• Tier: *${contact.loyaltyTier || 'Silver'}*\n• Total Poin: *${contact.loyaltyPoints ?? 0} poin*${rewardLines}`;
+
+      const loyaltyReply = `🌟 *Info Member Loyalty Anda*\n• Tier: *${contact.loyaltyTier || tierInfo.tier}* (Pengali ${tierInfo.multiplier}x)\n• Saldo Poin: *${currentPoints.toLocaleString('id-ID')} poin*${nextTierLine}${expLine}${rewardLines}`;
       await this.sendAndSaveBotReply(
         params.tenantId,
         conversation.id,

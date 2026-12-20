@@ -35,7 +35,7 @@ import {
 import { and, asc, desc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { Response } from 'express';
 import { diskStorage } from 'multer';
-import { normalizePhoneE164 } from '@crm/shared';
+import { evaluateLoyaltyTier, normalizePhoneE164 } from '@crm/shared';
 import { CryptoService } from '../../common/crypto.service';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
@@ -49,6 +49,8 @@ import {
   contacts,
   contactSegments,
   conversations,
+  loyaltyRedemptions,
+  loyaltyTransactions,
   messages,
   salesDeals,
   tenants,
@@ -60,6 +62,7 @@ import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard'
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 import { CONTACT_JOBS_DIR, ContactJobsService } from './contact-jobs.service';
+import { LoyaltyService } from './loyalty.service';
 import {
   buildBlacklistTagExistsSql,
   buildNoUserGroupSql,
@@ -429,6 +432,7 @@ export class ContactsController {
     private readonly sysproClient: SysproErpClientService,
     private readonly cryptoService: CryptoService,
     private readonly contactJobsService: ContactJobsService,
+    private readonly loyaltyService: LoyaltyService,
   ) {}
 
   private normalizeIndoPhoneOrThrow(raw: string): string {
@@ -706,6 +710,9 @@ export class ContactsController {
         metadata: { phone: row.phone, name: row.name },
       });
 
+      return row;
+    }).then((row) => {
+      void this.loyaltyService.awardSignupBonusIfEnabled(tenantId, row.id);
       return row;
     });
   }
@@ -1525,6 +1532,8 @@ export class ContactsController {
       let mergedEmail = primary.email;
       let maxLeadScore = primary.leadScore;
       let totalLoyalty = primary.loyaltyPoints;
+      let totalLifetimeLoyalty = Math.max(primary.loyaltyLifetimePoints ?? 0, Math.max(primary.loyaltyPoints ?? 0, 0));
+      let totalSpend = Number(primary.loyaltyTotalSpend ?? 0);
       let mergedPartnerId = primary.erpPartnerId;
       let mergedPartnerCode = primary.erpPartnerCode;
       let mergedSalesCode = primary.erpSalesPersonCode;
@@ -1534,6 +1543,8 @@ export class ContactsController {
         if (!mergedEmail && dup.email) mergedEmail = dup.email;
         if (dup.leadScore > maxLeadScore) maxLeadScore = dup.leadScore;
         totalLoyalty += dup.loyaltyPoints ?? 0;
+        totalLifetimeLoyalty += Math.max(dup.loyaltyLifetimePoints ?? 0, Math.max(dup.loyaltyPoints ?? 0, 0));
+        totalSpend += Number(dup.loyaltyTotalSpend ?? 0);
         if (!mergedPartnerId && dup.erpPartnerId) mergedPartnerId = dup.erpPartnerId;
         if (!mergedPartnerCode && dup.erpPartnerCode) mergedPartnerCode = dup.erpPartnerCode;
         if (!mergedSalesCode && dup.erpSalesPersonCode) mergedSalesCode = dup.erpSalesPersonCode;
@@ -1604,6 +1615,39 @@ export class ContactsController {
           .set({ contactId: primary.id })
           .where(eq(contactNotes.contactId, dup.id));
 
+        if ((dup.loyaltyPoints ?? 0) !== 0) {
+          await tx.insert(loyaltyTransactions).values({
+            tenantId,
+            contactId: dup.id,
+            pointsDelta: -(dup.loyaltyPoints ?? 0),
+            txType: 'merge_transfer',
+            referenceId: primary.id,
+            idempotencyKey: `merge:out:${dup.id}:${primary.id}`,
+            balanceAfter: 0,
+            remainingPoints: 0,
+            source: 'crm',
+            actorUserId: req.user?.sub ?? null,
+            note: `Transfer saldo poin hasil penggabungan ke kontak utama (${canonicalPhone})`,
+          });
+          await tx.insert(loyaltyTransactions).values({
+            tenantId,
+            contactId: primary.id,
+            pointsDelta: dup.loyaltyPoints ?? 0,
+            txType: 'merge_transfer',
+            referenceId: dup.id,
+            idempotencyKey: `merge:in:${dup.id}:${primary.id}`,
+            remainingPoints: Math.max(0, dup.loyaltyPoints ?? 0),
+            source: 'crm',
+            actorUserId: req.user?.sub ?? null,
+            note: `Saldo poin masuk hasil penggabungan dari ${dup.phone}`,
+          });
+        }
+
+        await tx
+          .update(loyaltyRedemptions)
+          .set({ contactId: primary.id, updatedAt: new Date() })
+          .where(eq(loyaltyRedemptions.contactId, dup.id));
+
         // Release unique (tenant_id, phone) slot before updating primary phone
         const archivedPhone = `m_${dup.id.slice(0, 8)}_${dup.phone}`.slice(0, 32);
         await tx
@@ -1619,6 +1663,11 @@ export class ContactsController {
           .where(eq(contacts.id, dup.id));
       }
 
+      const loyaltyCfg = await this.loyaltyService.getOrInitConfigTx(tx, tenantId);
+      const mergedMetric =
+        loyaltyCfg.tierEvaluationMode === 'total_spend' ? totalSpend : totalLifetimeLoyalty;
+      const mergedTier = evaluateLoyaltyTier(mergedMetric, loyaltyCfg.tiers).tier;
+
       const [updatedPrimary] = await tx
         .update(contacts)
         .set({
@@ -1628,6 +1677,9 @@ export class ContactsController {
           tags: mergedTags,
           leadScore: maxLeadScore,
           loyaltyPoints: totalLoyalty,
+          loyaltyLifetimePoints: totalLifetimeLoyalty,
+          loyaltyTotalSpend: totalSpend,
+          loyaltyTier: mergedTier,
           optInBroadcast: mergedOptIn,
           optOutAt: optOutSourceRow?.optOutAt ?? (!mergedOptIn ? new Date() : null),
           optOutReason: optOutSourceRow?.optOutReason ?? (!mergedOptIn ? 'Digabungkan dari kontak Opt-Out' : null),

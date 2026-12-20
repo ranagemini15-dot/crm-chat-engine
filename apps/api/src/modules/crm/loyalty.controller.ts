@@ -4,32 +4,94 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   NotFoundException,
   Param,
+  Patch,
   Post,
+  Put,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
-import { contacts, loyaltyRewards, loyaltyTransactions } from '../../database/schema';
+import { loyaltyRewards } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { LoyaltyService } from './loyalty.service';
 
-const rewardSchema = z.object({
+const rewardCreateSchema = z.object({
   title: z.string().min(2).max(150),
   description: z.string().max(500).optional(),
+  rewardType: z.enum(['voucher_discount', 'free_shipping', 'product', 'custom']).default('voucher_discount'),
+  discountType: z.enum(['fixed', 'percent']).optional().nullable(),
+  discountValue: z.number().int().min(0).optional().nullable(),
+  minOrderAmount: z.number().int().min(0).default(0),
+  minTier: z.string().min(2).max(32).default('Silver'),
+  maxPerContact: z.number().int().min(1).optional().nullable(),
+  validDays: z.number().int().min(1).max(3650).default(30),
+  productId: z.string().uuid().optional().nullable(),
+  autoGenerateVoucher: z.boolean().default(true),
   pointsRequired: z.number().int().min(1),
-  voucherCode: z.string().max(60).optional(),
+  voucherCode: z.string().max(60).optional().nullable(),
   stockQty: z.number().int().min(0).default(100),
+  isActive: z.boolean().default(true),
 });
 
-function computeTier(points: number): string {
-  if (points >= 2000) return 'Platinum';
-  if (points >= 500) return 'Gold';
-  return 'Silver';
-}
+const rewardUpdateSchema = rewardCreateSchema.partial();
+
+const tierRuleSchema = z.object({
+  code: z.string().min(1).max(32),
+  label: z.string().min(1).max(50),
+  minThreshold: z.number().int().min(0),
+  multiplier: z.number().min(0.1).max(10),
+});
+
+const configUpdateSchema = z.object({
+  isEnabled: z.boolean().optional(),
+  currencyPerPoint: z.number().int().min(100).max(100_000_000).optional(),
+  pointsPerUnit: z.number().int().min(1).max(10_000).optional(),
+  minOrderAmountForPoints: z.number().int().min(0).optional(),
+  signupBonusPoints: z.number().int().min(0).max(1_000_000).optional(),
+  birthdayBonusPoints: z.number().int().min(0).max(1_000_000).optional(),
+  interactionBonusPoints: z.number().int().min(0).max(1_000_000).optional(),
+  pointExpiryDays: z.number().int().min(0).max(3650).nullable().optional(),
+  tierEvaluationMode: z.enum(['lifetime_points', 'total_spend']).optional(),
+  tiers: z.array(tierRuleSchema).min(1).max(10).optional(),
+  notifyOnEarn: z.boolean().optional(),
+  notifyOnTierUp: z.boolean().optional(),
+  notifyOnRedeem: z.boolean().optional(),
+  notifyExpiryWarningDays: z.array(z.number().int().min(1).max(90)).max(5).optional(),
+  notifyDailyLimitPerContact: z.number().int().min(1).max(20).optional(),
+  erpAutoSyncSalesOrders: z.boolean().optional(),
+  erpSyncIntervalMinutes: z.number().int().min(15).max(1440).optional(),
+  erpSyncLookbackDays: z.number().int().min(1).max(90).optional(),
+  externalWebhookEnabled: z.boolean().optional(),
+  externalWebhookUrl: z.string().max(500).nullable().optional(),
+  webhookSecret: z.string().max(255).nullable().optional(),
+  clearWebhookSecret: z.boolean().optional(),
+});
+
+const adjustSchema = z.object({
+  contactId: z.string().uuid(),
+  pointsDelta: z.number().int().refine((v) => v !== 0, 'pointsDelta tidak boleh 0.'),
+  note: z.string().max(500).optional(),
+  idempotencyKey: z.string().max(160).optional(),
+  countTowardsTier: z.boolean().optional(),
+});
+
+const redeemSchema = z.object({
+  contactId: z.string().uuid(),
+  rewardId: z.string().uuid(),
+  note: z.string().max(500).optional(),
+  idempotencyKey: z.string().max(160).optional(),
+});
+
+const redemptionStatusSchema = z.object({
+  status: z.enum(['issued', 'used', 'fulfilled', 'cancelled', 'expired']),
+});
 
 @Controller('loyalty')
 @UseGuards(JwtAuthGuard)
@@ -37,64 +99,110 @@ export class LoyaltyController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
+    private readonly loyaltyService: LoyaltyService,
   ) {}
 
   @Get('summary')
   async getSummary(@Req() req: AuthenticatedRequest) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
-      const members = await tx
-        .select({
-          id: contacts.id,
-          name: contacts.name,
-          phone: contacts.phone,
-          loyaltyPoints: contacts.loyaltyPoints,
-          loyaltyTier: contacts.loyaltyTier,
-        })
-        .from(contacts)
-        .orderBy(desc(contacts.loyaltyPoints))
-        .limit(50);
+    return this.loyaltyService.getSummary(req.tenantId!);
+  }
 
-      const rewards = await tx
-        .select()
-        .from(loyaltyRewards)
-        .where(isNull(loyaltyRewards.deletedAt))
-        .orderBy(loyaltyRewards.pointsRequired);
+  @Get('config')
+  async getConfig(@Req() req: AuthenticatedRequest) {
+    return this.loyaltyService.getProgramConfig(req.tenantId!);
+  }
 
-      const transactions = await tx
-        .select({
-          id: loyaltyTransactions.id,
-          pointsDelta: loyaltyTransactions.pointsDelta,
-          txType: loyaltyTransactions.txType,
-          note: loyaltyTransactions.note,
-          createdAt: loyaltyTransactions.createdAt,
-          contactName: contacts.name,
-          contactPhone: contacts.phone,
-        })
-        .from(loyaltyTransactions)
-        .leftJoin(contacts, eq(loyaltyTransactions.contactId, contacts.id))
-        .orderBy(desc(loyaltyTransactions.createdAt))
-        .limit(50);
+  @Put('config')
+  async updateConfig(@Req() req: AuthenticatedRequest, @Body() body: unknown) {
+    const parsed = configUpdateSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    return this.loyaltyService.updateProgramConfig(
+      req.tenantId!,
+      { userId: req.user?.sub, email: req.user?.email },
+      parsed.data,
+    );
+  }
 
-      const [tierCounts] = await tx
-        .select({
-          silver: sql<number>`count(*) filter (where loyalty_tier = 'Silver')::int`,
-          gold: sql<number>`count(*) filter (where loyalty_tier = 'Gold')::int`,
-          platinum: sql<number>`count(*) filter (where loyalty_tier = 'Platinum')::int`,
-        })
-        .from(contacts);
-
-      return {
-        tierCounts: tierCounts ?? { silver: 0, gold: 0, platinum: 0 },
-        members,
-        rewards,
-        transactions,
-      };
+  @Get('members')
+  async listMembers(
+    @Req() req: AuthenticatedRequest,
+    @Query('search') search?: string,
+    @Query('tier') tier?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.loyaltyService.listMembers(req.tenantId!, {
+      search,
+      tier,
+      cursor,
+      limit: limit ? Number(limit) : undefined,
     });
+  }
+
+  @Get('transactions')
+  async listTransactions(
+    @Req() req: AuthenticatedRequest,
+    @Query('contactId') contactId?: string,
+    @Query('txType') txType?: string,
+    @Query('source') source?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.loyaltyService.listTransactions(req.tenantId!, {
+      contactId,
+      txType,
+      source,
+      cursor,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  @Get('redemptions')
+  async listRedemptions(
+    @Req() req: AuthenticatedRequest,
+    @Query('contactId') contactId?: string,
+    @Query('status') status?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.loyaltyService.listRedemptions(req.tenantId!, {
+      contactId,
+      status,
+      cursor,
+      limit: limit ? Number(limit) : undefined,
+    });
+  }
+
+  @Patch('redemptions/:id')
+  async updateRedemptionStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = redemptionStatusSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    return this.loyaltyService.updateRedemptionStatus(req.tenantId!, id, parsed.data.status);
+  }
+
+  @Get('contacts/:contactId')
+  async getContactLoyaltyProfile(
+    @Req() req: AuthenticatedRequest,
+    @Param('contactId') contactId: string,
+  ) {
+    return this.loyaltyService.getContactLoyaltyProfile(req.tenantId!, contactId);
+  }
+
+  @Post('contacts/:contactId/reconcile')
+  async reconcileContact(
+    @Req() req: AuthenticatedRequest,
+    @Param('contactId') contactId: string,
+  ) {
+    return this.loyaltyService.reconcileContactBalance(req.tenantId!, contactId);
   }
 
   @Post('rewards')
   async createReward(@Req() req: AuthenticatedRequest, @Body() body: unknown) {
-    const parsed = rewardSchema.safeParse(body);
+    const parsed = rewardCreateSchema.safeParse(body);
     if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
     const d = parsed.data;
     return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
@@ -104,12 +212,71 @@ export class LoyaltyController {
           tenantId: req.tenantId!,
           title: d.title.trim(),
           description: d.description?.trim() || null,
+          rewardType: d.rewardType,
+          discountType: d.discountType ?? null,
+          discountValue: d.discountValue ?? null,
+          minOrderAmount: d.minOrderAmount,
+          minTier: d.minTier,
+          maxPerContact: d.maxPerContact ?? null,
+          validDays: d.validDays,
+          productId: d.productId ?? null,
+          autoGenerateVoucher: d.autoGenerateVoucher,
           pointsRequired: d.pointsRequired,
           voucherCode: d.voucherCode?.trim() || null,
           stockQty: d.stockQty,
+          isActive: d.isActive,
         })
         .returning();
+
+      await this.auditLogService.log(tx, {
+        tenantId: req.tenantId!,
+        actorUserId: req.user?.sub,
+        actorEmail: req.user?.email,
+        action: 'loyalty_reward.created',
+        targetType: 'loyalty_reward',
+        targetId: created.id,
+        metadata: { title: created.title, pointsRequired: created.pointsRequired },
+      });
+
       return created;
+    });
+  }
+
+  @Patch('rewards/:id')
+  async updateReward(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const parsed = rewardUpdateSchema.safeParse(body);
+    if (!parsed.success) throw new BadRequestException(parsed.error.flatten());
+    const d = parsed.data;
+    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [updated] = await tx
+        .update(loyaltyRewards)
+        .set({
+          ...(d.title !== undefined ? { title: d.title.trim() } : {}),
+          ...(d.description !== undefined ? { description: d.description?.trim() || null } : {}),
+          ...(d.rewardType !== undefined ? { rewardType: d.rewardType } : {}),
+          ...(d.discountType !== undefined ? { discountType: d.discountType ?? null } : {}),
+          ...(d.discountValue !== undefined ? { discountValue: d.discountValue ?? null } : {}),
+          ...(d.minOrderAmount !== undefined ? { minOrderAmount: d.minOrderAmount } : {}),
+          ...(d.minTier !== undefined ? { minTier: d.minTier } : {}),
+          ...(d.maxPerContact !== undefined ? { maxPerContact: d.maxPerContact ?? null } : {}),
+          ...(d.validDays !== undefined ? { validDays: d.validDays } : {}),
+          ...(d.productId !== undefined ? { productId: d.productId ?? null } : {}),
+          ...(d.autoGenerateVoucher !== undefined ? { autoGenerateVoucher: d.autoGenerateVoucher } : {}),
+          ...(d.pointsRequired !== undefined ? { pointsRequired: d.pointsRequired } : {}),
+          ...(d.voucherCode !== undefined ? { voucherCode: d.voucherCode?.trim() || null } : {}),
+          ...(d.stockQty !== undefined ? { stockQty: d.stockQty } : {}),
+          ...(d.isActive !== undefined ? { isActive: d.isActive } : {}),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(loyaltyRewards.id, id), isNull(loyaltyRewards.deletedAt)))
+        .returning();
+
+      if (!updated) throw new NotFoundException('Reward tidak ditemukan.');
+      return updated;
     });
   }
 
@@ -145,105 +312,61 @@ export class LoyaltyController {
   @Post('adjust')
   async adjustPoints(
     @Req() req: AuthenticatedRequest,
-    @Body() body: { contactId: string; pointsDelta: number; note?: string },
+    @Headers('idempotency-key') headerIdempotencyKey: string | undefined,
+    @Body() body: unknown,
   ) {
-    if (!body?.contactId || !Number.isInteger(body.pointsDelta) || body.pointsDelta === 0) {
-      throw new BadRequestException('contactId dan pointsDelta (bilangan bulat) wajib diisi.');
+    const parsed = adjustSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException('contactId (UUID) dan pointsDelta (bilangan bulat selain 0) wajib diisi.');
     }
-    const tenantId = req.tenantId!;
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [contact] = await tx
-        .select({ id: contacts.id, loyaltyPoints: contacts.loyaltyPoints })
-        .from(contacts)
-        .where(eq(contacts.id, body.contactId))
-        .limit(1);
-      if (!contact) throw new NotFoundException('Kontak tidak ditemukan.');
-
-      const nextPoints = Math.max(0, (contact.loyaltyPoints ?? 0) + body.pointsDelta);
-      const nextTier = computeTier(nextPoints);
-
-      const [updated] = await tx
-        .update(contacts)
-        .set({
-          loyaltyPoints: nextPoints,
-          loyaltyTier: nextTier,
-          updatedAt: new Date(),
-        })
-        .where(eq(contacts.id, contact.id))
-        .returning();
-
-      await tx.insert(loyaltyTransactions).values({
-        tenantId,
-        contactId: contact.id,
-        pointsDelta: body.pointsDelta,
-        txType: 'manual_adjust',
-        note: body.note?.trim() || 'Penyesuaian poin manual oleh Admin',
-      });
-
-      return updated;
-    });
+    const idempotencyKey = headerIdempotencyKey?.trim() || parsed.data.idempotencyKey?.trim() || null;
+    return this.loyaltyService.adjustPoints(
+      req.tenantId!,
+      { userId: req.user?.sub, email: req.user?.email },
+      {
+        contactId: parsed.data.contactId,
+        pointsDelta: parsed.data.pointsDelta,
+        note: parsed.data.note,
+        idempotencyKey,
+        countTowardsTier: parsed.data.countTowardsTier,
+        source: 'crm',
+      },
+    );
   }
 
   @Post('redeem')
   async redeemReward(
     @Req() req: AuthenticatedRequest,
-    @Body() body: { contactId: string; rewardId: string },
+    @Headers('idempotency-key') headerIdempotencyKey: string | undefined,
+    @Body() body: unknown,
   ) {
-    if (!body?.contactId || !body?.rewardId) {
-      throw new BadRequestException('contactId dan rewardId wajib diisi.');
+    const parsed = redeemSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException('contactId dan rewardId (UUID) wajib diisi.');
     }
-    const tenantId = req.tenantId!;
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const [contact] = await tx
-        .select({ id: contacts.id, loyaltyPoints: contacts.loyaltyPoints })
-        .from(contacts)
-        .where(eq(contacts.id, body.contactId))
-        .limit(1);
-      if (!contact) throw new NotFoundException('Kontak tidak ditemukan.');
-
-      const [reward] = await tx
-        .select()
-        .from(loyaltyRewards)
-        .where(eq(loyaltyRewards.id, body.rewardId))
-        .limit(1);
-      if (!reward || !reward.isActive) throw new NotFoundException('Reward tidak ditemukan.');
-      if (reward.stockQty <= 0) throw new BadRequestException('Stok reward sudah habis.');
-      if ((contact.loyaltyPoints ?? 0) < reward.pointsRequired) {
-        throw new BadRequestException('Poin pelanggan belum mencukupi untuk menukar reward ini.');
-      }
-
-      const nextPoints = (contact.loyaltyPoints ?? 0) - reward.pointsRequired;
-      const nextTier = computeTier(nextPoints);
-
-      await tx
-        .update(contacts)
-        .set({
-          loyaltyPoints: nextPoints,
-          loyaltyTier: nextTier,
-          updatedAt: new Date(),
-        })
-        .where(eq(contacts.id, contact.id));
-
-      await tx
-        .update(loyaltyRewards)
-        .set({ stockQty: reward.stockQty - 1, updatedAt: new Date() })
-        .where(eq(loyaltyRewards.id, reward.id));
-
-      await tx.insert(loyaltyTransactions).values({
-        tenantId,
-        contactId: contact.id,
-        pointsDelta: -reward.pointsRequired,
-        txType: 'redeem_reward',
-        referenceId: reward.id,
-        note: `Tukar reward: ${reward.title}`,
-      });
-
-      return {
-        ok: true,
-        remainingPoints: nextPoints,
-        tier: nextTier,
-        voucherCode: reward.voucherCode,
-      };
+    const idempotencyKey = headerIdempotencyKey?.trim() || parsed.data.idempotencyKey?.trim() || null;
+    return this.loyaltyService.redeemReward(req.tenantId!, {
+      contactId: parsed.data.contactId,
+      rewardId: parsed.data.rewardId,
+      note: parsed.data.note,
+      idempotencyKey,
+      source: 'crm',
+      actorUserId: req.user?.sub ?? null,
     });
+  }
+
+  @Post('sync/syspro')
+  async triggerSysproSync(@Req() req: AuthenticatedRequest) {
+    return this.loyaltyService.enqueueSysproSalesOrderSync(req.tenantId!, req.user?.sub);
+  }
+
+  @Post('sync/test-webhook')
+  async testWebhook(@Req() req: AuthenticatedRequest) {
+    return this.loyaltyService.testOutboundWebhook(req.tenantId!);
+  }
+
+  @Get('sync/logs')
+  async listSyncLogs(@Req() req: AuthenticatedRequest, @Query('limit') limit?: string) {
+    return this.loyaltyService.listSyncLogs(req.tenantId!, limit ? Number(limit) : 30);
   }
 }

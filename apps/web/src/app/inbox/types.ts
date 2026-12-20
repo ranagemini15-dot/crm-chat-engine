@@ -62,6 +62,10 @@ export interface ConversationItem {
   contactMetadata?: ContactMetadata;
   leadScore: number;
   optInBroadcast: boolean;
+  loyaltyPoints?: number;
+  loyaltyTier?: string;
+  loyaltyLifetimePoints?: number;
+  loyaltyTotalSpend?: number;
   followUpStatus?: string;
   followUpDueAt?: string | null;
   snoozedUntil?: string | null;

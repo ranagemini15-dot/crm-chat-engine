@@ -7,6 +7,6 @@ import { TransactionalWorker } from './transactional.worker';
 @Module({
   controllers: [ExternalApiController],
   providers: [ExternalApiService, NumberKeyAuthGuard, TransactionalWorker],
-  exports: [ExternalApiService],
+  exports: [ExternalApiService, NumberKeyAuthGuard],
 })
 export class ExternalApiModule {}

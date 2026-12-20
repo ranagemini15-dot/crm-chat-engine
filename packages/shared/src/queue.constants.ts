@@ -9,3 +9,4 @@ export const QUEUE_PARTNER_OFFER_SYNC = 'partner-offer-sync';
 export const QUEUE_CONTACT_JOBS = 'contact-jobs';
 export const QUEUE_CTWA_CAPI = 'ctwa-capi';
 export const QUEUE_COMMERCE_JOBS = 'commerce-jobs';
+export const QUEUE_LOYALTY_JOBS = 'loyalty-jobs';

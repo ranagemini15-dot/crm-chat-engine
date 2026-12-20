@@ -145,7 +145,12 @@ export const contacts = pgTable('contacts', {
   firstTouchAttribution: jsonb('first_touch_attribution').$type<Record<string, unknown> | null>(),
   lastTouchAttribution: jsonb('last_touch_attribution').$type<Record<string, unknown> | null>(),
   loyaltyPoints: integer('loyalty_points').notNull().default(0),
+  loyaltyLifetimePoints: integer('loyalty_lifetime_points').notNull().default(0),
+  loyaltyTotalSpend: bigint('loyalty_total_spend', { mode: 'number' }).notNull().default(0),
   loyaltyTier: varchar('loyalty_tier', { length: 32 }).notNull().default('Silver'),
+  loyaltyTierUpdatedAt: timestamp('loyalty_tier_updated_at', { withTimezone: true }),
+  birthDate: date('birth_date'),
+  externalMemberId: varchar('external_member_id', { length: 120 }),
   erpPartnerId: integer('erp_partner_id'),
   erpPartnerCode: varchar('erp_partner_code', { length: 64 }),
   erpSalesPersonCode: varchar('erp_sales_person_code', { length: 64 }),
@@ -785,6 +790,15 @@ export const loyaltyRewards = pgTable('loyalty_rewards', {
     .references(() => tenants.id, { onDelete: 'cascade' }),
   title: varchar('title', { length: 150 }).notNull(),
   description: text('description'),
+  rewardType: varchar('reward_type', { length: 32 }).notNull().default('voucher_discount'),
+  discountType: varchar('discount_type', { length: 16 }),
+  discountValue: bigint('discount_value', { mode: 'number' }),
+  minOrderAmount: bigint('min_order_amount', { mode: 'number' }).notNull().default(0),
+  minTier: varchar('min_tier', { length: 32 }).notNull().default('Silver'),
+  maxPerContact: integer('max_per_contact'),
+  validDays: integer('valid_days').notNull().default(30),
+  productId: uuid('product_id').references(() => commerceProducts.id, { onDelete: 'set null' }),
+  autoGenerateVoucher: boolean('auto_generate_voucher').notNull().default(true),
   pointsRequired: integer('points_required').notNull().default(100),
   voucherCode: varchar('voucher_code', { length: 60 }),
   stockQty: integer('stock_qty').notNull().default(100),
@@ -806,7 +820,112 @@ export const loyaltyTransactions = pgTable('loyalty_transactions', {
   pointsDelta: integer('points_delta').notNull(),
   txType: varchar('tx_type', { length: 32 }).notNull(),
   referenceId: uuid('reference_id'),
+  idempotencyKey: varchar('idempotency_key', { length: 160 }),
+  balanceAfter: integer('balance_after'),
+  remainingPoints: integer('remaining_points').notNull().default(0),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  expiredAt: timestamp('expired_at', { withTimezone: true }),
+  expiryWarned7dAt: timestamp('expiry_warned_7d_at', { withTimezone: true }),
+  expiryWarned3dAt: timestamp('expiry_warned_3d_at', { withTimezone: true }),
+  source: varchar('source', { length: 32 }).notNull().default('crm'),
+  externalReference: varchar('external_reference', { length: 120 }),
+  actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   note: text('note'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const loyaltyProgramConfigs = pgTable('loyalty_program_configs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  isEnabled: boolean('is_enabled').notNull().default(true),
+  currencyPerPoint: integer('currency_per_point').notNull().default(10000),
+  pointsPerUnit: integer('points_per_unit').notNull().default(1),
+  minOrderAmountForPoints: bigint('min_order_amount_for_points', { mode: 'number' })
+    .notNull()
+    .default(0),
+  signupBonusPoints: integer('signup_bonus_points').notNull().default(0),
+  birthdayBonusPoints: integer('birthday_bonus_points').notNull().default(0),
+  interactionBonusPoints: integer('interaction_bonus_points').notNull().default(0),
+  pointExpiryDays: integer('point_expiry_days').default(365),
+  tierEvaluationMode: varchar('tier_evaluation_mode', { length: 24 })
+    .notNull()
+    .default('lifetime_points'),
+  tiers: jsonb('tiers')
+    .$type<Array<{ code: string; label: string; minThreshold: number; multiplier: number }>>()
+    .notNull()
+    .default([
+      { code: 'Silver', label: 'Silver', minThreshold: 0, multiplier: 1 },
+      { code: 'Gold', label: 'Gold', minThreshold: 500, multiplier: 1.25 },
+      { code: 'Platinum', label: 'Platinum', minThreshold: 2000, multiplier: 1.5 },
+    ]),
+  notifyOnEarn: boolean('notify_on_earn').notNull().default(true),
+  notifyOnTierUp: boolean('notify_on_tier_up').notNull().default(true),
+  notifyOnRedeem: boolean('notify_on_redeem').notNull().default(true),
+  notifyExpiryWarningDays: jsonb('notify_expiry_warning_days')
+    .$type<number[]>()
+    .notNull()
+    .default([7, 3]),
+  notifyDailyLimitPerContact: integer('notify_daily_limit_per_contact').notNull().default(3),
+  erpAutoSyncSalesOrders: boolean('erp_auto_sync_sales_orders').notNull().default(false),
+  erpSyncIntervalMinutes: integer('erp_sync_interval_minutes').notNull().default(60),
+  erpSyncLookbackDays: integer('erp_sync_lookback_days').notNull().default(7),
+  erpLastSyncAt: timestamp('erp_last_sync_at', { withTimezone: true }),
+  erpLastSyncSummary: jsonb('erp_last_sync_summary').$type<Record<string, unknown> | null>(),
+  externalWebhookEnabled: boolean('external_webhook_enabled').notNull().default(false),
+  externalWebhookUrl: text('external_webhook_url'),
+  encryptedWebhookSecret: text('encrypted_webhook_secret'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const loyaltyRedemptions = pgTable('loyalty_redemptions', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  contactId: uuid('contact_id')
+    .notNull()
+    .references(() => contacts.id, { onDelete: 'cascade' }),
+  rewardId: uuid('reward_id').references(() => loyaltyRewards.id, { onDelete: 'set null' }),
+  transactionId: uuid('transaction_id').references(() => loyaltyTransactions.id, {
+    onDelete: 'set null',
+  }),
+  idempotencyKey: varchar('idempotency_key', { length: 160 }),
+  pointsSpent: integer('points_spent').notNull(),
+  rewardTitle: varchar('reward_title', { length: 150 }).notNull(),
+  rewardType: varchar('reward_type', { length: 32 }).notNull().default('voucher_discount'),
+  voucherCode: varchar('voucher_code', { length: 80 }),
+  commerceVoucherId: uuid('commerce_voucher_id').references(() => commerceVouchers.id, {
+    onDelete: 'set null',
+  }),
+  status: varchar('status', { length: 24 }).notNull().default('issued'),
+  source: varchar('source', { length: 32 }).notNull().default('crm'),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  fulfilledAt: timestamp('fulfilled_at', { withTimezone: true }),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const loyaltySyncLogs = pgTable('loyalty_sync_logs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  direction: varchar('direction', { length: 16 }).notNull(),
+  systemType: varchar('system_type', { length: 32 }).notNull(),
+  eventType: varchar('event_type', { length: 48 }).notNull(),
+  contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  referenceCode: varchar('reference_code', { length: 120 }),
+  idempotencyKey: varchar('idempotency_key', { length: 160 }),
+  status: varchar('status', { length: 24 }).notNull().default('success'),
+  httpStatus: integer('http_status'),
+  errorMessage: text('error_message'),
+  payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

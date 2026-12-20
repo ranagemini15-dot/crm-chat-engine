@@ -36,12 +36,12 @@ import {
   contacts,
   ctwaCampaigns,
   ctwaEvents,
-  loyaltyTransactions,
   tenants,
 } from '../../database/schema';
 import { SysproErpClientService } from '../ai-advisor/syspro-erp-client.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { CtwaCapiService } from './ctwa-capi.service';
+import { LoyaltyService, type PostCommitEvent } from './loyalty.service';
 
 export interface CommerceJobQueuePayload {
   tenantId: string;
@@ -168,12 +168,6 @@ export function verifyStripeSignature(params: {
   return signatures.some((sig) => safeEqualHexOrStr(expected, sig));
 }
 
-function computeTier(points: number): string {
-  if (points >= 2000) return 'Platinum';
-  if (points >= 500) return 'Gold';
-  return 'Silver';
-}
-
 function maskSecret(plaintext: string): string {
   if (!plaintext) return '';
   if (plaintext.length <= 8) return '••••••••';
@@ -193,6 +187,7 @@ export class CommerceService implements OnModuleDestroy {
     private readonly channelRouter: ChannelRouterService,
     private readonly logger: PinoLogger,
     @Optional() private readonly ctwaCapiService?: CtwaCapiService,
+    @Optional() private readonly loyaltyService?: LoyaltyService,
   ) {
     this.logger.setContext(CommerceService.name);
     this.commerceQueue = new Queue<CommerceJobQueuePayload>(QUEUE_COMMERCE_JOBS, {
@@ -553,7 +548,6 @@ export class CommerceService implements OnModuleDestroy {
         .returning();
 
       const isPaid = input.paymentStatus === 'paid';
-      const pointsEarned = isPaid ? Math.floor(quote.totalAmount / 10000) : 0;
       const orderCode = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
       const expiresAt = isPaid
         ? null
@@ -585,7 +579,7 @@ export class CommerceService implements OnModuleDestroy {
           totalAmount: quote.totalAmount,
           voucherCode: quote.voucherApplied ? quote.voucherCode : null,
           currency: 'IDR',
-          pointsEarned,
+          pointsEarned: 0,
           paymentStatus: input.paymentStatus ?? 'unpaid',
           paymentUrl: input.paymentUrl?.trim() || null,
           paidAt: isPaid ? new Date() : null,
@@ -595,25 +589,30 @@ export class CommerceService implements OnModuleDestroy {
         })
         .returning();
 
-      if (pointsEarned > 0) {
-        const nextPoints = (contact.loyaltyPoints ?? 0) + pointsEarned;
-        await tx
-          .update(contacts)
-          .set({
-            loyaltyPoints: nextPoints,
-            loyaltyTier: computeTier(nextPoints),
-            updatedAt: new Date(),
-          })
-          .where(eq(contacts.id, contact.id));
+      let finalOrder = order;
+      let loyaltyEvents: PostCommitEvent[] = [];
 
-        await tx.insert(loyaltyTransactions).values({
-          tenantId,
+      if (isPaid && this.loyaltyService) {
+        const earned = await this.loyaltyService.earnPointsInTx(tx, tenantId, {
           contactId: contact.id,
-          pointsDelta: pointsEarned,
+          orderAmount: Number(order.totalAmount),
           txType: 'earn_order',
+          source: 'commerce',
+          idempotencyKey: `order:earn:${order.id}`,
           referenceId: order.id,
+          externalReference: order.orderCode,
+          actorUserId: actor.userId ?? null,
           note: `Poin dari pesanan ${orderCode}`,
         });
+        loyaltyEvents = earned.events;
+        if (earned.pointsDelta > 0) {
+          const [updatedOrder] = await tx
+            .update(commerceOrders)
+            .set({ pointsEarned: earned.pointsDelta, updatedAt: new Date() })
+            .where(eq(commerceOrders.id, order.id))
+            .returning();
+          if (updatedOrder) finalOrder = updatedOrder;
+        }
       }
 
       await this.auditLogService.log(tx, {
@@ -622,17 +621,22 @@ export class CommerceService implements OnModuleDestroy {
         actorEmail: actor.email,
         action: 'commerce_order.created',
         targetType: 'commerce_order',
-        targetId: order.id,
+        targetId: finalOrder.id,
         metadata: {
           orderCode,
-          totalAmount: order.totalAmount,
-          paymentStatus: order.paymentStatus,
-          voucherCode: order.voucherCode,
+          totalAmount: finalOrder.totalAmount,
+          paymentStatus: finalOrder.paymentStatus,
+          voucherCode: finalOrder.voucherCode,
+          pointsEarned: finalOrder.pointsEarned,
         },
       });
 
-      return { order, autoNotifyWa };
+      return { order: finalOrder, autoNotifyWa, loyaltyEvents };
     });
+
+    if (result.loyaltyEvents.length > 0 && this.loyaltyService) {
+      void this.loyaltyService.dispatchPostCommitEvents(tenantId, result.loyaltyEvents);
+    }
 
     if (result.order.paymentStatus === 'paid') {
       void this.triggerCtwaPurchaseFromOrder(tenantId, result.order);
@@ -671,11 +675,26 @@ export class CommerceService implements OnModuleDestroy {
 
       if (!existing) throw new NotFoundException('Pesanan tidak ditemukan.');
       if (existing.paymentStatus === 'paid') {
-        return { updated: existing, newlyPaid: false };
+        return { updated: existing, newlyPaid: false, loyaltyEvents: [] as PostCommitEvent[] };
       }
 
-      const pointsToAward =
-        existing.pointsEarned === 0 ? Math.floor(Number(existing.totalAmount) / 10000) : 0;
+      let loyaltyEvents: PostCommitEvent[] = [];
+      let awardedPoints = 0;
+
+      if (existing.pointsEarned === 0 && existing.contactId && this.loyaltyService) {
+        const earned = await this.loyaltyService.earnPointsInTx(tx, tenantId, {
+          contactId: existing.contactId,
+          orderAmount: Number(existing.totalAmount),
+          txType: 'earn_order',
+          source: 'commerce',
+          idempotencyKey: `order:earn:${existing.id}`,
+          referenceId: existing.id,
+          externalReference: existing.orderCode,
+          note: `Pelunasan pesanan ${existing.orderCode}`,
+        });
+        awardedPoints = earned.pointsDelta;
+        loyaltyEvents = earned.events;
+      }
 
       const [updated] = await tx
         .update(commerceOrders)
@@ -687,40 +706,18 @@ export class CommerceService implements OnModuleDestroy {
           paymentProvider: opts?.paymentProvider ?? existing.paymentProvider,
           paymentExternalId: opts?.paymentExternalId ?? existing.paymentExternalId,
           paidAt: new Date(),
-          pointsEarned: existing.pointsEarned + pointsToAward,
+          pointsEarned: existing.pointsEarned + awardedPoints,
           updatedAt: new Date(),
         })
         .where(eq(commerceOrders.id, orderId))
         .returning();
 
-      if (pointsToAward > 0 && existing.contactId) {
-        const [c] = await tx
-          .select({ loyaltyPoints: contacts.loyaltyPoints })
-          .from(contacts)
-          .where(eq(contacts.id, existing.contactId))
-          .limit(1);
-        const nextPoints = (c?.loyaltyPoints ?? 0) + pointsToAward;
-        await tx
-          .update(contacts)
-          .set({
-            loyaltyPoints: nextPoints,
-            loyaltyTier: computeTier(nextPoints),
-            updatedAt: new Date(),
-          })
-          .where(eq(contacts.id, existing.contactId));
-
-        await tx.insert(loyaltyTransactions).values({
-          tenantId,
-          contactId: existing.contactId,
-          pointsDelta: pointsToAward,
-          txType: 'earn_order',
-          referenceId: existing.id,
-          note: `Pelunasan pesanan ${existing.orderCode}`,
-        });
-      }
-
-      return { updated, newlyPaid: true };
+      return { updated, newlyPaid: true, loyaltyEvents };
     });
+
+    if (outcome.loyaltyEvents.length > 0 && this.loyaltyService) {
+      void this.loyaltyService.dispatchPostCommitEvents(tenantId, outcome.loyaltyEvents);
+    }
 
     if (outcome.newlyPaid) {
       void this.triggerCtwaPurchaseFromOrder(tenantId, outcome.updated);

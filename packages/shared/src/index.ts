@@ -4,3 +4,4 @@ export * from './queue.constants';
 export * from './phone.util';
 export * from './ctwa.util';
 export * from './commerce.util';
+export * from './loyalty.util';
