@@ -2,8 +2,10 @@ import { randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+  BadGatewayException,
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -19,8 +21,8 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { IsIn, IsOptional, IsString } from 'class-validator';
-import { asc, desc, eq } from 'drizzle-orm';
+import { IsArray, IsIn, IsOptional, IsString } from 'class-validator';
+import { and, asc, desc, eq, gt, ilike, or, sql, type SQL } from 'drizzle-orm';
 import type { Response } from 'express';
 import { ActiveHandler, MessageDirection, RoutingPurpose } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
@@ -39,11 +41,174 @@ import { HandoverService } from '../ai-bots/handover.service';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { EmbeddingService } from '../knowledge/embedding.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
+import { RedisService } from '../redis/redis.service';
 import { InboxGateway } from './inbox.gateway';
+
+type MediaCategory = 'image' | 'audio' | 'document';
+
+const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const AUDIO_MIMES = new Set([
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/webm',
+  'audio/wav',
+  'audio/aac',
+]);
+const DOCUMENT_MIMES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/csv',
+  'text/plain',
+]);
+
+const MEDIA_SIZE_LIMITS: Record<MediaCategory, number> = {
+  image: 5 * 1024 * 1024,
+  audio: 10 * 1024 * 1024,
+  document: 15 * 1024 * 1024,
+};
+
+const IDEM_TTL_SEC = 600;
+const IDEM_PENDING_TTL_SEC = 30;
+const TEAM_PREFIX = 'team:';
+
+interface CursorPayload {
+  ts: string;
+  id: string;
+}
+
+function encodeCursor(ts: Date | string | null, id: string): string | null {
+  if (!ts) return null;
+  const iso = ts instanceof Date ? ts.toISOString() : new Date(ts).toISOString();
+  if (Number.isNaN(Date.parse(iso))) return null;
+  return Buffer.from(JSON.stringify({ ts: iso, id }), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw?: string): CursorPayload | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Partial<CursorPayload>;
+    if (!parsed.ts || !parsed.id) return null;
+    if (Number.isNaN(Date.parse(parsed.ts))) return null;
+    if (!/^[0-9a-f-]{36}$/i.test(parsed.id)) return null;
+    return { ts: parsed.ts, id: parsed.id };
+  } catch {
+    return null;
+  }
+}
+
+function parseTeamFromSubject(subject?: string | null): string | null {
+  if (!subject) return null;
+  if (subject.startsWith(TEAM_PREFIX)) {
+    const name = subject.slice(TEAM_PREFIX.length).trim();
+    return name || null;
+  }
+  return null;
+}
+
+function formatTeamSubject(team?: string | null): string | null {
+  const clean = team?.trim();
+  if (!clean) return null;
+  return `${TEAM_PREFIX}${clean.slice(0, 120)}`;
+}
+
+function normalizeMime(mime: string): string {
+  return mime.split(';')[0].trim().toLowerCase();
+}
+
+function classifyMediaMime(rawMime: string): MediaCategory | null {
+  const mime = normalizeMime(rawMime);
+  if (IMAGE_MIMES.has(mime)) return 'image';
+  if (AUDIO_MIMES.has(mime)) return 'audio';
+  if (DOCUMENT_MIMES.has(mime)) return 'document';
+  return null;
+}
+
+function startsWithBytes(buf: Buffer, sig: number[]): boolean {
+  if (buf.length < sig.length) return false;
+  return sig.every((b, idx) => buf[idx] === b);
+}
+
+function validateMagicBytes(mime: string, buf: Buffer): boolean {
+  if (buf.length === 0) return false;
+  const m = normalizeMime(mime);
+  if (m === 'image/jpeg') return startsWithBytes(buf, [0xff, 0xd8, 0xff]);
+  if (m === 'image/png') return startsWithBytes(buf, [0x89, 0x50, 0x4e, 0x47]);
+  if (m === 'image/gif') return startsWithBytes(buf, [0x47, 0x49, 0x46, 0x38]);
+  if (m === 'image/webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (m === 'application/pdf') return buf.subarray(0, 4).toString('ascii') === '%PDF';
+  if (m === 'audio/ogg') return buf.subarray(0, 4).toString('ascii') === 'OggS';
+  if (m === 'audio/wav') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WAVE'
+    );
+  }
+  if (m === 'audio/mpeg') {
+    return (
+      buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+      startsWithBytes(buf, [0xff, 0xfb]) ||
+      startsWithBytes(buf, [0xff, 0xf3]) ||
+      startsWithBytes(buf, [0xff, 0xf2])
+    );
+  }
+  if (m === 'audio/mp4') {
+    return buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp';
+  }
+  if (m === 'audio/webm') {
+    return startsWithBytes(buf, [0x1a, 0x45, 0xdf, 0xa3]);
+  }
+  if (m === 'audio/aac') {
+    return startsWithBytes(buf, [0xff, 0xf1]) || startsWithBytes(buf, [0xff, 0xf9]);
+  }
+  if (
+    m === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    m === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  ) {
+    return startsWithBytes(buf, [0x50, 0x4b, 0x03, 0x04]);
+  }
+  if (m === 'application/msword' || m === 'application/vnd.ms-excel') {
+    return startsWithBytes(buf, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+  }
+  if (m === 'text/plain' || m === 'text/csv') {
+    return !buf.subarray(0, Math.min(buf.length, 512)).includes(0);
+  }
+  return false;
+}
+
+function deriveMessageType(mediaUrl?: string | null): 'image' | 'audio' | 'document' | 'text' {
+  if (!mediaUrl) return 'text';
+  const lower = mediaUrl.toLowerCase();
+  if (/\.(jpe?g|png|webp|gif)(\?|$)/.test(lower)) return 'image';
+  if (/\.(ogg|mp3|m4a|mp4|webm|wav|aac)(\?|$)/.test(lower)) return 'audio';
+  return 'document';
+}
+
+function sanitizeIdempotencyKey(raw?: string): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  if (!/^[a-zA-Z0-9._:-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
 
 class SendAgentMessageDto {
   @IsString()
   text!: string;
+
+  @IsOptional()
+  @IsString()
+  clientMessageId?: string;
 }
 
 class ReturnToBotDto {
@@ -54,17 +219,41 @@ class ReturnToBotDto {
 
 class UpdateTicketDto {
   @IsOptional()
-  @IsIn(['open', 'pending', 'resolved'])
-  ticketStatus?: 'open' | 'pending' | 'resolved';
+  @IsIn(['open', 'pending', 'snoozed', 'resolved'])
+  ticketStatus?: 'open' | 'pending' | 'snoozed' | 'resolved';
 
   @IsOptional()
   @IsString()
   assignedAgentId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  assignedTeam?: string | null;
+
+  @IsOptional()
+  @IsString()
+  snoozedUntil?: string | null;
 }
 
 class AddInternalNoteDto {
   @IsString()
   text!: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  mentionedUserIds?: string[];
+}
+
+class UpdateContactQuickInfoDto {
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  tags?: string[];
+
+  @IsOptional()
+  @IsString()
+  customerNote?: string;
 }
 
 class RelayViaBotDto {
@@ -97,17 +286,99 @@ export class InboxController {
     private readonly botOrchestrator: BotOrchestratorService,
     private readonly embeddingService: EmbeddingService,
     private readonly inboxGateway: InboxGateway,
+    private readonly redisService: RedisService,
   ) {}
 
   @Get('conversations')
   async listConversations(
     @Req() req: AuthenticatedRequest,
     @Query('filter') filter?: string,
+    @Query('paginated') paginated?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+    @Query('search') search?: string,
+    @Query('ticketStatus') ticketStatus?: string,
+    @Query('channelId') channelId?: string,
+    @Query('unreadOnly') unreadOnly?: string,
+    @Query('tag') tag?: string,
+    @Query('assignedTo') assignedTo?: string,
   ) {
     const tenantId = req.tenantId!;
+    const usePagination = paginated === 'true';
+    const pageLimit = Math.min(Math.max(Number(limit) || 25, 1), 100);
+    const decodedCursor = usePagination ? decodeCursor(cursor) : null;
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      const rows = await tx
+      const conditions: SQL[] = [];
+
+      if (filter === 'handover') {
+        conditions.push(eq(conversations.activeHandler, ActiveHandler.HUMAN));
+      } else if (filter === 'ai') {
+        conditions.push(
+          and(
+            sql`${conversations.activeHandler} <> ${ActiveHandler.HUMAN}`,
+            eq(conversations.status, 'open'),
+          )!,
+        );
+      } else if (filter === 'closed') {
+        conditions.push(
+          or(
+            eq(conversations.status, 'closed'),
+            eq(conversations.ticketStatus, 'resolved'),
+          )!,
+        );
+      } else if (filter === 'snoozed') {
+        conditions.push(
+          or(
+            eq(conversations.ticketStatus, 'snoozed'),
+            eq(conversations.followUpStatus, 'snoozed'),
+          )!,
+        );
+      }
+
+      if (ticketStatus && ['open', 'pending', 'snoozed', 'resolved'].includes(ticketStatus)) {
+        conditions.push(eq(conversations.ticketStatus, ticketStatus));
+      }
+
+      if (channelId && /^[0-9a-f-]{36}$/i.test(channelId)) {
+        conditions.push(eq(conversations.channelId, channelId));
+      }
+
+      if (unreadOnly === 'true') {
+        conditions.push(gt(conversations.unreadCount, 0));
+      }
+
+      if (assignedTo === 'me' && req.user?.sub) {
+        conditions.push(eq(conversations.assignedAgentId, req.user.sub));
+      } else if (assignedTo === 'unassigned') {
+        conditions.push(sql`${conversations.assignedAgentId} IS NULL`);
+      } else if (assignedTo && /^[0-9a-f-]{36}$/i.test(assignedTo)) {
+        conditions.push(eq(conversations.assignedAgentId, assignedTo));
+      }
+
+      const trimmedSearch = search?.trim();
+      if (trimmedSearch) {
+        const pattern = `%${trimmedSearch}%`;
+        conditions.push(
+          or(ilike(contacts.name, pattern), ilike(contacts.phone, pattern))!,
+        );
+      }
+
+      const trimmedTag = tag?.trim();
+      if (trimmedTag) {
+        conditions.push(sql`${trimmedTag} = ANY(${contacts.tags})`);
+      }
+
+      const sortExpr = sql<Date>`COALESCE(${conversations.lastMessageAt}, ${conversations.createdAt})`;
+
+      if (decodedCursor) {
+        const cursorDate = new Date(decodedCursor.ts);
+        conditions.push(
+          sql`(${sortExpr}, ${conversations.id}) < (${cursorDate}, ${decodedCursor.id}::uuid)`,
+        );
+      }
+
+      const baseQuery = tx
         .select({
           id: conversations.id,
           contactId: conversations.contactId,
@@ -121,32 +392,60 @@ export class InboxController {
           followUpDueAt: conversations.followUpDueAt,
           channelId: conversations.channelId,
           channelName: waChannels.name,
+          channelPhone: waChannels.phoneNumber,
+          channelEngineType: waChannels.engineType,
+          channelStatus: waChannels.status,
           activeHandler: conversations.activeHandler,
           handoverReason: conversations.handoverReason,
           assignedAgentId: conversations.assignedAgentId,
           assignedAgentName: users.fullName,
           ticketStatus: conversations.ticketStatus,
+          ticketSubject: conversations.ticketSubject,
           internalNotes: conversations.internalNotes,
           unreadCount: conversations.unreadCount,
           status: conversations.status,
           lastMessageAt: conversations.lastMessageAt,
+          createdAt: conversations.createdAt,
+          lastMessagePreview: sql<string>`COALESCE((
+            SELECT COALESCE(
+              NULLIF(m.content, ''),
+              CASE WHEN m.media_url IS NOT NULL THEN '[Lampiran Media]' ELSE '' END
+            )
+            FROM messages m
+            WHERE m.conversation_id = ${conversations.id}
+            ORDER BY m.created_at DESC
+            LIMIT 1
+          ), '')`,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
         .innerJoin(waChannels, eq(conversations.channelId, waChannels.id))
         .leftJoin(users, eq(conversations.assignedAgentId, users.id))
-        .orderBy(desc(conversations.lastMessageAt));
+        .where(conditions.length > 0 ? and(...conditions) : undefined)
+        .orderBy(desc(sortExpr), desc(conversations.id));
 
-      if (filter === 'handover') {
-        return rows.filter((r) => r.activeHandler === ActiveHandler.HUMAN);
+      const rawRows = usePagination ? await baseQuery.limit(pageLimit + 1) : await baseQuery;
+      const mapped = rawRows.map((row) => ({
+        ...row,
+        assignedTeam: parseTeamFromSubject(row.ticketSubject),
+        snoozedUntil:
+          row.followUpStatus === 'snoozed' && row.followUpDueAt
+            ? row.followUpDueAt
+            : null,
+      }));
+
+      if (!usePagination) {
+        return mapped;
       }
-      if (filter === 'ai') {
-        return rows.filter((r) => r.activeHandler !== ActiveHandler.HUMAN && r.status === 'open');
-      }
-      if (filter === 'closed') {
-        return rows.filter((r) => r.status === 'closed' || r.ticketStatus === 'resolved');
-      }
-      return rows;
+
+      const hasMore = mapped.length > pageLimit;
+      const items = hasMore ? mapped.slice(0, pageLimit) : mapped;
+      const tail = items[items.length - 1];
+      const nextCursor = hasMore && tail
+        ? encodeCursor(tail.lastMessageAt ?? tail.createdAt, tail.id)
+        : null;
+
+      return { items, nextCursor, hasMore };
     });
   }
 
@@ -156,7 +455,18 @@ export class InboxController {
     @Param('id') id: string,
     @Body() dto: UpdateTicketDto,
   ) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+    const tenantId = req.tenantId!;
+
+    if (dto.ticketStatus === 'snoozed') {
+      if (!dto.snoozedUntil || Number.isNaN(Date.parse(dto.snoozedUntil))) {
+        throw new BadRequestException('Waktu tunda (snooze) tidak valid.');
+      }
+      if (new Date(dto.snoozedUntil).getTime() <= Date.now()) {
+        throw new BadRequestException('Waktu tunda harus berada di masa mendatang.');
+      }
+    }
+
+    const result = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select()
         .from(conversations)
@@ -166,23 +476,153 @@ export class InboxController {
         throw new NotFoundException('Percakapan tidak ditemukan.');
       }
 
+      const nextTicketStatus = dto.ticketStatus ?? existing.ticketStatus;
+      const isSnoozing = nextTicketStatus === 'snoozed';
+      const nextStatus = nextTicketStatus === 'resolved' ? 'closed' : 'open';
+      const nextFollowUpStatus = isSnoozing
+        ? 'snoozed'
+        : dto.ticketStatus !== undefined && existing.followUpStatus === 'snoozed'
+          ? 'none'
+          : existing.followUpStatus;
+      const nextFollowUpDueAt = isSnoozing
+        ? new Date(dto.snoozedUntil!)
+        : dto.ticketStatus !== undefined && existing.followUpStatus === 'snoozed'
+          ? null
+          : existing.followUpDueAt;
+      const nextAssignedAgentId =
+        dto.assignedAgentId !== undefined
+          ? dto.assignedAgentId || null
+          : existing.assignedAgentId;
+      const nextTicketSubject =
+        dto.assignedTeam !== undefined
+          ? formatTeamSubject(dto.assignedTeam)
+          : existing.ticketSubject;
+
       const [updated] = await tx
         .update(conversations)
         .set({
-          ticketStatus: dto.ticketStatus ?? existing.ticketStatus,
-          status: dto.ticketStatus === 'resolved' ? 'closed' : 'open',
-          assignedAgentId:
-            dto.assignedAgentId !== undefined ? dto.assignedAgentId || null : existing.assignedAgentId,
+          ticketStatus: nextTicketStatus,
+          status: nextStatus,
+          followUpStatus: nextFollowUpStatus,
+          followUpDueAt: nextFollowUpDueAt,
+          assignedAgentId: nextAssignedAgentId,
+          ticketSubject: nextTicketSubject,
           updatedAt: new Date(),
         })
         .where(eq(conversations.id, id))
         .returning({
           id: conversations.id,
           ticketStatus: conversations.ticketStatus,
+          status: conversations.status,
           assignedAgentId: conversations.assignedAgentId,
+          ticketSubject: conversations.ticketSubject,
+          followUpStatus: conversations.followUpStatus,
+          followUpDueAt: conversations.followUpDueAt,
         });
-      return updated;
+
+      let assignedAgentName: string | null = null;
+      if (updated.assignedAgentId) {
+        const [agent] = await tx
+          .select({ fullName: users.fullName })
+          .from(users)
+          .where(eq(users.id, updated.assignedAgentId))
+          .limit(1);
+        assignedAgentName = agent?.fullName ?? null;
+      }
+
+      return {
+        ...updated,
+        assignedAgentName,
+        assignedTeam: parseTeamFromSubject(updated.ticketSubject),
+        snoozedUntil:
+          updated.followUpStatus === 'snoozed' && updated.followUpDueAt
+            ? updated.followUpDueAt
+            : null,
+      };
     });
+
+    this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+      conversationId: id,
+      ticketStatus: result.ticketStatus,
+      status: result.status,
+      assignedAgentId: result.assignedAgentId,
+      assignedAgentName: result.assignedAgentName,
+      assignedTeam: result.assignedTeam,
+      snoozedUntil: result.snoozedUntil,
+    });
+
+    return result;
+  }
+
+  @Patch('conversations/:id/contact')
+  async updateContactQuickInfo(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Body() dto: UpdateContactQuickInfoDto,
+  ) {
+    const tenantId = req.tenantId!;
+
+    const updated = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [conv] = await tx
+        .select({
+          id: conversations.id,
+          contactId: conversations.contactId,
+          metadata: contacts.metadata,
+          tags: contacts.tags,
+        })
+        .from(conversations)
+        .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+        .where(eq(conversations.id, id))
+        .limit(1);
+
+      if (!conv) {
+        throw new NotFoundException('Percakapan tidak ditemukan.');
+      }
+
+      const nextTags =
+        dto.tags !== undefined
+          ? Array.from(
+              new Set(
+                dto.tags
+                  .map((t) => t.trim())
+                  .filter(Boolean)
+                  .map((t) => t.slice(0, 48)),
+              ),
+            )
+          : conv.tags;
+
+      const currentMeta = (conv.metadata ?? {}) as Record<string, unknown>;
+      const nextMeta =
+        dto.customerNote !== undefined
+          ? { ...currentMeta, customerNote: dto.customerNote.trim().slice(0, 2000) }
+          : currentMeta;
+
+      await tx
+        .update(contacts)
+        .set({
+          tags: nextTags,
+          metadata: nextMeta,
+          updatedAt: new Date(),
+        })
+        .where(eq(contacts.id, conv.contactId));
+
+      return {
+        contactId: conv.contactId,
+        contactTags: nextTags,
+        contactMetadata: nextMeta,
+      };
+    });
+
+    this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+      conversationId: id,
+      contactTags: updated.contactTags,
+      customerNote:
+        typeof updated.contactMetadata.customerNote === 'string'
+          ? updated.contactMetadata.customerNote
+          : undefined,
+    });
+
+    return updated;
   }
 
   @Post('conversations/:id/notes')
@@ -191,7 +631,13 @@ export class InboxController {
     @Param('id') id: string,
     @Body() dto: AddInternalNoteDto,
   ) {
-    return this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+    const tenantId = req.tenantId!;
+    const cleanText = dto.text?.trim();
+    if (!cleanText) {
+      throw new BadRequestException('Isi catatan internal tidak boleh kosong.');
+    }
+
+    const result = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select({ id: conversations.id, internalNotes: conversations.internalNotes })
         .from(conversations)
@@ -201,10 +647,28 @@ export class InboxController {
         throw new NotFoundException('Percakapan tidak ditemukan.');
       }
 
+      let authorName = req.user?.email ?? 'Admin';
+      if (req.user?.sub) {
+        const [author] = await tx
+          .select({ fullName: users.fullName })
+          .from(users)
+          .where(eq(users.id, req.user.sub))
+          .limit(1);
+        if (author?.fullName) authorName = author.fullName;
+      }
+
+      const mentionedUserIds = Array.isArray(dto.mentionedUserIds)
+        ? Array.from(
+            new Set(dto.mentionedUserIds.filter((uid) => /^[0-9a-f-]{36}$/i.test(uid))),
+          )
+        : [];
+
       const note = {
         id: randomUUID(),
-        authorName: req.user?.email ?? 'Admin',
-        text: dto.text.trim(),
+        authorId: req.user?.sub,
+        authorName,
+        text: cleanText,
+        mentionedUserIds,
         createdAt: new Date().toISOString(),
       };
       const nextNotes = [...(existing.internalNotes ?? []), note];
@@ -216,6 +680,22 @@ export class InboxController {
 
       return { note, internalNotes: nextNotes };
     });
+
+    this.inboxGateway.emitToTenant(tenantId, 'conversation:note_added', {
+      conversationId: id,
+      note: result.note,
+      internalNotes: result.internalNotes,
+    });
+
+    if (result.note.mentionedUserIds.length > 0) {
+      this.inboxGateway.emitToTenant(tenantId, 'mention:notify', {
+        conversationId: id,
+        note: result.note,
+        mentionedUserIds: result.note.mentionedUserIds,
+      });
+    }
+
+    return result;
   }
 
   @Get('quick-replies')
@@ -314,53 +794,102 @@ export class InboxController {
     @Param('id') id: string,
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body('caption') caption?: string,
+    @Body('clientMessageId') bodyClientMsgId?: string,
   ) {
     if (!file) {
-      throw new BadRequestException('File gambar atau dokumen wajib dipilih.');
+      throw new BadRequestException('File gambar, audio, atau dokumen wajib dipilih.');
     }
+
+    const mime = normalizeMime(file.mimetype || '');
+    const category = classifyMediaMime(mime);
+    if (!category) {
+      throw new BadRequestException(
+        'Tipe file tidak didukung. Gunakan gambar (JPG/PNG/WEBP/GIF), suara (OGG/MP3/M4A/WEBM/WAV), atau dokumen (PDF/Word/Excel/CSV/TXT).',
+      );
+    }
+
+    const maxSize = MEDIA_SIZE_LIMITS[category];
+    if (file.size > maxSize) {
+      const limitMb = Math.round(maxSize / (1024 * 1024));
+      throw new BadRequestException(
+        `Ukuran file melebihi batas maksimal ${limitMb} MB untuk kategori ini.`,
+      );
+    }
+
+    if (!validateMagicBytes(mime, file.buffer)) {
+      throw new BadRequestException(
+        'Isi file tidak sesuai dengan format yang dikirim. Pastikan file tidak rusak.',
+      );
+    }
+
     const tenantId = req.tenantId!;
+    const idempotencyKey = sanitizeIdempotencyKey(
+      req.header('idempotency-key') ?? bodyClientMsgId,
+    );
+
+    const cachedResult = await this.claimIdempotency(tenantId, idempotencyKey);
+    if (cachedResult) {
+      return cachedResult;
+    }
+
     const conv = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
         .select({
           id: conversations.id,
           channelId: conversations.channelId,
+          engineType: waChannels.engineType,
           phone: contacts.phone,
+          followUpStatus: conversations.followUpStatus,
+          ticketStatus: conversations.ticketStatus,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
+        .innerJoin(waChannels, eq(conversations.channelId, waChannels.id))
         .where(eq(conversations.id, id))
         .limit(1);
       return row;
     });
 
     if (!conv) {
+      await this.releaseIdempotency(tenantId, idempotencyKey);
       throw new NotFoundException('Percakapan tidak ditemukan.');
     }
 
-    const safeName = `${randomUUID()}-${file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const safeOriginal = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeName = `${randomUUID()}-${safeOriginal}`;
     const dir = path.resolve(process.cwd(), 'uploads', 'inbox-media', tenantId);
     fs.mkdirSync(dir, { recursive: true });
     const fullPath = path.join(dir, safeName);
     fs.writeFileSync(fullPath, file.buffer);
 
-    const cleanCaption = caption?.trim() || file.originalname;
+    const cleanCaption = caption?.trim() || (category === 'audio' ? '[Voice Note]' : file.originalname);
 
     try {
-      await this.channelRouter.sendMessage({
-        tenantId,
-        purpose: RoutingPurpose.CS_SUPPORT,
-        recipientPhone: conv.phone,
-        preferredChannelId: conv.channelId,
-        text: cleanCaption,
-        media: {
-          base64: file.buffer.toString('base64'),
-          mimeType: file.mimetype,
-          fileName: file.originalname,
-          caption: cleanCaption,
-        },
-      });
+      if (conv.engineType !== 'WEB_CHAT' && conv.engineType !== 'TELEGRAM') {
+        await this.channelRouter.sendMessage({
+          tenantId,
+          purpose: RoutingPurpose.CS_SUPPORT,
+          recipientPhone: conv.phone,
+          preferredChannelId: conv.channelId,
+          text: cleanCaption,
+          media: {
+            base64: file.buffer.toString('base64'),
+            mimeType: mime,
+            fileName: file.originalname,
+            caption: cleanCaption,
+          },
+        });
+      }
     } catch {
-      // Keep saved in inbox even if channel is temporarily offline
+      try {
+        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
+      } catch {
+        // ignore cleanup errors
+      }
+      await this.releaseIdempotency(tenantId, idempotencyKey);
+      throw new BadGatewayException(
+        'Lampiran gagal dikirim ke WhatsApp. Pastikan nomor pengirim dalam status Terhubung, lalu coba lagi.',
+      );
     }
 
     const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
@@ -374,22 +903,57 @@ export class InboxController {
           senderType: ActiveHandler.HUMAN,
           content: cleanCaption,
           mediaUrl: `/inbox/media/${safeName}`,
+          status: 'sent',
         })
         .returning();
 
+      const updateFields: Record<string, unknown> = {
+        lastMessageAt: new Date(),
+        updatedAt: new Date(),
+      };
+      if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+        updateFields.followUpStatus = 'none';
+        updateFields.followUpDueAt = null;
+        updateFields.ticketStatus = 'open';
+        updateFields.status = 'open';
+      }
+
       await tx
         .update(conversations)
-        .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+        .set(updateFields)
         .where(eq(conversations.id, id));
 
       return msg;
     });
 
+    const enriched = {
+      ...saved,
+      messageType: deriveMessageType(saved.mediaUrl),
+      ...(idempotencyKey ? { clientMessageId: idempotencyKey } : {}),
+    };
+
+    await this.completeIdempotency(tenantId, idempotencyKey, enriched);
+
     this.inboxGateway.emitToTenant(tenantId, 'message:new', {
       conversationId: id,
-      message: saved,
+      message: enriched,
+      ...(idempotencyKey ? { clientMessageId: idempotencyKey } : {}),
     });
-    return saved;
+    this.inboxGateway.emitMessageStatus(tenantId, {
+      conversationId: id,
+      messageId: saved.id,
+      status: saved.status,
+    });
+    if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+      this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+        conversationId: id,
+        ticketStatus: 'open',
+        status: 'open',
+        snoozedUntil: null,
+      });
+    }
+
+    return enriched;
   }
 
   @Get('media/:fileName')
@@ -399,28 +963,73 @@ export class InboxController {
     @Res() res: Response,
   ) {
     const safeName = path.basename(fileName);
-    const fullPath = path.resolve(process.cwd(), 'uploads', 'inbox-media', req.tenantId!, safeName);
-    if (!fs.existsSync(fullPath)) {
+    if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('\0')) {
+      throw new BadRequestException('Nama file tidak valid.');
+    }
+    const baseDir = path.resolve(process.cwd(), 'uploads', 'inbox-media', req.tenantId!);
+    const fullPath = path.resolve(baseDir, safeName);
+    if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
       throw new NotFoundException('File tidak ditemukan.');
     }
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
     return res.sendFile(fullPath);
   }
 
   @Get('conversations/:id/messages')
-  async getMessages(@Req() req: AuthenticatedRequest, @Param('id') id: string) {
+  async getMessages(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Query('paginated') paginated?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
     const tenantId = req.tenantId!;
+    const usePagination = paginated === 'true';
+    const pageLimit = Math.min(Math.max(Number(limit) || 40, 1), 100);
+    const decodedCursor = usePagination ? decodeCursor(cursor) : null;
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      await tx
-        .update(conversations)
-        .set({ unreadCount: 0 })
-        .where(eq(conversations.id, id));
+      if (!decodedCursor) {
+        await tx
+          .update(conversations)
+          .set({ unreadCount: 0 })
+          .where(eq(conversations.id, id));
+      }
 
-      return tx
+      if (!usePagination) {
+        const rows = await tx
+          .select()
+          .from(messages)
+          .where(eq(messages.conversationId, id))
+          .orderBy(asc(messages.createdAt));
+        return rows.map((m) => ({ ...m, messageType: deriveMessageType(m.mediaUrl) }));
+      }
+
+      const conditions: SQL[] = [eq(messages.conversationId, id)];
+      if (decodedCursor) {
+        const cursorDate = new Date(decodedCursor.ts);
+        conditions.push(
+          sql`(${messages.createdAt}, ${messages.id}) < (${cursorDate}, ${decodedCursor.id}::uuid)`,
+        );
+      }
+
+      const descRows = await tx
         .select()
         .from(messages)
-        .where(eq(messages.conversationId, id))
-        .orderBy(asc(messages.createdAt));
+        .where(and(...conditions))
+        .orderBy(desc(messages.createdAt), desc(messages.id))
+        .limit(pageLimit + 1);
+
+      const hasMore = descRows.length > pageLimit;
+      const sliced = hasMore ? descRows.slice(0, pageLimit) : descRows;
+      const items = sliced
+        .reverse()
+        .map((m) => ({ ...m, messageType: deriveMessageType(m.mediaUrl) }));
+      const oldest = items[0];
+      const nextCursor = hasMore && oldest ? encodeCursor(oldest.createdAt, oldest.id) : null;
+
+      return { items, nextCursor, hasMore };
     });
   }
 
@@ -431,6 +1040,19 @@ export class InboxController {
     @Body() dto: SendAgentMessageDto,
   ) {
     const tenantId = req.tenantId!;
+    const cleanText = dto.text?.trim();
+    if (!cleanText) {
+      throw new BadRequestException('Isi pesan tidak boleh kosong.');
+    }
+
+    const idempotencyKey = sanitizeIdempotencyKey(
+      req.header('idempotency-key') ?? dto.clientMessageId,
+    );
+
+    const cachedResult = await this.claimIdempotency(tenantId, idempotencyKey);
+    if (cachedResult) {
+      return cachedResult;
+    }
 
     const conv = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
@@ -439,6 +1061,8 @@ export class InboxController {
           channelId: conversations.channelId,
           engineType: waChannels.engineType,
           phone: contacts.phone,
+          followUpStatus: conversations.followUpStatus,
+          ticketStatus: conversations.ticketStatus,
         })
         .from(conversations)
         .innerJoin(contacts, eq(conversations.contactId, contacts.id))
@@ -449,35 +1073,46 @@ export class InboxController {
     });
 
     if (!conv) {
+      await this.releaseIdempotency(tenantId, idempotencyKey);
       throw new NotFoundException('Percakapan tidak ditemukan.');
     }
 
-    if (conv.engineType === 'TELEGRAM') {
-      const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-        const [conn] = await tx
-          .select({ config: omnichannelConnectors.config })
-          .from(omnichannelConnectors)
-          .where(eq(omnichannelConnectors.channelId, conv.channelId))
-          .limit(1);
-        return conn;
-      });
-      const botToken = String(connector?.config?.botToken ?? '').trim();
-      const chatId = conv.phone.replace(/^tg_/, '');
-      if (botToken && chatId) {
-        await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text: dto.text }),
+    try {
+      if (conv.engineType === 'TELEGRAM') {
+        const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+          const [conn] = await tx
+            .select({ config: omnichannelConnectors.config })
+            .from(omnichannelConnectors)
+            .where(eq(omnichannelConnectors.channelId, conv.channelId))
+            .limit(1);
+          return conn;
+        });
+        const botToken = String(connector?.config?.botToken ?? '').trim();
+        const chatId = conv.phone.replace(/^tg_/, '');
+        if (botToken && chatId) {
+          const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chat_id: chatId, text: cleanText }),
+          });
+          if (!tgRes.ok) {
+            throw new Error('Telegram API error');
+          }
+        }
+      } else if (conv.engineType !== 'WEB_CHAT') {
+        await this.channelRouter.sendMessage({
+          tenantId,
+          purpose: RoutingPurpose.CS_SUPPORT,
+          recipientPhone: conv.phone,
+          preferredChannelId: conv.channelId,
+          text: cleanText,
         });
       }
-    } else if (conv.engineType !== 'WEB_CHAT') {
-      await this.channelRouter.sendMessage({
-        tenantId,
-        purpose: RoutingPurpose.CS_SUPPORT,
-        recipientPhone: conv.phone,
-        preferredChannelId: conv.channelId,
-        text: dto.text,
-      });
+    } catch {
+      await this.releaseIdempotency(tenantId, idempotencyKey);
+      throw new BadGatewayException(
+        'Pesan gagal dikirim ke WhatsApp. Periksa status koneksi nomor pengirim, lalu klik Coba Lagi.',
+      );
     }
 
     const saved = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
@@ -489,24 +1124,58 @@ export class InboxController {
           channelId: conv.channelId,
           direction: MessageDirection.OUTBOUND,
           senderType: ActiveHandler.HUMAN,
-          content: dto.text,
+          content: cleanText,
+          status: 'sent',
         })
         .returning();
 
+      const updateFields: Record<string, unknown> = {
+        lastMessageAt: new Date(),
+        updatedAt: new Date(),
+      };
+      if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+        updateFields.followUpStatus = 'none';
+        updateFields.followUpDueAt = null;
+        updateFields.ticketStatus = 'open';
+        updateFields.status = 'open';
+      }
+
       await tx
         .update(conversations)
-        .set({ lastMessageAt: new Date(), updatedAt: new Date() })
+        .set(updateFields)
         .where(eq(conversations.id, conv.id));
 
       return msg;
     });
 
+    const enriched = {
+      ...saved,
+      messageType: 'text' as const,
+      ...(idempotencyKey ? { clientMessageId: idempotencyKey } : {}),
+    };
+
+    await this.completeIdempotency(tenantId, idempotencyKey, enriched);
+
     this.inboxGateway.emitToTenant(tenantId, 'message:new', {
       conversationId: conv.id,
-      message: saved,
+      message: enriched,
+      ...(idempotencyKey ? { clientMessageId: idempotencyKey } : {}),
     });
+    this.inboxGateway.emitMessageStatus(tenantId, {
+      conversationId: conv.id,
+      messageId: saved.id,
+      status: saved.status,
+    });
+    if (conv.followUpStatus === 'snoozed' || conv.ticketStatus === 'snoozed') {
+      this.inboxGateway.emitToTenant(tenantId, 'conversation:updated', {
+        conversationId: conv.id,
+        ticketStatus: 'open',
+        status: 'open',
+        snoozedUntil: null,
+      });
+    }
 
-    return saved;
+    return enriched;
   }
 
   @Post('conversations/:id/takeover')
@@ -590,5 +1259,66 @@ export class InboxController {
       managerName: req.user?.email || 'Pengelola',
       botRole: dto.botRole,
     });
+  }
+
+  private async claimIdempotency(
+    tenantId: string,
+    key: string | null,
+  ): Promise<Record<string, unknown> | null> {
+    if (!key) return null;
+    const redisKey = `inbox:idem:${tenantId}:${key}`;
+    try {
+      const existing = await this.redisService.client.get(redisKey);
+      if (existing) {
+        const parsed = JSON.parse(existing) as { status?: string; message?: Record<string, unknown> };
+        if (parsed.status === 'done' && parsed.message) {
+          return parsed.message;
+        }
+        if (parsed.status === 'pending') {
+          throw new ConflictException(
+            'Pesan ini sedang diproses. Mohon tunggu beberapa detik.',
+          );
+        }
+      }
+      const claimed = await this.redisService.client.set(
+        redisKey,
+        JSON.stringify({ status: 'pending' }),
+        'EX',
+        IDEM_PENDING_TTL_SEC,
+        'NX',
+      );
+      if (!claimed) {
+        const retryRead = await this.redisService.client.get(redisKey);
+        if (retryRead) {
+          const parsed = JSON.parse(retryRead) as { status?: string; message?: Record<string, unknown> };
+          if (parsed.status === 'done' && parsed.message) {
+            return parsed.message;
+          }
+        }
+        throw new ConflictException('Pesan sedang dikirim. Hindari klik ganda.');
+      }
+    } catch (err) {
+      if (err instanceof ConflictException) throw err;
+      // Fail open if Redis is momentarily unavailable
+    }
+    return null;
+  }
+
+  private async completeIdempotency(
+    tenantId: string,
+    key: string | null,
+    message: Record<string, unknown>,
+  ): Promise<void> {
+    if (!key) return;
+    const redisKey = `inbox:idem:${tenantId}:${key}`;
+    await this.redisService.client
+      .set(redisKey, JSON.stringify({ status: 'done', message }), 'EX', IDEM_TTL_SEC)
+      .catch(() => undefined);
+  }
+
+  private async releaseIdempotency(tenantId: string, key: string | null): Promise<void> {
+    if (!key) return;
+    const redisKey = `inbox:idem:${tenantId}:${key}`;
+    await this.redisService.client.del(redisKey).catch(() => undefined);
   }
 }

@@ -1,25 +1,53 @@
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
+  ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
+  OnGatewayDisconnect,
+  SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { Server, Socket } from 'socket.io';
 import { DatabaseService } from '../../database/database.service';
+import { users } from '../../database/schema';
 import type { JwtUserPayload } from '../auth/jwt-auth.guard';
 import { RedisService } from '../redis/redis.service';
 
 const SESSION_CACHE_TTL_SEC = 300;
 
+interface SocketUserData {
+  userId: string;
+  tenantId: string;
+  fullName: string;
+  email: string;
+}
+
+interface PresenceEntry {
+  userId: string;
+  fullName: string;
+  socketIds: Set<string>;
+  isTyping: boolean;
+}
+
+export interface ConversationViewer {
+  userId: string;
+  fullName: string;
+  isTyping: boolean;
+}
+
 @WebSocketGateway({
   cors: { origin: '*' },
   namespace: '/inbox',
 })
-export class InboxGateway implements OnGatewayConnection {
+export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server?: Server;
+
+  private readonly presenceByConv = new Map<string, Map<string, PresenceEntry>>();
+  private readonly socketConvs = new Map<string, Set<string>>();
 
   constructor(
     private readonly jwtService: JwtService,
@@ -77,13 +105,243 @@ export class InboxGateway implements OnGatewayConnection {
         return;
       }
 
+      const fullName = await this.resolveUserFullName(payload);
+      const userData: SocketUserData = {
+        userId: payload.sub,
+        tenantId: payload.tenantId,
+        fullName,
+        email: payload.email,
+      };
+      client.data = { ...(client.data ?? {}), ...userData };
+
       await client.join(`tenant:${payload.tenantId}`);
     } catch {
       client.disconnect(true);
     }
   }
 
+  handleDisconnect(client: Socket): void {
+    const data = client.data as Partial<SocketUserData> | undefined;
+    const convKeys = this.socketConvs.get(client.id);
+    if (!convKeys || !data?.tenantId || !data.userId) {
+      this.socketConvs.delete(client.id);
+      return;
+    }
+
+    for (const convKey of Array.from(convKeys)) {
+      const separatorIdx = convKey.indexOf(':');
+      const conversationId = separatorIdx >= 0 ? convKey.slice(separatorIdx + 1) : convKey;
+      this.removeSocketPresence(data.tenantId, conversationId, data.userId, client.id);
+    }
+
+    this.socketConvs.delete(client.id);
+  }
+
+  @SubscribeMessage('conversation:join')
+  async handleJoinConversation(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string },
+  ): Promise<void> {
+    const data = client.data as Partial<SocketUserData> | undefined;
+    const conversationId = typeof body?.conversationId === 'string' ? body.conversationId.trim() : '';
+    if (!data?.tenantId || !data.userId || !conversationId) return;
+
+    const convKey = this.makeConvKey(data.tenantId, conversationId);
+    await client.join(`conv:${convKey}`);
+
+    let convMap = this.presenceByConv.get(convKey);
+    if (!convMap) {
+      convMap = new Map<string, PresenceEntry>();
+      this.presenceByConv.set(convKey, convMap);
+    }
+
+    const existing = convMap.get(data.userId);
+    if (existing) {
+      existing.socketIds.add(client.id);
+      existing.fullName = data.fullName || data.email || 'Agen';
+    } else {
+      convMap.set(data.userId, {
+        userId: data.userId,
+        fullName: data.fullName || data.email || 'Agen',
+        socketIds: new Set([client.id]),
+        isTyping: false,
+      });
+    }
+
+    let joinedSet = this.socketConvs.get(client.id);
+    if (!joinedSet) {
+      joinedSet = new Set<string>();
+      this.socketConvs.set(client.id, joinedSet);
+    }
+    joinedSet.add(convKey);
+
+    this.broadcastPresence(data.tenantId, conversationId);
+  }
+
+  @SubscribeMessage('conversation:leave')
+  async handleLeaveConversation(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string },
+  ): Promise<void> {
+    const data = client.data as Partial<SocketUserData> | undefined;
+    const conversationId = typeof body?.conversationId === 'string' ? body.conversationId.trim() : '';
+    if (!data?.tenantId || !data.userId || !conversationId) return;
+
+    const convKey = this.makeConvKey(data.tenantId, conversationId);
+    await client.leave(`conv:${convKey}`);
+
+    const joinedSet = this.socketConvs.get(client.id);
+    if (joinedSet) {
+      joinedSet.delete(convKey);
+      if (joinedSet.size === 0) {
+        this.socketConvs.delete(client.id);
+      }
+    }
+
+    this.removeSocketPresence(data.tenantId, conversationId, data.userId, client.id);
+  }
+
+  @SubscribeMessage('typing:start')
+  handleTypingStart(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string },
+  ): void {
+    this.updateTypingState(client, body?.conversationId, true);
+  }
+
+  @SubscribeMessage('typing:stop')
+  handleTypingStop(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() body: { conversationId?: string },
+  ): void {
+    this.updateTypingState(client, body?.conversationId, false);
+  }
+
   emitToTenant(tenantId: string, event: string, data: Record<string, unknown>): void {
     this.server?.to(`tenant:${tenantId}`).emit(event, data);
+  }
+
+  emitMessageStatus(
+    tenantId: string,
+    payload: { conversationId: string; messageId: string; status: string },
+  ): void {
+    this.emitToTenant(tenantId, 'message:status', payload);
+  }
+
+  private updateTypingState(client: Socket, rawConvId: unknown, isTyping: boolean): void {
+    const data = client.data as Partial<SocketUserData> | undefined;
+    const conversationId = typeof rawConvId === 'string' ? rawConvId.trim() : '';
+    if (!data?.tenantId || !data.userId || !conversationId) return;
+
+    const convKey = this.makeConvKey(data.tenantId, conversationId);
+    let convMap = this.presenceByConv.get(convKey);
+    if (!convMap) {
+      convMap = new Map<string, PresenceEntry>();
+      this.presenceByConv.set(convKey, convMap);
+    }
+
+    const fullName = data.fullName || data.email || 'Agen';
+    const existing = convMap.get(data.userId);
+    if (existing) {
+      existing.isTyping = isTyping;
+      existing.fullName = fullName;
+    } else if (isTyping) {
+      convMap.set(data.userId, {
+        userId: data.userId,
+        fullName,
+        socketIds: new Set([client.id]),
+        isTyping: true,
+      });
+    }
+
+    this.broadcastPresence(data.tenantId, conversationId);
+    this.emitToTenant(data.tenantId, 'typing:update', {
+      conversationId,
+      userId: data.userId,
+      fullName,
+      isTyping,
+    });
+  }
+
+  private removeSocketPresence(
+    tenantId: string,
+    conversationId: string,
+    userId: string,
+    socketId: string,
+  ): void {
+    const convKey = this.makeConvKey(tenantId, conversationId);
+    const convMap = this.presenceByConv.get(convKey);
+    if (!convMap) return;
+
+    const entry = convMap.get(userId);
+    if (!entry) return;
+
+    entry.socketIds.delete(socketId);
+    if (entry.socketIds.size === 0) {
+      convMap.delete(userId);
+    }
+    if (convMap.size === 0) {
+      this.presenceByConv.delete(convKey);
+    }
+
+    this.broadcastPresence(tenantId, conversationId);
+  }
+
+  private broadcastPresence(tenantId: string, conversationId: string): void {
+    const convKey = this.makeConvKey(tenantId, conversationId);
+    const convMap = this.presenceByConv.get(convKey);
+    const viewers: ConversationViewer[] = convMap
+      ? Array.from(convMap.values()).map((entry) => ({
+          userId: entry.userId,
+          fullName: entry.fullName,
+          isTyping: entry.isTyping,
+        }))
+      : [];
+
+    this.emitToTenant(tenantId, 'presence:update', {
+      conversationId,
+      viewers,
+    });
+  }
+
+  private makeConvKey(tenantId: string, conversationId: string): string {
+    return `${tenantId}:${conversationId}`;
+  }
+
+  private async resolveUserFullName(payload: JwtUserPayload): Promise<string> {
+    const profileKey = `auth:profile:${payload.sub}`;
+    try {
+      const cached = await this.redisService.client.get(profileKey);
+      if (cached) {
+        const parsed = JSON.parse(cached) as { fullName?: string };
+        if (parsed.fullName) return parsed.fullName;
+      }
+    } catch {
+      // ignore cache errors
+    }
+
+    try {
+      const fullName = await this.databaseService.runInTenantTransaction(
+        payload.tenantId,
+        async (tx) => {
+          const [row] = await tx
+            .select({ fullName: users.fullName })
+            .from(users)
+            .where(eq(users.id, payload.sub))
+            .limit(1);
+          return row?.fullName ?? null;
+        },
+      );
+      if (fullName) {
+        await this.redisService.client
+          .set(profileKey, JSON.stringify({ fullName }), 'EX', SESSION_CACHE_TTL_SEC)
+          .catch(() => null);
+        return fullName;
+      }
+    } catch {
+      // fallback to email below
+    }
+
+    return payload.email || 'Agen';
   }
 }
