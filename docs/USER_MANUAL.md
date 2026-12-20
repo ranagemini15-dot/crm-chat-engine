@@ -169,7 +169,15 @@ Buka menu **Integrasi ERP / POS** (`/integrations`):
 
 ## 13. Laporan, SLA, Agent Scorecard & Automasi Workflow
 
-* **Laporan & SLA (`/reports`):** Memantau rata-rata waktu respon pertama, kepatuhan SLA ($\le 15$ menit), grafik pesan harian, performa Sales/Marketing, **Agent Scorecard**, serta **Export CSV**.
+* **Analisa Bisnis, SLA & Agent Scorecard (`/reports`):**
+  * **Filter Fleksibel & Cache Cepat:** Pilih preset **`7 / 30 / 90 Hari`** atau **Rentang Tanggal Kustom**, saring berdasarkan **Nomor WhatsApp** dan **Tim Supervisor**, lalu klik **Segarkan** bila ingin menarik data terbaru di luar cache.
+  * **SLA Berbasis Jam Kerja (Business Hours Aware):** Klik **`Jam Kerja & SLA`** (khusus Pemilik/Admin) untuk mengatur mode (`Jam Operasional` atau `24/7`), zona waktu (`WIB`/`WITA`/`WIT`), jadwal buka-tutup Senin–Minggu (dengan preset cepat *Kantor*, *Toko/Retail*, *7 Hari*), daftar **Hari Libur** (+ preset *Libur Nasional 2026*), serta target **FRT** (default `≤ 15 mnt`), **ART** (default `≤ 10 mnt`), dan **Resolution Time** (default `≤ 240 mnt`). Pesan yang masuk di luar jam kerja (misal pukul `23:00` WIB dan dibalas `08:05` WIB) hanya terhitung **5 menit**.
+  * **Pemisahan AI Bot vs Agen Manusia:** Pantau **Bot FRT**, **Human FRT**, **ART**, **Waktu Penyelesaian**, **AI Deflection Rate** (tiket selesai penuh oleh AI tanpa eskalasi), **SLA Breach Rate**, dan **CSAT** (rating `1–5`).
+  * **Agent Scorecard Real-Time:** Pantau status **Online/Offline** agen, beban tiket (*Ditangani / Selesai / Aktif*), rasio resolusi, FRT/ART jam kerja, pelanggaran SLA, dan CSAT. Klik **`Detail`** untuk membuka panel samping berisi daftar tiket *SLA breach* (dengan tautan langsung ke Inbox) dan ulasan CSAT pelanggan.
+  * **Analisa Bisnis & Funnel Lintas-Modul:** Lacak funnel **Iklan CTWA → Percakapan → Order & Omzet Commerce + SYSPRO ERP**, **Performa Broadcast** (*Delivery Rate*, *CTA CTR*, *Reply Rate*), **Performa Per Nomor WA**, serta perbandingan tren **vs periode sebelumnya**.
+  * **Pusat Export Laporan Anti-OOM:** Klik **`Export Laporan`** untuk **Unduh Cepat (CSV Streaming UTF-8 BOM)** atau proses latar belakang via worker untuk **Excel (`.xlsx` multi-sheet)**, **PDF Ringkas**, maupun **CSV Besar** (tersedia selama 24 jam di riwayat export).
+  * **Hak Akses (RBAC):** **Pemilik / Admin** melihat seluruh tim & analisa bisnis, **Supervisor** melihat timnya sendiri, dan **Agen CS** hanya melihat Scorecard & SLA pribadinya.
+  * Dokumentasi teknis & API lengkap tersedia di [REPORTS_SLA_MANUAL.md](REPORTS_SLA_MANUAL.md).
 * **Automasi Workflow (`/workflows`):** Membuat alur otomatis **Trigger → Action** (misal: kata kunci komplain otomatis memberi tag, menaikkan prioritas tiket ke `urgent`, membuat deal, mengirim pesan WA, atau memanggil Webhook eksternal).
 
 

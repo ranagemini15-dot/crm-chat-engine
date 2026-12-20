@@ -143,7 +143,7 @@ export default function HelpManualPage() {
               </h1>
               <p className="mt-1 text-sm text-blue-100">
                 Pelajari cara menyambungkan WhatsApp, membuat Broadcast anti-ban, melacak iklan
-                CTWA, menyusun WhatsApp Flows, melatih AI Bot
+                CTWA, menyusun WhatsApp Flows, mengelola SLA Jam Kerja & Agent Scorecard, melatih AI Bot
                 {isSuperAdmin ? ', serta panduan operasional penuh Super Admin Control Plane.' : '.'}
               </p>
             </div>
@@ -166,8 +166,8 @@ export default function HelpManualPage() {
               onChange={(e) => setQuery(e.target.value)}
               placeholder={
                 isSuperAdmin
-                  ? 'Cari panduan (misal: BullMQ, Impersonation, BYOK, Force Logout)...'
-                  : 'Cari panduan (misal: Scan QR, Broadcast, Flow, API)...'
+                  ? 'Cari panduan (misal: SLA, Jam Kerja, Agent Scorecard, BullMQ, Impersonation)...'
+                  : 'Cari panduan (misal: Scan QR, Broadcast, SLA, Jam Kerja, Scorecard, Export Excel)...'
               }
               className="w-full rounded-xl border border-input bg-card py-2 pl-10 pr-4 text-sm text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20"
             />

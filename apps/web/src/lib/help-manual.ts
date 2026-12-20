@@ -115,6 +115,10 @@ export const HELP_TOPICS: HelpTopic[] = [
       'Gunakan tab Balas WA untuk mengirim pesan ke pelanggan (mendukung lampiran gambar/PDF dan Quick Reply), atau tab Catatan Internal untuk berdiskusi sesama tim tanpa terlihat pelanggan.',
       'Klik Resolve Tiket setelah kendala pelanggan selesai ditangani, atau klik Kembalikan ke AI Bot.',
     ],
+    tips: [
+      'Waktu balasan agen manusia dan penyelesaian tiket otomatis dicatat untuk perhitungan SLA berbasis jam kerja serta Agent Scorecard.',
+      'Penilaian kepuasan pelanggan (CSAT 1–5) yang masuk pada percakapan otomatis tampil di laporan Agen terkait.',
+    ],
   },
   {
     id: 'broadcasts',
@@ -182,16 +186,103 @@ export const HELP_TOPICS: HelpTopic[] = [
   {
     id: 'reports',
     route: '/reports',
-    title: 'Laporan, SLA & Agent Scorecard',
+    title: 'Analisa Bisnis, SLA (Jam Kerja) & Agent Scorecard',
     category: 'CRM & Integrasi',
     summary:
-      'Pantau kecepatan respon pertama (SLA), grafik volume pesan harian, Agent Scorecard, serta corong penjualan & marketing.',
-    steps: [
-      'Pilih rentang waktu laporan (7, 30, atau 90 hari terakhir) di kanan atas.',
-      'Periksa Rata-rata Respon Pertama dan persentase Kepatuhan SLA (target <= 15 menit).',
-      'Evaluasi kinerja masing-masing Admin/Agen pada tabel Agent Scorecard.',
-      'Klik Export CSV untuk mengunduh ringkasan laporan ke Excel.',
+      'Pantau kepatuhan SLA berbasis jam operasional dan hari libur, pisahkan kecepatan respon AI Bot dari agen manusia, evaluasi Agent Scorecard real-time, analisa funnel CTWA ke order Commerce/SYSPRO, serta ekspor laporan besar dengan aman (CSV, Excel multi-sheet, PDF).',
+    highlights: [
+      { label: 'Default Target FRT', value: '≤ 15 Menit', note: 'ART ≤ 10 mnt • Selesai ≤ 4 jam' },
+      { label: 'Mode Jam Kerja', value: 'Otomatis Jeda', note: 'Malam & hari libur tidak dihitung' },
+      { label: 'Export Anti-OOM', value: 'CSV / XLSX / PDF', note: 'Streaming & worker latar belakang' },
+      { label: 'Hak Akses (RBAC)', value: 'Admin / SPV / Agen', note: 'Otomatis sesuai peran login' },
     ],
+    steps: [
+      'Gunakan bar filter di atas untuk memilih rentang tanggal (7, 30, 90 hari terakhir, atau Kustom), saring Nomor WhatsApp, dan pilih Tim Supervisor (khusus Pemilik/Admin).',
+      'Pada tab Ringkasan & SLA, periksa 4 KPI utama beserta panah perbandingan vs periode sebelumnya: Respon Pertama Agen (FRT), Kepatuhan SLA, Volume Pesan, dan Omzet/Deal Menang (atau CSAT pribadi untuk akun Agen).',
+      'Klik tombol Jam Kerja & SLA (khusus Pemilik/Admin) untuk mengatur mode perhitungan (Ikuti Jam Kerja atau 24/7), zona waktu (WIB/WITA/WIT), jadwal Senin–Minggu (tersedia preset Kantor, Toko/Retail, dan 7 Hari), target FRT/ART/Resolution, serta daftar Hari Libur (+ preset Libur Nasional 2026).',
+      'Buka tab Agent Scorecard untuk melihat status Online/Offline real-time, tiket Ditangani / Selesai / Aktif, Rasio Resolusi, FRT & ART jam kerja, Waktu Selesai, Pelanggaran SLA, dan skor CSAT. Gunakan pencarian nama atau filter Online/Offline.',
+      'Klik tombol Detail pada baris agen untuk membuka panel samping berisi daftar tiket yang melanggar SLA (lengkap dengan tombol Buka Chat langsung ke Inbox) serta ulasan komentar CSAT pelanggan.',
+      'Buka tab Analisa Bisnis & Funnel (khusus Pemilik/Admin & Supervisor) untuk memantau funnel Iklan CTWA → Percakapan → Order Commerce & SYSPRO ERP, Performa Broadcast (Delivery Rate, CTA CTR, Reply Rate), dan Performa Per Nomor WA.',
+      'Klik Export Laporan untuk membuka Pusat Export: pilih Unduh Cepat (CSV Streaming) atau proses latar belakang untuk Excel (.xlsx multi-sheet), PDF Ringkas, maupun CSV besar, lalu unduh hasilnya dari daftar Riwayat Export (tersedia 24 jam).',
+    ],
+    sections: [
+      {
+        title: 'Mengenal Metrik SLA & Pemisahan Bot vs Agen Manusia',
+        description:
+          'Sistem memisahkan kecepatan respon otomatis AI Bot dari waktu respon agen manusia agar performa tim CS tercatat adil dan akurat.',
+        table: {
+          headers: ['Metrik', 'Arti Bahasa Mudah', 'Aturan Hitung'],
+          rows: [
+            ['Human FRT', 'Kecepatan balasan pertama agen manusia setelah chat masuk atau dialihkan dari bot', 'Jam kerja efektif (menit)'],
+            ['Bot FRT', 'Kecepatan balasan pertama AI Bot menyambut pelanggan', 'Waktu nyata 24/7 (detik)'],
+            ['ART (Respon Lanjutan)', 'Rata-rata waktu agen membalas pesan lanjutan pelanggan selama chat berlangsung', 'Jam kerja efektif (menit)'],
+            ['Waktu Penyelesaian', 'Durasi sejak chat dibuka/dialihkan hingga tiket ditandai Resolve (Selesai)', 'Jam kerja efektif (menit/jam)'],
+            ['AI Deflection Rate', 'Persentase tiket selesai yang dituntaskan AI Bot tanpa perlu campur tangan admin', 'Tiket bot selesai / total selesai'],
+            ['SLA Breach Rate', 'Persentase percakapan yang respon pertamanya melebihi target FRT', 'Target default ≤ 15 menit kerja'],
+            ['CSAT Score', 'Nilai kepuasan pelanggan terhadap penanganan tiket (skala bintang 1–5)', 'Rata-rata rating & jumlah ulasan'],
+          ],
+        },
+      },
+      {
+        title: 'Hak Akses Laporan Berdasarkan Peran (RBAC)',
+        table: {
+          headers: ['Peran Akun', 'Data yang Ditampilkan', 'Ubah Jam Kerja & SLA'],
+          rows: [
+            ['Pemilik / Admin', 'Seluruh tim, semua nomor WA, Agent Scorecard lengkap, dan Analisa Bisnis (CTWA, Commerce, SYSPRO, Broadcast)', 'Ya (tersedia tombol Jam Kerja & SLA)'],
+            ['Supervisor', 'Laporan & Agent Scorecard timnya sendiri (beserta dirinya), plus ringkasan funnel & channel', 'Tidak (hanya lihat)'],
+            ['Agen CS', 'Hanya Scorecard, SLA, CSAT, dan tiket breach pribadinya. Data omzet & agen lain disembunyikan', 'Tidak'],
+          ],
+        },
+      },
+      {
+        title: 'Memilih Metode Export Laporan',
+        table: {
+          headers: ['Metode Export', 'Format', 'Kapan Sebaiknya Dipakai'],
+          rows: [
+            ['Unduh Cepat (Streaming)', 'CSV (UTF-8 BOM)', 'Unduh instan langsung ke Excel tanpa menunggu antrean'],
+            ['Export Latar Belakang', 'Excel (.xlsx) Multi-Sheet', 'Laporan lengkap berisi sheet Ringkasan & SLA, Agent Scorecard, Tren Harian, Funnel & Broadcast, serta Performa Channel'],
+            ['Export Latar Belakang', 'PDF Ringkas Eksekutif', 'Dokumen siap cetak/presentasi untuk rapat manajemen (ringan & cepat)'],
+            ['Export Latar Belakang', 'CSV Besar', 'Ekspor daftar Detail Tiket SLA dalam jumlah sangat banyak agar aplikasi tetap ringan'],
+          ],
+        },
+      },
+    ],
+    dos: [
+      'Gunakan mode Ikuti Jam Kerja (default) dan tambahkan tanggal hari libur nasional agar agen tidak dinilai terlambat akibat chat malam atau libur.',
+      'Manfaatkan tombol Detail pada Agent Scorecard saat evaluasi mingguan untuk langsung meninjau tiket yang melewati batas SLA.',
+      'Gunakan Export Latar Belakang (Excel/PDF) ketika menarik data 90 hari atau laporan bulanan berskala besar.',
+    ],
+    donts: [
+      'Jangan menilai kinerja agen hanya dari jumlah tiket tanpa melihat FRT jam kerja, rasio resolusi, pelanggaran SLA, dan skor CSAT.',
+      'Jangan mengaktifkan mode 24/7 jika tim CS Anda hanya bertugas pada jam kantor reguler.',
+    ],
+    troubleshooting: [
+      {
+        issue: 'Chat masuk pukul 23:00 WIB dan dibalas 08:05 WIB, mengapa tercatat 5 menit?',
+        cause: 'Mode Jam Kerja aktif (misal buka pukul 08:00 WIB) sehingga jeda malam hari otomatis tidak dihitung.',
+        fix: 'Ini adalah perilaku yang benar agar SLA tim CS adil. Jika operasional Anda memang 24 jam, ubah mode ke 24/7 di tombol Jam Kerja & SLA.',
+      },
+      {
+        issue: 'Tab Analisa Bisnis & Funnel tidak muncul di layar saya',
+        cause: 'Akun Anda menggunakan peran Agen CS yang dibatasi hanya pada scorecard pribadi.',
+        fix: 'Hubungi Admin atau Pemilik workspace jika peran Anda seharusnya Supervisor atau Admin.',
+      },
+      {
+        issue: 'Data terbaru dari Inbox belum langsung terlihat saat membuka /reports',
+        cause: 'Laporan disimpan sementara di cache cepat (maksimal 3 menit) agar dashboard terbuka instan tanpa membebani Inbox.',
+        fix: 'Klik tombol Segarkan di kanan bar filter untuk memuat data terbaru (dibatasi jeda 15 detik antar penyegaran).',
+      },
+      {
+        issue: 'File hasil export latar belakang tidak bisa diunduh lagi',
+        cause: 'File export sementara dibersihkan otomatis setelah 24 jam untuk menjaga ruang penyimpanan server.',
+        fix: 'Klik kembali tombol Buat File di Pusat Export Laporan untuk membuat file unduhan baru.',
+      },
+    ],
+    tips: [
+      'Setelah Admin mengubah jadwal jam kerja atau hari libur, sistem otomatis menghitung ulang metrik SLA percakapan 90 hari terakhir di latar belakang.',
+      'Panduan teknis lengkap (migrasi 0035, composite index, BullMQ worker, dan referensi API) tersedia di docs/REPORTS_SLA_MANUAL.md.',
+    ],
+    actionLink: { label: 'Buka Analisa Bisnis & SLA', href: '/reports' },
   },
   {
     id: 'commerce',
