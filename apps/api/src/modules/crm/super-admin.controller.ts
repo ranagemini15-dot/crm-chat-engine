@@ -31,8 +31,13 @@ const quotasSchema = z.object({
 const updateTenantSchema = z.object({
   name: z.string().min(2).max(150).optional(),
   logoUrl: z.string().max(500000).optional(),
+  planCode: z.string().min(2).max(40).optional(),
   isActive: z.boolean().optional(),
   quotas: quotasSchema.partial().optional(),
+});
+
+const updateTenantFlagsSchema = z.object({
+  flags: z.record(z.string(), z.boolean()),
 });
 
 const createTenantSchema = z.object({
@@ -328,6 +333,9 @@ export class SuperAdminController {
           sql`SELECT super_admin_update_tenant(${tenantId}::uuid, true, ${JSON.stringify(planQuotas)}::jsonb)`,
         );
       }
+      await this.databaseService.db.execute(
+        sql`SELECT super_admin_update_tenant_meta(${tenantId}::uuid, NULL, NULL, ${d.planCode})`,
+      );
     }
 
     await this.writeAudit(req, 'tenant.create', 'tenant', tenantId, tenantId, {
@@ -354,18 +362,19 @@ export class SuperAdminController {
       throw new NotFoundException('Tenant tidak ditemukan.');
     }
 
-    if (parsed.data.name || parsed.data.logoUrl !== undefined) {
-      if (parsed.data.name) {
-        await this.databaseService.db.execute(
-          sql`UPDATE tenants SET name = ${parsed.data.name.trim()}, updated_at = NOW() WHERE id = ${id}::uuid`,
-        );
-      }
-      if (parsed.data.logoUrl !== undefined) {
-        const logoPatch = JSON.stringify({ logoUrl: parsed.data.logoUrl.trim() });
-        await this.databaseService.db.execute(
-          sql`UPDATE tenants SET quotas = COALESCE(quotas, '{}'::jsonb) || ${logoPatch}::jsonb, updated_at = NOW() WHERE id = ${id}::uuid`,
-        );
-      }
+    if (
+      parsed.data.name !== undefined ||
+      parsed.data.logoUrl !== undefined ||
+      parsed.data.planCode !== undefined
+    ) {
+      await this.databaseService.db.execute(
+        sql`SELECT super_admin_update_tenant_meta(
+          ${id}::uuid,
+          ${parsed.data.name?.trim() ?? null},
+          ${parsed.data.logoUrl !== undefined ? parsed.data.logoUrl.trim() : null},
+          ${parsed.data.planCode?.trim() ?? null}
+        )`,
+      );
     }
 
     await this.writeAudit(req, 'tenant.update', 'tenant', id, id, {
@@ -376,6 +385,26 @@ export class SuperAdminController {
     });
 
     return { ok: true };
+  }
+
+  @Patch('tenants/:id/flags')
+  async updateTenantFlags(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    const parsed = updateTenantFlagsSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+
+    const res = await this.databaseService.db.execute<{ feature_flags: Record<string, boolean> | null }>(
+      sql`SELECT super_admin_update_tenant_flags(${id}::uuid, ${JSON.stringify(parsed.data.flags)}::jsonb) AS feature_flags`,
+    );
+
+    const updatedFlags = res.rows[0]?.feature_flags;
+    if (!updatedFlags) {
+      throw new NotFoundException('Tenant tidak ditemukan.');
+    }
+
+    await this.writeAudit(req, 'tenant.flags.update', 'tenant', id, id, { flags: parsed.data.flags });
+    return { ok: true, featureFlags: updatedFlags };
   }
 
   @Post('users')
@@ -413,16 +442,6 @@ export class SuperAdminController {
     const d = parsed.data;
     const passwordHash = d.password ? this.hashPassword(d.password) : null;
 
-    if (d.email) {
-      const normalizedEmail = d.email.trim().toLowerCase();
-      const dup = await this.databaseService.db.execute<{ id: string }>(
-        sql`SELECT id FROM users WHERE lower(email) = ${normalizedEmail} AND id <> ${id}::uuid AND deleted_at IS NULL LIMIT 1`,
-      );
-      if (dup.rows.length > 0) {
-        throw new BadRequestException('Email tersebut sudah digunakan oleh akun lain.');
-      }
-    }
-
     const res = await this.databaseService.db.execute<{ super_admin_update_user: boolean }>(
       sql`SELECT super_admin_update_user(${id}::uuid, ${d.role ?? null}, ${d.isActive ?? null}, ${passwordHash})`,
     );
@@ -438,17 +457,26 @@ export class SuperAdminController {
       d.briefingRole !== undefined ||
       d.erpSalesPersonCode !== undefined
     ) {
-      await this.databaseService.db.execute(
-        sql`UPDATE users SET
-          full_name = COALESCE(${d.fullName?.trim() ?? null}, full_name),
-          email = COALESCE(${d.email ? d.email.trim().toLowerCase() : null}, email),
-          tenant_id = COALESCE(${d.tenantId ?? null}::uuid, tenant_id),
-          whatsapp_phone = CASE WHEN ${d.whatsappPhone !== undefined} THEN ${d.whatsappPhone?.trim() || null} ELSE whatsapp_phone END,
-          briefing_role = COALESCE(${d.briefingRole ?? null}, briefing_role),
-          erp_sales_person_code = CASE WHEN ${d.erpSalesPersonCode !== undefined} THEN ${d.erpSalesPersonCode?.trim() || null} ELSE erp_sales_person_code END,
-          updated_at = NOW()
-        WHERE id = ${id}::uuid`,
-      );
+      try {
+        await this.databaseService.db.execute(
+          sql`SELECT super_admin_update_user_profile(
+            ${id}::uuid,
+            ${d.fullName?.trim() ?? null},
+            ${d.email ? d.email.trim().toLowerCase() : null},
+            ${d.tenantId ?? null}::uuid,
+            ${d.whatsappPhone !== undefined},
+            ${d.whatsappPhone?.trim() || null},
+            ${d.briefingRole ?? null},
+            ${d.erpSalesPersonCode !== undefined},
+            ${d.erpSalesPersonCode?.trim() || null}
+          )`,
+        );
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('EMAIL_EXISTS')) {
+          throw new BadRequestException('Email tersebut sudah digunakan oleh akun lain.');
+        }
+        throw err;
+      }
     }
 
     await this.writeAudit(req, 'user.update', 'user', id, d.tenantId ?? null, {
@@ -464,10 +492,10 @@ export class SuperAdminController {
 
   @Delete('users/:id')
   async deleteUser(@Req() req: AuthRequest, @Param('id') id: string) {
-    const res = await this.databaseService.db.execute<{ id: string }>(
-      sql`UPDATE users SET deleted_at = NOW(), is_active = FALSE, updated_at = NOW() WHERE id = ${id}::uuid AND deleted_at IS NULL RETURNING id`,
+    const res = await this.databaseService.db.execute<{ tenant_id: string | null }>(
+      sql`SELECT super_admin_soft_delete_user(${id}::uuid) AS tenant_id`,
     );
-    if (res.rows.length === 0) {
+    if (!res.rows[0]?.tenant_id) {
       throw new NotFoundException('User tidak ditemukan.');
     }
     await this.writeAudit(req, 'user.delete', 'user', id, null, {});
@@ -525,6 +553,14 @@ export class SuperAdminController {
 
   @Delete('plans/:id')
   async deletePlan(@Req() req: AuthRequest, @Param('id') id: string) {
+    const usage = await this.databaseService.db.execute<{ cnt: number }>(
+      sql`SELECT super_admin_count_tenants_by_plan(${id}::uuid) AS cnt`,
+    );
+    if ((usage.rows[0]?.cnt ?? 0) > 0) {
+      throw new BadRequestException(
+        `Paket masih digunakan oleh ${usage.rows[0].cnt} tenant. Pindahkan tenant ke paket lain terlebih dahulu.`,
+      );
+    }
     await this.databaseService.db.execute(
       sql`DELETE FROM platform_plans WHERE id = ${id}::uuid`,
     );
