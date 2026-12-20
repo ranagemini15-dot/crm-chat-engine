@@ -13,7 +13,7 @@ import {
   Smartphone,
   Users,
   X,
-  XCircle, ShieldCheck, SlidersHorizontal,
+  XCircle, ShieldCheck, SlidersHorizontal, Cpu,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { PasswordInput } from '@/components/PasswordInput';
@@ -21,6 +21,7 @@ import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
 
 import { AuditLogsTab, type SuperAdminAuditLogItem } from './AuditLogsTab';
+import { QueueHealthTab, type QueueHealthPayload } from './QueueHealthTab';
 import { FeatureFlagsTab } from './FeatureFlagsTab';
 
 import { TenantsTab } from './TenantsTab';
@@ -31,10 +32,100 @@ import type { TenantItem, GlobalUserItem, PlatformPlanItem, SuperAdminOverview }
 
 export default function SuperAdminPage() {
   const { confirmDialog, toast } = useUiFeedback();
-  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit' | 'queues'>('tenants');
   const loadAuditLogs = async (limit: number): Promise<SuperAdminAuditLogItem[]> => {
     const res = await apiFetch<SuperAdminAuditLogItem[]>(`/super-admin/audit-logs?limit=${limit}`);
     return Array.isArray(res) ? res : [];
+  };
+  const loadQueueHealth = async (): Promise<QueueHealthPayload> => {
+    return apiFetch<QueueHealthPayload>('/super-admin/queues');
+  };
+  const toggleQueuePause = async (queueName: string, pause: boolean): Promise<void> => {
+    const action = pause ? 'pause' : 'resume';
+    await apiFetch(`/super-admin/queues/${encodeURIComponent(queueName)}/${action}`, {
+      method: 'POST',
+    });
+    toast(`Antrean "${queueName}" berhasil ${pause ? 'dijeda' : 'dilanjutkan'}.`, 'success');
+  };
+  const retryQueueJob = async (queueName: string, jobId: string): Promise<void> => {
+    await apiFetch(
+      `/super-admin/queues/${encodeURIComponent(queueName)}/jobs/${encodeURIComponent(jobId)}/retry`,
+      { method: 'POST' },
+    );
+    toast(`Job #${jobId} dikirim ulang ke antrean.`, 'success');
+  };
+  const removeQueueJob = async (queueName: string, jobId: string): Promise<void> => {
+    await apiFetch(
+      `/super-admin/queues/${encodeURIComponent(queueName)}/jobs/${encodeURIComponent(jobId)}`,
+      { method: 'DELETE' },
+    );
+    toast(`Job #${jobId} dihapus dari antrean.`, 'success');
+  };
+  const syncChannelStatus = async (channelId: string): Promise<void> => {
+    const res = await apiFetch<{
+      ok: boolean;
+      id: string;
+      status: string;
+      updated: boolean;
+      reason?: string;
+    }>(`/super-admin/channels/${encodeURIComponent(channelId)}/sync-status`, {
+      method: 'POST',
+    });
+    if (res?.status) {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              channels: prev.channels.map((c) =>
+                c.id === channelId ? { ...c, status: res.status } : c,
+              ),
+              totals: {
+                ...prev.totals,
+                onlineChannels: prev.channels.filter((c) =>
+                  c.id === channelId ? res.status === 'open' : c.status === 'open',
+                ).length,
+              },
+            }
+          : prev,
+      );
+    }
+    if (res?.reason === 'skipped_non_evolution') {
+      toast('Channel Cloud API dilewati (bukan instance Evolution/Baileys).', 'info');
+    } else if (res?.reason) {
+      toast(`Sinkronisasi channel selesai dengan catatan: ${res.reason}`, 'info');
+    } else {
+      toast(`Status channel diperbarui: ${res?.status ?? '-'}.`, 'success');
+    }
+  };
+  const syncAllChannelsStatus = async (): Promise<void> => {
+    const res = await apiFetch<{
+      ok: boolean;
+      total: number;
+      updatedCount: number;
+      results: Array<{ id: string; status: string; updated: boolean }>;
+    }>('/super-admin/channels/sync-status', { method: 'POST' });
+    const statusMap = new Map<string, string>();
+    for (const r of res?.results ?? []) statusMap.set(r.id, r.status);
+    if (statusMap.size > 0) {
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextChannels = prev.channels.map((c) =>
+          statusMap.has(c.id) ? { ...c, status: statusMap.get(c.id) ?? c.status } : c,
+        );
+        return {
+          ...prev,
+          channels: nextChannels,
+          totals: {
+            ...prev.totals,
+            onlineChannels: nextChannels.filter((c) => c.status === 'open').length,
+          },
+        };
+      });
+    }
+    toast(
+      `Sinkronisasi massal selesai (${res?.updatedCount ?? 0} dari ${res?.total ?? 0} channel berubah).`,
+      'success',
+    );
   };
   const updateTenantFlags = async (
     tenantId: string,
@@ -502,6 +593,17 @@ export default function SuperAdminPage() {
               <SlidersHorizontal className="h-4 w-4" strokeWidth={1.75} />
               Feature Flags
             </button>
+            <button
+              onClick={() => setTab('queues')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
+                tab === 'queues'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              <Cpu className="h-4 w-4" strokeWidth={1.75} />
+              Queue & Health
+            </button>
           </div>
 
           {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} />}
@@ -514,6 +616,17 @@ export default function SuperAdminPage() {
 
           {tab === 'audit' && <AuditLogsTab loadLogs={loadAuditLogs} />}
           {tab === 'flags' && <FeatureFlagsTab tenants={data.tenants} onToggleFlag={updateTenantFlags} />}
+          {tab === 'queues' && (
+            <QueueHealthTab
+              channels={data.channels}
+              loadHealth={loadQueueHealth}
+              onTogglePause={toggleQueuePause}
+              onRetryJob={retryQueueJob}
+              onRemoveJob={removeQueueJob}
+              onSyncChannel={syncChannelStatus}
+              onSyncAllChannels={syncAllChannelsStatus}
+            />
+          )}
         </div>
       )}
 

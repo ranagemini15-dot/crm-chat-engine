@@ -12,8 +12,19 @@ import {
   Query,
   Req,
   UseGuards,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Queue } from 'bullmq';
+import {
+  QUEUE_AI_ADVISOR,
+  QUEUE_AI_ADVISOR_NIGHTLY,
+  QUEUE_AI_BRIEFING_DISPATCHER,
+  QUEUE_EXTERNAL_TRANSACTIONAL,
+  QUEUE_INBOUND_REALTIME,
+  QUEUE_OUTBOUND_BROADCAST,
+  QUEUE_PARTNER_OFFER_SYNC,
+} from '@crm/shared';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { DatabaseService } from '../../database/database.service';
@@ -80,6 +91,21 @@ const planSchema = z.object({
   quotas: quotasSchema,
 });
 
+interface PlatformQueueMeta {
+  name: string;
+  label: string;
+  group: 'realtime' | 'outbound' | 'ai' | 'sync';
+}
+
+const PLATFORM_QUEUES: readonly PlatformQueueMeta[] = [
+  { name: QUEUE_INBOUND_REALTIME, label: 'Inbound Webhook & Bot', group: 'realtime' },
+  { name: QUEUE_EXTERNAL_TRANSACTIONAL, label: 'Outbound Transactional (ERP/POS)', group: 'outbound' },
+  { name: QUEUE_OUTBOUND_BROADCAST, label: 'Outbound Broadcast', group: 'outbound' },
+  { name: QUEUE_AI_ADVISOR, label: 'AI Advisor (On-demand)', group: 'ai' },
+  { name: QUEUE_AI_ADVISOR_NIGHTLY, label: 'AI Advisor Nightly', group: 'ai' },
+  { name: QUEUE_AI_BRIEFING_DISPATCHER, label: 'AI Briefing Dispatcher', group: 'ai' },
+  { name: QUEUE_PARTNER_OFFER_SYNC, label: 'Partner Offer Sync', group: 'sync' },
+];
 interface AuthRequest {
   user?: {
     userId?: string;
@@ -94,12 +120,27 @@ interface AuthRequest {
 @Controller('super-admin')
 @UseGuards(JwtAuthGuard, RolesGuard)
 @Roles('super_admin')
-export class SuperAdminController {
+export class SuperAdminController implements OnModuleDestroy {
+  private readonly queues = new Map<string, Queue>();
+
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
     private readonly configService: ConfigService,
-  ) {}
+  ) {
+    const bullConnection = {
+      host: this.configService.get<string>('REDIS_HOST', 'localhost'),
+      port: Number(this.configService.get<string>('REDIS_PORT', '6379')),
+      db: Number(this.configService.get<string>('REDIS_BULLMQ_DB', '0')),
+    };
+    for (const meta of PLATFORM_QUEUES) {
+      this.queues.set(meta.name, new Queue(meta.name, { connection: bullConnection }));
+    }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await Promise.allSettled(Array.from(this.queues.values()).map((q) => q.close()));
+  }
 
   private hashPassword(password: string): string {
     const salt = randomBytes(16).toString('hex');
@@ -574,6 +615,317 @@ export class SuperAdminController {
     return { deleted: true };
   }
 
+  private getManagedQueue(queueName: string): Queue {
+    const queue = this.queues.get(queueName);
+    if (!queue) {
+      throw new BadRequestException(`Antrean "${queueName}" tidak dikenali.`);
+    }
+    return queue;
+  }
+
+  private extractSafeUuid(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+      ? value
+      : null;
+  }
+
+  private sanitizeJobData(raw: unknown): Record<string, unknown> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return {};
+    }
+    const allowed = new Set([
+      'tenantId',
+      'channelId',
+      'campaignId',
+      'broadcastId',
+      'recipientId',
+      'contactId',
+      'messageId',
+      'conversationId',
+      'requestId',
+      'correlationId',
+      'dateYmd',
+      'purpose',
+      'type',
+      'action',
+      'source',
+      'jobKind',
+      'partnerCode',
+      'erpCompanyCode',
+      'mode',
+    ]);
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+      if (!allowed.has(key)) continue;
+      if (typeof val === 'string') {
+        out[key] = val.length > 120 ? `${val.slice(0, 120)}...` : val;
+      } else if (typeof val === 'number' || typeof val === 'boolean' || val === null) {
+        out[key] = val;
+      }
+    }
+    return out;
+  }
+
+  @Get('queues')
+  async getQueueHealth() {
+    const infraPromise = this.checkInfrastructure();
+    const queueResults = await Promise.all(
+      PLATFORM_QUEUES.map(async (meta) => {
+        const queue = this.getManagedQueue(meta.name);
+        const [counts, paused, failed] = await Promise.all([
+          queue.getJobCounts('waiting', 'active', 'delayed', 'failed', 'completed'),
+          queue.isPaused(),
+          queue.getFailed(0, 19),
+        ]);
+        return {
+          summary: {
+            name: meta.name,
+            label: meta.label,
+            group: meta.group,
+            paused,
+            counts: {
+              waiting: counts.waiting ?? 0,
+              active: counts.active ?? 0,
+              delayed: counts.delayed ?? 0,
+              failed: counts.failed ?? 0,
+              completed: counts.completed ?? 0,
+            },
+          },
+          failedJobs: failed.map((job) => {
+            const dataObj =
+              job.data && typeof job.data === 'object' && !Array.isArray(job.data)
+                ? (job.data as Record<string, unknown>)
+                : {};
+            return {
+              id: String(job.id ?? ''),
+              queueName: meta.name,
+              name: job.name,
+              tenantId: typeof dataObj.tenantId === 'string' ? dataObj.tenantId : null,
+              attemptsMade: job.attemptsMade ?? 0,
+              failedReason: String(job.failedReason ?? 'Unknown error').slice(0, 1000),
+              timestamp: job.timestamp ?? Date.now(),
+              finishedOn: job.finishedOn ?? null,
+              dataPreview: this.sanitizeJobData(job.data),
+            };
+          }),
+        };
+      }),
+    );
+
+    const infrastructure = await infraPromise;
+    const failedJobs = queueResults
+      .flatMap((r) => r.failedJobs)
+      .sort((a, b) => (b.finishedOn ?? b.timestamp) - (a.finishedOn ?? a.timestamp))
+      .slice(0, 100);
+
+    return {
+      checkedAt: new Date().toISOString(),
+      infrastructure,
+      queues: queueResults.map((r) => r.summary),
+      failedJobs,
+    };
+  }
+
+  @Post('queues/:name/pause')
+  async pauseQueue(@Req() req: AuthRequest, @Param('name') name: string) {
+    const queue = this.getManagedQueue(name);
+    await queue.pause();
+    await this.writeAudit(req, 'queue.pause', 'queue', name, null, { queueName: name });
+    return { ok: true, name, paused: true };
+  }
+
+  @Post('queues/:name/resume')
+  async resumeQueue(@Req() req: AuthRequest, @Param('name') name: string) {
+    const queue = this.getManagedQueue(name);
+    await queue.resume();
+    await this.writeAudit(req, 'queue.resume', 'queue', name, null, { queueName: name });
+    return { ok: true, name, paused: false };
+  }
+
+  @Post('queues/:name/jobs/:jobId/retry')
+  async retryQueueJob(
+    @Req() req: AuthRequest,
+    @Param('name') name: string,
+    @Param('jobId') jobId: string,
+  ) {
+    const queue = this.getManagedQueue(name);
+    const job = await queue.getJob(jobId);
+    if (!job) {
+      throw new NotFoundException(`Job #${jobId} tidak ditemukan di antrean "${name}".`);
+    }
+    await job.retry('failed', { resetAttemptsMade: true, resetAttemptsStarted: true });
+    const dataObj =
+      job.data && typeof job.data === 'object' && !Array.isArray(job.data)
+        ? (job.data as Record<string, unknown>)
+        : {};
+    await this.writeAudit(
+      req,
+      'queue.job.retry',
+      'queue',
+      `${name}:${jobId}`,
+      this.extractSafeUuid(dataObj.tenantId),
+      { queueName: name, jobId, jobName: job.name },
+    );
+    return { ok: true, name, jobId };
+  }
+
+  @Delete('queues/:name/jobs/:jobId')
+  async removeQueueJob(
+    @Req() req: AuthRequest,
+    @Param('name') name: string,
+    @Param('jobId') jobId: string,
+  ) {
+    const queue = this.getManagedQueue(name);
+    const job = await queue.getJob(jobId);
+    if (!job) {
+      throw new NotFoundException(`Job #${jobId} tidak ditemukan di antrean "${name}".`);
+    }
+    await job.remove();
+    await this.writeAudit(req, 'queue.job.remove', 'queue', `${name}:${jobId}`, null, {
+      queueName: name,
+      jobId,
+      jobName: job.name,
+    });
+    return { ok: true, deleted: true, name, jobId };
+  }
+
+  private async syncEvolutionChannelStatus(channel: {
+    id: string;
+    tenant_id: string;
+    instance_name: string;
+    engine_type: string;
+    status: string;
+  }) {
+    const engine = (channel.engine_type ?? '').toLowerCase();
+    if (!channel.instance_name || engine === 'cloud_api' || engine === 'meta_cloud') {
+      return {
+        id: channel.id,
+        previousStatus: channel.status,
+        status: channel.status,
+        updated: false,
+        reason: 'skipped_non_evolution',
+      };
+    }
+
+    const evoBase = this.configService
+      .get<string>('EVOLUTION_BASE_URL', 'http://localhost:8085')
+      .replace(/\/+$/, '');
+    const evoKey = this.configService.get<string>('EVOLUTION_API_KEY', '');
+    if (!evoKey) {
+      throw new BadRequestException('EVOLUTION_API_KEY belum dikonfigurasi di server.');
+    }
+
+    try {
+      const url = `${evoBase}/instance/connectionState/${encodeURIComponent(channel.instance_name)}`;
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { apikey: evoKey },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) {
+        return {
+          id: channel.id,
+          previousStatus: channel.status,
+          status: channel.status,
+          updated: false,
+          reason: `http_${res.status}`,
+        };
+      }
+      const payload = (await res.json()) as { instance?: { state?: string } };
+      const nextState = payload?.instance?.state?.trim();
+      if (!nextState) {
+        return {
+          id: channel.id,
+          previousStatus: channel.status,
+          status: channel.status,
+          updated: false,
+          reason: 'empty_state',
+        };
+      }
+
+      if (nextState !== channel.status) {
+        await this.databaseService.db.execute(
+          sql`SELECT super_admin_update_channel_status(${channel.id}::uuid, ${nextState})`,
+        );
+      }
+      return {
+        id: channel.id,
+        previousStatus: channel.status,
+        status: nextState,
+        updated: nextState !== channel.status,
+      };
+    } catch (err) {
+      return {
+        id: channel.id,
+        previousStatus: channel.status,
+        status: channel.status,
+        updated: false,
+        reason: err instanceof Error ? err.message.slice(0, 120) : 'fetch_error',
+      };
+    }
+  }
+
+  @Post('channels/sync-status')
+  async syncAllChannels(@Req() req: AuthRequest) {
+    const channelsRes = await this.databaseService.db.execute<{
+      id: string;
+      tenant_id: string;
+      instance_name: string;
+      engine_type: string;
+      status: string;
+    }>(sql`SELECT * FROM super_admin_list_all_channels()`);
+
+    const results: Array<{
+      id: string;
+      previousStatus: string;
+      status: string;
+      updated: boolean;
+      reason?: string;
+    }> = [];
+    const batchSize = 5;
+    for (let i = 0; i < channelsRes.rows.length; i += batchSize) {
+      const slice = channelsRes.rows.slice(i, i + batchSize);
+      const batchOut = await Promise.all(slice.map((ch) => this.syncEvolutionChannelStatus(ch)));
+      results.push(...batchOut);
+    }
+
+    const updatedCount = results.filter((r) => r.updated).length;
+    await this.writeAudit(req, 'channel.sync_all', 'channel', 'all', null, {
+      total: results.length,
+      updatedCount,
+    });
+    return { ok: true, total: results.length, updatedCount, results };
+  }
+
+  @Post('channels/:id/sync-status')
+  async syncSingleChannel(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!this.extractSafeUuid(id)) {
+      throw new BadRequestException('Channel ID tidak valid.');
+    }
+    const channelsRes = await this.databaseService.db.execute<{
+      id: string;
+      tenant_id: string;
+      instance_name: string;
+      engine_type: string;
+      status: string;
+    }>(sql`SELECT * FROM super_admin_list_all_channels()`);
+
+    const target = channelsRes.rows.find((ch) => ch.id === id);
+    if (!target) {
+      throw new NotFoundException('Channel tidak ditemukan.');
+    }
+    const result = await this.syncEvolutionChannelStatus(target);
+    await this.writeAudit(
+      req,
+      'channel.sync',
+      'channel',
+      target.id,
+      this.extractSafeUuid(target.tenant_id),
+      result,
+    );
+    return { ok: true, ...result };
+  }
   private async checkInfrastructure() {
     let postgres = 'down';
     let redis = 'down';
