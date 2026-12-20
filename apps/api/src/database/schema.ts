@@ -646,9 +646,24 @@ export const commerceProducts = pgTable('commerce_products', {
   name: varchar('name', { length: 200 }).notNull(),
   description: text('description'),
   category: varchar('category', { length: 100 }),
-  priceAmount: integer('price_amount').notNull().default(0),
+  priceAmount: bigint('price_amount', { mode: 'number' }).notNull().default(0),
+  compareAtPrice: bigint('compare_at_price', { mode: 'number' }),
   stockQty: integer('stock_qty').notNull().default(0),
+  variants: jsonb('variants')
+    .$type<Array<{ sku: string; label: string; priceAmount: number; stockQty: number }>>()
+    .notNull()
+    .default([]),
+  waCatalogRetailerId: varchar('wa_catalog_retailer_id', { length: 120 }),
   imageUrl: text('image_url'),
+  source: varchar('source', { length: 24 }).notNull().default('manual'),
+  erpProductId: integer('erp_product_id'),
+  erpProductCode: varchar('erp_product_code', { length: 80 }),
+  erpMinStock: integer('erp_min_stock'),
+  erpPricelists: jsonb('erp_pricelists')
+    .$type<Array<{ minQty: number; price: number; discountPct?: number; isActive?: boolean }>>()
+    .notNull()
+    .default([]),
+  erpSyncedAt: timestamp('erp_synced_at', { withTimezone: true }),
   isActive: boolean('is_active').notNull().default(true),
   deletedAt: timestamp('deleted_at', { withTimezone: true }),
   deletedBy: uuid('deleted_by'),
@@ -662,20 +677,105 @@ export const commerceOrders = pgTable('commerce_orders', {
     .notNull()
     .references(() => tenants.id, { onDelete: 'cascade' }),
   orderCode: varchar('order_code', { length: 40 }).notNull(),
+  idempotencyKey: varchar('idempotency_key', { length: 120 }),
   contactId: uuid('contact_id').references(() => contacts.id, { onDelete: 'set null' }),
+  channelId: uuid('channel_id').references(() => waChannels.id, { onDelete: 'set null' }),
   customerName: varchar('customer_name', { length: 150 }),
   customerPhone: varchar('customer_phone', { length: 32 }).notNull(),
   items: jsonb('items')
-    .$type<Array<{ productId?: string; name: string; qty: number; price: number }>>()
+    .$type<Array<{ productId?: string; sku?: string; variantSku?: string; name: string; qty: number; price: number }>>()
     .notNull()
     .default([]),
-  totalAmount: integer('total_amount').notNull().default(0),
+  subtotalAmount: bigint('subtotal_amount', { mode: 'number' }).notNull().default(0),
+  discountAmount: bigint('discount_amount', { mode: 'number' }).notNull().default(0),
+  shippingAmount: bigint('shipping_amount', { mode: 'number' }).notNull().default(0),
+  taxRateBps: integer('tax_rate_bps').notNull().default(0),
+  taxAmount: bigint('tax_amount', { mode: 'number' }).notNull().default(0),
+  totalAmount: bigint('total_amount', { mode: 'number' }).notNull().default(0),
+  voucherCode: varchar('voucher_code', { length: 60 }),
+  currency: varchar('currency', { length: 8 }).notNull().default('IDR'),
   pointsEarned: integer('points_earned').notNull().default(0),
   paymentStatus: varchar('payment_status', { length: 32 }).notNull().default('unpaid'),
+  paymentProvider: varchar('payment_provider', { length: 32 }),
+  paymentUrl: text('payment_url'),
+  paymentExternalId: varchar('payment_external_id', { length: 128 }),
+  paidAt: timestamp('paid_at', { withTimezone: true }),
   orderStatus: varchar('order_status', { length: 32 }).notNull().default('pending'),
+  shippingCourier: varchar('shipping_courier', { length: 80 }),
+  trackingNumber: varchar('tracking_number', { length: 120 }),
+  shippedAt: timestamp('shipped_at', { withTimezone: true }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }),
+  stockReleasedAt: timestamp('stock_released_at', { withTimezone: true }),
+  abandonedReminderSentAt: timestamp('abandoned_reminder_sent_at', { withTimezone: true }),
+  erpSoNumber: varchar('erp_so_number', { length: 80 }),
+  metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
   notes: text('notes'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const commerceVouchers = pgTable('commerce_vouchers', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  code: varchar('code', { length: 60 }).notNull(),
+  name: varchar('name', { length: 150 }).notNull(),
+  discountType: varchar('discount_type', { length: 16 }).notNull().default('fixed'),
+  discountValue: bigint('discount_value', { mode: 'number' }).notNull().default(0),
+  maxDiscountAmount: bigint('max_discount_amount', { mode: 'number' }),
+  minOrderAmount: bigint('min_order_amount', { mode: 'number' }).notNull().default(0),
+  usageLimit: integer('usage_limit'),
+  usedCount: integer('used_count').notNull().default(0),
+  startsAt: timestamp('starts_at', { withTimezone: true }),
+  endsAt: timestamp('ends_at', { withTimezone: true }),
+  isActive: boolean('is_active').notNull().default(true),
+  deletedAt: timestamp('deleted_at', { withTimezone: true }),
+  deletedBy: uuid('deleted_by'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const commercePaymentConfigs = pgTable('commerce_payment_configs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .unique()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  provider: varchar('provider', { length: 32 }).notNull().default('manual'),
+  isSandbox: boolean('is_sandbox').notNull().default(true),
+  isEnabled: boolean('is_enabled').notNull().default(false),
+  merchantId: varchar('merchant_id', { length: 120 }),
+  encryptedServerKey: text('encrypted_server_key'),
+  encryptedClientKey: text('encrypted_client_key'),
+  encryptedWebhookSecret: text('encrypted_webhook_secret'),
+  defaultExpiryMinutes: integer('default_expiry_minutes').notNull().default(1440),
+  abandonedReminderMinutes: integer('abandoned_reminder_minutes').notNull().default(60),
+  defaultTaxRateBps: integer('default_tax_rate_bps').notNull().default(0),
+  autoNotifyWa: boolean('auto_notify_wa').notNull().default(true),
+  erpAutoSync: boolean('erp_auto_sync').notNull().default(false),
+  erpSyncIntervalMinutes: integer('erp_sync_interval_minutes').notNull().default(60),
+  erpLastSyncAt: timestamp('erp_last_sync_at', { withTimezone: true }),
+  erpLastSyncSummary: jsonb('erp_last_sync_summary').$type<Record<string, unknown> | null>(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const commercePaymentEvents = pgTable('commerce_payment_events', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  provider: varchar('provider', { length: 32 }).notNull(),
+  externalEventId: varchar('external_event_id', { length: 160 }).notNull(),
+  orderId: uuid('order_id').references(() => commerceOrders.id, { onDelete: 'set null' }),
+  orderCode: varchar('order_code', { length: 40 }),
+  eventStatus: varchar('event_status', { length: 32 }).notNull(),
+  signatureValid: boolean('signature_valid').notNull().default(false),
+  amount: bigint('amount', { mode: 'number' }),
+  rawPayload: jsonb('raw_payload').$type<Record<string, unknown>>().notNull().default({}),
+  processedAt: timestamp('processed_at', { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 export const loyaltyRewards = pgTable('loyalty_rewards', {

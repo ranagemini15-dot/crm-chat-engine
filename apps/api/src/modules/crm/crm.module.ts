@@ -7,6 +7,8 @@ import { ContactsController } from './contacts.controller';
 import { CtwaCapiService } from './ctwa-capi.service';
 import { CtwaCapiWorker } from './ctwa-capi.worker';
 import { CommerceController } from './commerce.controller';
+import { CommerceService } from './commerce.service';
+import { CommerceWorker } from './commerce.worker';
 import { CtwaPublicController } from './ctwa-public.controller';
 import { CtwaController } from './ctwa.controller';
 import { DashboardController } from './dashboard.controller';
@@ -45,7 +47,9 @@ import { WidgetPublicController } from './widget-public.controller';
     ContactJobsWorker,
     CtwaCapiService,
     CtwaCapiWorker,
+    CommerceService,
+    CommerceWorker,
   ],
-  exports: [ContactJobsService, CtwaCapiService],
+  exports: [ContactJobsService, CtwaCapiService, CommerceService],
 })
 export class CrmModule {}

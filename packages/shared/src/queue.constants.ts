@@ -8,3 +8,4 @@ export const QUEUE_AI_BRIEFING_DISPATCHER = 'ai-briefing-dispatcher';
 export const QUEUE_PARTNER_OFFER_SYNC = 'partner-offer-sync';
 export const QUEUE_CONTACT_JOBS = 'contact-jobs';
 export const QUEUE_CTWA_CAPI = 'ctwa-capi';
+export const QUEUE_COMMERCE_JOBS = 'commerce-jobs';
