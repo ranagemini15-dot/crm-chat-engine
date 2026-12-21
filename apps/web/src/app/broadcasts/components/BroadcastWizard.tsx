@@ -7,6 +7,8 @@ import {
   FileSpreadsheet,
   FileText,
   Image as ImageIcon,
+  Pencil,
+  Save,
   Send,
   ShieldCheck,
   Sparkles,
@@ -28,6 +30,7 @@ import {
   type ActionResult,
   type AiTargetAdvice,
   type AudienceOptions,
+  type CampaignItem,
   type ChannelOption,
   type TargetAudienceFilter,
   type TargetMode,
@@ -37,6 +40,8 @@ interface BroadcastWizardProps {
   channels: ChannelOption[];
   audienceOptions: AudienceOptions | null;
   timezone: string;
+  editingCampaign?: CampaignItem | null;
+  duplicateFrom?: CampaignItem | null;
   initialDraft?: {
     name?: string;
     segmentMode?: TargetMode;
@@ -45,6 +50,19 @@ interface BroadcastWizardProps {
     draftMessage?: string;
   } | null;
   onSuccess: (message: string) => void;
+  onCancel?: () => void;
+}
+
+function toLocalDateTimeInput(iso?: string | null): string {
+  const d = iso ? new Date(iso) : new Date(Date.now() + 60 * 60 * 1000);
+  if (Number.isNaN(d.getTime())) {
+    const fallback = new Date(Date.now() + 60 * 60 * 1000);
+    fallback.setMinutes(fallback.getMinutes() - fallback.getTimezoneOffset());
+    return fallback.toISOString().slice(0, 16);
+  }
+  const local = new Date(d.getTime());
+  local.setMinutes(local.getMinutes() - local.getTimezoneOffset());
+  return local.toISOString().slice(0, 16);
 }
 
 function makeIdempotencyKey(): string {
@@ -88,29 +106,52 @@ export function BroadcastWizard({
   channels,
   audienceOptions,
   timezone,
+  editingCampaign,
+  duplicateFrom,
   initialDraft,
   onSuccess,
+  onCancel,
 }: BroadcastWizardProps) {
   const { alertDialog, confirmDialog, toast } = useUiFeedback();
 
+  const sourceCampaign = editingCampaign ?? duplicateFrom ?? null;
+  const sourceFilter = sourceCampaign?.ctaPayload?.targetFilter;
+  const sourceMedia = sourceCampaign?.ctaPayload?.media;
+  const isEditMode = Boolean(editingCampaign);
+  const canEditTargets =
+    !editingCampaign ||
+    editingCampaign.status === 'draft' ||
+    (editingCampaign.status === 'scheduled' && editingCampaign.sentCount === 0);
+
   const [step, setStep] = useState(1);
-  const [name, setName] = useState(initialDraft?.name ?? '');
+  const [name, setName] = useState(
+    editingCampaign
+      ? editingCampaign.name
+      : duplicateFrom
+        ? `Salinan - ${duplicateFrom.name}`
+        : (initialDraft?.name ?? ''),
+  );
   const [targetMode, setTargetMode] = useState<TargetMode>(
-    initialDraft?.segmentMode ??
+    sourceFilter?.mode ??
+      initialDraft?.segmentMode ??
       (initialDraft?.segmentTags?.length
         ? 'tags'
         : initialDraft?.temperature
           ? 'lead_temperature'
           : 'all'),
   );
-  const [selectedTags, setSelectedTags] = useState<string[]>(initialDraft?.segmentTags ?? []);
+  const [selectedTags, setSelectedTags] = useState<string[]>(
+    sourceFilter?.tags ?? initialDraft?.segmentTags ?? [],
+  );
   const [temperature, setTemperature] = useState<'hot' | 'warm' | 'cold'>(
-    initialDraft?.temperature ?? 'hot',
+    sourceFilter?.temperature ?? initialDraft?.temperature ?? 'hot',
   );
   const [dealStage, setDealStage] = useState<
     'all_deals' | 'new' | 'qualified' | 'negotiation' | 'won' | 'lost'
-  >('all_deals');
-  const [excelTargets, setExcelTargets] = useState<Array<{ phone: string; name?: string }>>([]);
+  >(sourceFilter?.dealStage ?? 'all_deals');
+  const [excelTargets, setExcelTargets] = useState<Array<{ phone: string; name?: string }>>(
+    sourceFilter?.customTargets ?? [],
+  );
   const [excelFileName, setExcelFileName] = useState('');
 
   const [targetPreviewCount, setTargetPreviewCount] = useState<number | null>(null);
@@ -118,32 +159,62 @@ export function BroadcastWizard({
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [aiTargetAdvice, setAiTargetAdvice] = useState<AiTargetAdvice | null>(null);
 
-  const [channelId, setChannelId] = useState(channels[0]?.id ?? '');
+  const [channelId, setChannelId] = useState(
+    sourceCampaign?.channelId || channels[0]?.id || '',
+  );
   const [message, setMessage] = useState(
-    initialDraft?.draftMessage ??
+    sourceCampaign?.templateContent ??
+      initialDraft?.draftMessage ??
       '{Halo|Hai|Selamat pagi} {{name|Kak}}, ada promo spesial minggu ini untuk {{company|bisnis Anda}}!',
   );
-  const [ctas, setCtas] = useState<CtaAction[]>([]);
+  const [ctas, setCtas] = useState<CtaAction[]>(sourceCampaign?.ctaPayload?.ctas ?? []);
   const [media, setMedia] = useState<{
     base64: string;
     mimeType: string;
     fileName: string;
     previewUrl: string;
     isPdf: boolean;
-  } | null>(null);
-  const [fallbackMode, setFallbackMode] = useState<CtaFallbackMode>('NUMBERED_TEXT');
-
-  const [scheduleMode, setScheduleMode] = useState<'now' | 'scheduled'>('now');
-  const [scheduledAtInput, setScheduledAtInput] = useState(() => {
-    const d = new Date(Date.now() + 60 * 60 * 1000);
-    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-    return d.toISOString().slice(0, 16);
+  } | null>(() => {
+    if (!sourceMedia?.base64 || !sourceMedia?.mimeType) return null;
+    const isPdf = sourceMedia.mimeType === 'application/pdf';
+    return {
+      base64: sourceMedia.base64,
+      mimeType: sourceMedia.mimeType,
+      fileName: sourceMedia.fileName || (isPdf ? 'dokumen.pdf' : 'gambar.jpg'),
+      previewUrl: `data:${sourceMedia.mimeType};base64,${sourceMedia.base64}`,
+      isPdf,
+    };
   });
+  const hadOriginalMedia = Boolean(sourceMedia?.fileName || sourceMedia?.base64);
+  const [fallbackMode, setFallbackMode] = useState<CtaFallbackMode>(
+    sourceCampaign?.ctaPayload?.mode ?? 'NUMBERED_TEXT',
+  );
 
-  const [minDelaySec, setMinDelaySec] = useState(15);
-  const [maxDelaySec, setMaxDelaySec] = useState(45);
-  const [batchPauseEvery, setBatchPauseEvery] = useState(50);
-  const [batchPauseSec, setBatchPauseSec] = useState(60);
+  const [scheduleMode, setScheduleMode] = useState<'now' | 'scheduled'>(
+    editingCampaign?.status === 'scheduled' && editingCampaign.scheduledAt ? 'scheduled' : 'now',
+  );
+  const [scheduledAtInput, setScheduledAtInput] = useState(() =>
+    toLocalDateTimeInput(editingCampaign?.scheduledAt),
+  );
+
+  const [minDelaySec, setMinDelaySec] = useState(
+    sourceCampaign?.throttleConfig?.minDelayMs !== undefined
+      ? Math.round(sourceCampaign.throttleConfig.minDelayMs / 1000)
+      : 15,
+  );
+  const [maxDelaySec, setMaxDelaySec] = useState(
+    sourceCampaign?.throttleConfig?.maxDelayMs !== undefined
+      ? Math.round(sourceCampaign.throttleConfig.maxDelayMs / 1000)
+      : 45,
+  );
+  const [batchPauseEvery, setBatchPauseEvery] = useState(
+    sourceCampaign?.throttleConfig?.batchPauseEvery ?? 50,
+  );
+  const [batchPauseSec, setBatchPauseSec] = useState(
+    sourceCampaign?.throttleConfig?.batchPauseMs !== undefined
+      ? Math.round(sourceCampaign.throttleConfig.batchPauseMs / 1000)
+      : 60,
+  );
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -311,6 +382,136 @@ export function BroadcastWizard({
     }
   };
 
+  const handleSaveEditCampaign = async (launchAfterSave: boolean) => {
+    if (!editingCampaign) return;
+    if (!name.trim()) {
+      await alertDialog({
+        title: 'Nama Kampanye Kosong',
+        message: 'Silakan isi nama kampanye di Langkah 1.',
+        variant: 'warning',
+      });
+      setStep(1);
+      return;
+    }
+
+    if (canEditTargets && (targetPreviewCount ?? 0) === 0) {
+      await alertDialog({
+        title: 'Target Penerima Kosong',
+        message:
+          'Tidak ada kontak aktif (opt-in) yang cocok dengan segmen target yang dipilih. Silakan ubah pilihan target di Langkah 1.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    if (scheduleMode === 'scheduled') {
+      const dt = new Date(scheduledAtInput);
+      if (Number.isNaN(dt.getTime()) || dt.getTime() <= Date.now()) {
+        await alertDialog({
+          title: 'Jadwal Tidak Valid',
+          message: 'Tanggal & jam publish broadcast harus berada di masa mendatang.',
+          variant: 'warning',
+        });
+        return;
+      }
+    }
+
+    if (launchAfterSave) {
+      const estCount = targetPreviewCount ?? editingCampaign.totalTargets ?? 0;
+      const confirmed = await confirmDialog({
+        title:
+          scheduleMode === 'scheduled'
+            ? 'Simpan & Jadwalkan Broadcast'
+            : 'Simpan & Kirim Broadcast',
+        message:
+          `Perubahan pada "${name.trim()}" akan disimpan dan langsung ${
+            scheduleMode === 'scheduled'
+              ? `dijadwalkan pada ${new Date(scheduledAtInput).toLocaleString('id-ID')} ${formatTimezoneLabel(timezone)}`
+              : 'dikirim ke antrean'
+          } (${estCount} kontak).`,
+        confirmLabel: scheduleMode === 'scheduled' ? 'Ya, Jadwalkan' : 'Ya, Kirim Sekarang',
+        cancelLabel: 'Periksa Lagi',
+        danger: false,
+      });
+      if (!confirmed) return;
+    }
+
+    setSubmitting(true);
+    try {
+      const idempotencyKey = makeIdempotencyKey();
+      const sendPatch = async () => {
+        const res = await fetch(`/api/broadcasts/${encodeURIComponent(editingCampaign.id)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': idempotencyKey,
+          },
+          body: JSON.stringify({
+            name: name.trim(),
+            channelId: channelId || undefined,
+            templateContent: message,
+            ctas,
+            ctaFallbackMode: fallbackMode,
+            ...(canEditTargets ? { targetFilter } : {}),
+            ...(media
+              ? {
+                  media: {
+                    base64: media.base64,
+                    mimeType: media.mimeType,
+                    fileName: media.fileName,
+                  },
+                }
+              : hadOriginalMedia
+                ? { clearMedia: true }
+                : {}),
+            scheduledAt:
+              scheduleMode === 'scheduled' && scheduledAtInput
+                ? new Date(scheduledAtInput).toISOString()
+                : editingCampaign.status === 'scheduled'
+                  ? ''
+                  : undefined,
+            timezone,
+            throttleConfig: {
+              minDelayMs: Math.max(0, minDelaySec) * 1000,
+              maxDelayMs: Math.max(minDelaySec, maxDelaySec) * 1000,
+              batchPauseEvery: Math.max(1, batchPauseEvery),
+              batchPauseMs: Math.max(0, batchPauseSec) * 1000,
+            },
+            launchAfterSave,
+            idempotencyKey,
+          }),
+        });
+        return (await res.json().catch(() => ({}))) as ActionResult<{
+          campaign?: CampaignItem;
+          launch?: { queuedTargets?: number } | null;
+        }>;
+      };
+
+      let result = await sendPatch();
+      if (!result.ok && result.unauthorized && getAuthToken()) {
+        await ensureServerSessionSynced();
+        result = await sendPatch();
+      }
+
+      if (!result.ok) {
+        await alertDialog({
+          title: 'Gagal Menyimpan Perubahan',
+          message: result.error || 'Terjadi kendala saat memperbarui kampanye.',
+          variant: 'error',
+        });
+        return;
+      }
+
+      onSuccess(
+        launchAfterSave
+          ? `Perubahan disimpan & kampanye "${name.trim()}" masuk antrean (${result.data?.launch?.queuedTargets ?? targetPreviewCount ?? 0} kontak).`
+          : `Perubahan kampanye "${name.trim()}" berhasil disimpan.`,
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleLaunchCampaign = async () => {
     const targetSummary = formatTargetSummary(targetFilter);
     const estCount = targetPreviewCount ?? 0;
@@ -443,6 +644,45 @@ export function BroadcastWizard({
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Left: 4-Step Wizard */}
       <div className="rounded-xl border border-slate-200/80 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] lg:col-span-7">
+        {editingCampaign && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900">
+            <div className="flex items-center gap-2">
+              <Pencil className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+              <span>
+                <strong>Mode Edit Kampanye:</strong> {editingCampaign.name}
+                {editingCampaign.status === 'paused' &&
+                  ' (Perubahan pesan, pengirim, dan jeda berlaku untuk sisa penerima saat dilanjutkan.)'}
+                {editingCampaign.status === 'scheduled' &&
+                  ' (Perubahan jadwal & target otomatis memperbarui antrean terjadwal.)'}
+              </span>
+            </div>
+            {onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="font-semibold text-amber-800 underline-offset-2 hover:underline"
+              >
+                Batal Edit
+              </button>
+            )}
+          </div>
+        )}
+        {!editingCampaign && duplicateFrom && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-2.5 text-xs text-blue-900">
+            <span>
+              <strong>Duplikat dari:</strong> {duplicateFrom.name} — Anda bebas mengubah target, pesan, dan jadwal sebagai kampanye baru.
+            </span>
+            {onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="font-semibold text-blue-800 underline-offset-2 hover:underline"
+              >
+                Tutup
+              </button>
+            )}
+          </div>
+        )}
         <div className="mb-6 flex flex-wrap items-center gap-2 text-xs font-medium">
           {[
             '1. Target',
@@ -1239,27 +1479,64 @@ export function BroadcastWizard({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => void handleLaunchCampaign()}
-              disabled={
-                submitting ||
-                !name.trim() ||
-                (scheduleMode === 'scheduled' && !scheduledAtInput)
-              }
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
-            >
-              {scheduleMode === 'scheduled' ? (
-                <Calendar className="h-4 w-4" strokeWidth={1.75} />
-              ) : (
-                <Send className="h-4 w-4" strokeWidth={1.75} />
-              )}
-              {submitting
-                ? 'Memproses Antrean...'
-                : scheduleMode === 'scheduled'
-                  ? 'Jadwalkan Publish Broadcast'
-                  : 'Mulai Broadcast Sekarang'}
-            </button>
+            {isEditMode ? (
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveEditCampaign(false)}
+                  disabled={
+                    submitting ||
+                    !name.trim() ||
+                    (scheduleMode === 'scheduled' && !scheduledAtInput)
+                  }
+                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-primary py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" strokeWidth={1.75} />
+                  {submitting ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+                {editingCampaign?.status === 'draft' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveEditCampaign(true)}
+                    disabled={
+                      submitting ||
+                      !name.trim() ||
+                      (scheduleMode === 'scheduled' && !scheduledAtInput)
+                    }
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg border border-primary/30 bg-accent py-3 text-sm font-semibold text-accent-foreground transition hover:opacity-90 disabled:opacity-50"
+                  >
+                    {scheduleMode === 'scheduled' ? (
+                      <Calendar className="h-4 w-4" strokeWidth={1.75} />
+                    ) : (
+                      <Send className="h-4 w-4" strokeWidth={1.75} />
+                    )}
+                    {scheduleMode === 'scheduled' ? 'Simpan & Jadwalkan' : 'Simpan & Kirim'}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleLaunchCampaign()}
+                disabled={
+                  submitting ||
+                  !name.trim() ||
+                  (scheduleMode === 'scheduled' && !scheduledAtInput)
+                }
+                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-primary py-3 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
+              >
+                {scheduleMode === 'scheduled' ? (
+                  <Calendar className="h-4 w-4" strokeWidth={1.75} />
+                ) : (
+                  <Send className="h-4 w-4" strokeWidth={1.75} />
+                )}
+                {submitting
+                  ? 'Memproses Antrean...'
+                  : scheduleMode === 'scheduled'
+                    ? 'Jadwalkan Publish Broadcast'
+                    : 'Mulai Broadcast Sekarang'}
+              </button>
+            )}
           </div>
         )}
 

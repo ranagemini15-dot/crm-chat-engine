@@ -49,6 +49,8 @@ export function BroadcastsWorkspace() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [showWizard, setShowWizard] = useState(false);
+  const [editingCampaign, setEditingCampaign] = useState<CampaignItem | null>(null);
+  const [duplicateCampaign, setDuplicateCampaign] = useState<CampaignItem | null>(null);
   const [notice, setNotice] = useState('');
   const [reportData, setReportData] = useState<CampaignReportData | null>(null);
   const [advisorDraft, setAdvisorDraft] = useState<{
@@ -120,6 +122,8 @@ export function BroadcastsWorkspace() {
 
   const handleWizardSuccess = async (message: string) => {
     setShowWizard(false);
+    setEditingCampaign(null);
+    setDuplicateCampaign(null);
     setAdvisorDraft(null);
     setNotice(message);
     toast('Broadcast berhasil diproses!', 'success');
@@ -285,7 +289,16 @@ export function BroadcastsWorkspace() {
         <button
           type="button"
           onClick={() => {
-            setShowWizard((prev) => !prev);
+            if (showWizard) {
+              setShowWizard(false);
+              setEditingCampaign(null);
+              setDuplicateCampaign(null);
+            } else {
+              setEditingCampaign(null);
+              setDuplicateCampaign(null);
+              setAdvisorDraft(null);
+              setShowWizard(true);
+            }
             setNotice('');
           }}
           className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:bg-primary-hover"
@@ -303,19 +316,49 @@ export function BroadcastsWorkspace() {
 
       {showWizard ? (
         <BroadcastWizard
+          key={
+            editingCampaign?.id ??
+            (duplicateCampaign ? `dup-${duplicateCampaign.id}` : advisorDraft ? 'advisor' : 'new')
+          }
           channels={channels}
           audienceOptions={audienceOptions}
           timezone={timezone}
+          editingCampaign={editingCampaign}
+          duplicateFrom={duplicateCampaign}
           initialDraft={advisorDraft}
           onSuccess={(msg) => void handleWizardSuccess(msg)}
+          onCancel={() => {
+            setShowWizard(false);
+            setEditingCampaign(null);
+            setDuplicateCampaign(null);
+          }}
         />
       ) : (
         <CampaignListTable
           campaigns={campaigns}
           loading={loading}
           busyId={busyId}
-          onOpenWizard={() => setShowWizard(true)}
+          onOpenWizard={() => {
+            setEditingCampaign(null);
+            setDuplicateCampaign(null);
+            setAdvisorDraft(null);
+            setShowWizard(true);
+          }}
           onOpenReport={(id) => void handleOpenReport(id)}
+          onEdit={(c) => {
+            setEditingCampaign(c);
+            setDuplicateCampaign(null);
+            setAdvisorDraft(null);
+            setShowWizard(true);
+            setNotice('');
+          }}
+          onDuplicate={(c) => {
+            setDuplicateCampaign(c);
+            setEditingCampaign(null);
+            setAdvisorDraft(null);
+            setShowWizard(true);
+            setNotice('');
+          }}
           onPause={(c) => void handlePause(c)}
           onResume={(c) => void handleResume(c)}
           onCancel={(c) => void handleCancel(c)}

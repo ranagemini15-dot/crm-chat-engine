@@ -5,9 +5,11 @@ import {
   Ban,
   BarChart3,
   Calendar,
+  Copy,
   FileText,
   Image as ImageIcon,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   Send,
@@ -22,6 +24,8 @@ interface CampaignListTableProps {
   busyId: string | null;
   onOpenWizard: () => void;
   onOpenReport: (id: string) => void;
+  onEdit: (c: CampaignItem) => void;
+  onDuplicate: (c: CampaignItem) => void;
   onPause: (c: CampaignItem) => void;
   onResume: (c: CampaignItem) => void;
   onCancel: (c: CampaignItem) => void;
@@ -34,6 +38,8 @@ export function CampaignListTable({
   busyId,
   onOpenWizard,
   onOpenReport,
+  onEdit,
+  onDuplicate,
   onPause,
   onResume,
   onCancel,
@@ -184,6 +190,10 @@ export function CampaignListTable({
                     : 0;
                 const isBusy = busyId === c.id;
                 const isPdf = c.ctaPayload?.media?.mimeType === 'application/pdf';
+                const canEdit =
+                  c.status === 'draft' ||
+                  c.status === 'scheduled' ||
+                  c.status === 'paused';
                 const canPause = c.status === 'running' || c.status === 'scheduled';
                 const canResume = c.status === 'paused';
                 const canCancel =
@@ -250,6 +260,28 @@ export function CampaignListTable({
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {canEdit && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => onEdit(c)}
+                            title="Edit kampanye"
+                            className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            <Pencil className="h-3 w-3" strokeWidth={1.75} />
+                            Edit
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => onDuplicate(c)}
+                          title="Duplikat sebagai broadcast baru"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Copy className="h-3 w-3" strokeWidth={1.75} />
+                          Duplikat
+                        </button>
                         {canPause && (
                           <button
                             type="button"

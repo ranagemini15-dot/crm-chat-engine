@@ -147,6 +147,10 @@ export class UpdateCampaignDto {
   name?: string;
 
   @IsOptional()
+  @IsUUID()
+  channelId?: string;
+
+  @IsOptional()
   @IsString()
   templateContent?: string;
 
@@ -155,9 +159,17 @@ export class UpdateCampaignDto {
   ctas?: CtaAction[];
 
   @IsOptional()
+  @IsIn(['NUMBERED_TEXT', 'URL_ONLY', 'NONE'])
+  ctaFallbackMode?: CtaFallbackMode;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => BroadcastMediaDto)
   media?: BroadcastMediaDto;
+
+  @IsOptional()
+  @IsBoolean()
+  clearMedia?: boolean;
 
   @IsOptional()
   @ValidateNested()

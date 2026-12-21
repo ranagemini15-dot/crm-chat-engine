@@ -91,7 +91,11 @@ export class BroadcastsController {
     @Param('id') id: string,
     @Body() dto: UpdateCampaignDto,
   ) {
-    return this.broadcastsService.update(this.requireTenantId(req), id, dto);
+    const authReq = req as RequestWithTenant & { user?: { sub?: string; email?: string } };
+    return this.broadcastsService.update(this.requireTenantId(req), id, dto, {
+      userId: authReq.user?.sub ?? null,
+      email: authReq.user?.email ?? null,
+    });
   }
 
   @Post(':id/launch')

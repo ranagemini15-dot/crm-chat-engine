@@ -47,6 +47,26 @@ export async function fetchCampaignsAction(): Promise<ActionResult<CampaignItem[
   return serverApiFetch<CampaignItem[]>('/broadcasts');
 }
 
+export async function updateCampaignAction(
+  id: string,
+  payload: Record<string, unknown>,
+): Promise<ActionResult<CampaignItem>> {
+  return serverApiFetch<CampaignItem>(`/broadcasts/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function launchExistingCampaignAction(
+  id: string,
+  idempotencyKey?: string,
+): Promise<ActionResult<{ campaignId: string; status: string; queuedTargets: number }>> {
+  return serverApiFetch(`/broadcasts/${encodeURIComponent(id)}/launch`, {
+    method: 'POST',
+    headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+  });
+}
+
 export async function previewTargetsAction(
   filter: TargetAudienceFilter,
 ): Promise<ActionResult<TargetPreviewResult>> {

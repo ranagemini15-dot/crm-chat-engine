@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   OnModuleDestroy,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Queue } from 'bullmq';
@@ -14,6 +15,7 @@ import {
   normalizePhoneE164,
   QUEUE_OUTBOUND_BROADCAST,
 } from '@crm/shared';
+import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import {
   broadcastCampaigns,
@@ -155,6 +157,7 @@ export class BroadcastsService implements OnModuleDestroy {
     private readonly configService: ConfigService,
     private readonly llmAdapter: LlmProviderAdapter,
     private readonly redisService: RedisService,
+    @Optional() private readonly auditLogService?: AuditLogService,
   ) {
     this.broadcastQueue = new Queue<BroadcastJobData>(QUEUE_OUTBOUND_BROADCAST, {
       connection: {
@@ -593,12 +596,17 @@ export class BroadcastsService implements OnModuleDestroy {
     });
   }
 
-  async update(tenantId: string, campaignId: string, dto: UpdateCampaignDto) {
+  async update(
+    tenantId: string,
+    campaignId: string,
+    dto: UpdateCampaignDto,
+    actor?: { userId?: string | null; email?: string | null },
+  ) {
     validateBroadcastMedia(dto.media);
 
     const parsedSchedule =
       dto.scheduledAt !== undefined
-        ? dto.scheduledAt
+        ? dto.scheduledAt.trim()
           ? new Date(dto.scheduledAt)
           : null
         : undefined;
@@ -606,7 +614,7 @@ export class BroadcastsService implements OnModuleDestroy {
       throw new BadRequestException('Format tanggal & jam jadwal broadcast tidak valid.');
     }
 
-    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+    const txResult = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [existing] = await tx
         .select()
         .from(broadcastCampaigns)
@@ -617,30 +625,222 @@ export class BroadcastsService implements OnModuleDestroy {
         throw new NotFoundException('Kampanye broadcast tidak ditemukan.');
       }
 
+      if (
+        existing.status !== CampaignStatus.DRAFT &&
+        existing.status !== CampaignStatus.SCHEDULED &&
+        existing.status !== CampaignStatus.PAUSED
+      ) {
+        throw new BadRequestException(
+          'Kampanye yang sedang berjalan, sudah selesai, atau dibatalkan tidak dapat diedit. Gunakan fitur Duplikat untuk membuat kampanye baru.',
+        );
+      }
+
+      const prevPayload = { ...((existing.ctaPayload ?? {}) as Record<string, unknown>) };
+      if (dto.clearMedia) {
+        delete prevPayload.media;
+      }
+
+      const hasCtaPayloadUpdate =
+        dto.ctas !== undefined ||
+        dto.ctaFallbackMode !== undefined ||
+        dto.media !== undefined ||
+        dto.clearMedia === true ||
+        dto.targetFilter !== undefined ||
+        dto.timezone !== undefined;
+
+      const nextCtaPayload = hasCtaPayloadUpdate
+        ? {
+            ...prevPayload,
+            ...(dto.ctas !== undefined ? { ctas: dto.ctas } : {}),
+            ...(dto.ctaFallbackMode !== undefined ? { mode: dto.ctaFallbackMode } : {}),
+            ...(dto.media !== undefined ? { media: dto.media } : {}),
+            ...(dto.targetFilter !== undefined ? { targetFilter: dto.targetFilter } : {}),
+            ...(dto.timezone !== undefined ? { timezone: dto.timezone } : {}),
+          }
+        : existing.ctaPayload;
+
+      const nextChannelId = dto.channelId !== undefined ? dto.channelId : existing.channelId;
+      const nextScheduledAt =
+        parsedSchedule !== undefined ? parsedSchedule : existing.scheduledAt;
+
+      let nextStatus = existing.status;
+      let nextTotalTargets = existing.totalTargets;
+      let oldPendingLogIds: string[] = [];
+      let jobsToEnqueue: BroadcastJobData[] = [];
+      let delayMs = 0;
+
+      if (existing.status === CampaignStatus.SCHEDULED) {
+        const pendingLogs = await tx
+          .select({
+            id: broadcastLogs.id,
+            contactId: broadcastLogs.contactId,
+            phone: broadcastLogs.phone,
+            contactName: contacts.name,
+            contactMetadata: contacts.metadata,
+          })
+          .from(broadcastLogs)
+          .leftJoin(contacts, eq(broadcastLogs.contactId, contacts.id))
+          .where(
+            and(
+              eq(broadcastLogs.campaignId, campaignId),
+              eq(broadcastLogs.status, BroadcastLogStatus.PENDING),
+            ),
+          );
+
+        oldPendingLogIds = pendingLogs.map((l) => l.id);
+
+        if (dto.targetFilter !== undefined && existing.sentCount === 0) {
+          const { targets: resolvedTargets } = await this.resolveTargetContacts(
+            tx,
+            dto.targetFilter,
+          );
+          if (resolvedTargets.length === 0) {
+            throw new BadRequestException(
+              'Tidak ada kontak aktif (opt-in) yang cocok dengan segmen target yang dipilih.',
+            );
+          }
+
+          if (oldPendingLogIds.length > 0) {
+            await tx
+              .delete(broadcastLogs)
+              .where(inArray(broadcastLogs.id, oldPendingLogIds));
+          }
+
+          const insertedLogs = await tx
+            .insert(broadcastLogs)
+            .values(
+              resolvedTargets.map((t) => ({
+                tenantId,
+                campaignId,
+                contactId: t.contactId,
+                channelId: nextChannelId ?? null,
+                phone: t.phone,
+                status: BroadcastLogStatus.PENDING,
+              })),
+            )
+            .returning();
+
+          nextTotalTargets = insertedLogs.length;
+          const targetByPhone = new Map(resolvedTargets.map((t) => [t.phone, t]));
+          jobsToEnqueue = insertedLogs.map((log, idx) => {
+            const t = targetByPhone.get(log.phone);
+            return {
+              tenantId,
+              campaignId,
+              logId: log.id,
+              contactId: log.contactId,
+              phone: log.phone,
+              contactName: t?.name ?? null,
+              contactMetadata: t?.metadata ?? {},
+              indexInBatch: idx + 1,
+            };
+          });
+        } else {
+          if (dto.channelId !== undefined && oldPendingLogIds.length > 0) {
+            await tx
+              .update(broadcastLogs)
+              .set({ channelId: nextChannelId ?? null })
+              .where(inArray(broadcastLogs.id, oldPendingLogIds));
+          }
+          jobsToEnqueue = pendingLogs.map((row, idx) => ({
+            tenantId,
+            campaignId,
+            logId: row.id,
+            contactId: row.contactId,
+            phone: row.phone,
+            contactName: row.contactName ?? null,
+            contactMetadata: (row.contactMetadata as Record<string, unknown>) ?? {},
+            indexInBatch: idx + 1,
+          }));
+        }
+
+        if (nextScheduledAt && nextScheduledAt.getTime() > Date.now() + 5000) {
+          delayMs = nextScheduledAt.getTime() - Date.now();
+          nextStatus = CampaignStatus.SCHEDULED;
+        } else if (dto.scheduledAt !== undefined) {
+          delayMs = 0;
+          nextStatus = CampaignStatus.RUNNING;
+        } else if (nextScheduledAt) {
+          delayMs = Math.max(0, nextScheduledAt.getTime() - Date.now());
+        }
+      } else if (
+        existing.status === CampaignStatus.PAUSED &&
+        dto.channelId !== undefined
+      ) {
+        await tx
+          .update(broadcastLogs)
+          .set({ channelId: nextChannelId ?? null })
+          .where(
+            and(
+              eq(broadcastLogs.campaignId, campaignId),
+              eq(broadcastLogs.status, BroadcastLogStatus.PENDING),
+            ),
+          );
+      }
+
       const [updated] = await tx
         .update(broadcastCampaigns)
         .set({
-          name: dto.name?.trim() ?? existing.name,
+          name: dto.name?.trim() || existing.name,
+          channelId: nextChannelId,
           templateContent: dto.templateContent ?? existing.templateContent,
-          ctaPayload:
-            dto.ctas || dto.media || dto.targetFilter || dto.timezone
-              ? {
-                  ...(existing.ctaPayload ?? {}),
-                  ...(dto.ctas ? { ctas: dto.ctas } : {}),
-                  ...(dto.media ? { media: dto.media } : {}),
-                  ...(dto.targetFilter ? { targetFilter: dto.targetFilter } : {}),
-                  ...(dto.timezone ? { timezone: dto.timezone } : {}),
-                }
-              : existing.ctaPayload,
-          ...(parsedSchedule !== undefined ? { scheduledAt: parsedSchedule } : {}),
+          ctaPayload: nextCtaPayload,
+          scheduledAt: nextScheduledAt,
           throttleConfig: dto.throttleConfig ?? existing.throttleConfig,
+          status: nextStatus,
+          totalTargets: nextTotalTargets,
           updatedAt: new Date(),
         })
         .where(eq(broadcastCampaigns.id, campaignId))
         .returning();
 
-      return updated;
+      await this.auditLogService?.log(tx, {
+        tenantId,
+        actorUserId: actor?.userId,
+        actorEmail: actor?.email,
+        action: 'broadcast.updated',
+        targetType: 'broadcast_campaign',
+        targetId: campaignId,
+        metadata: {
+          previousStatus: existing.status,
+          nextStatus: updated.status,
+          name: updated.name,
+          totalTargets: updated.totalTargets,
+          rescheduled: parsedSchedule !== undefined,
+          targetsChanged: dto.targetFilter !== undefined && existing.status === CampaignStatus.SCHEDULED,
+        },
+      });
+
+      return {
+        updated,
+        rescheduleQueue: existing.status === CampaignStatus.SCHEDULED,
+        oldPendingLogIds,
+        jobsToEnqueue,
+        delayMs,
+      };
     });
+
+    if (txResult.rescheduleQueue) {
+      await this.removeQueuedJobs(campaignId, txResult.oldPendingLogIds);
+      if (txResult.jobsToEnqueue.length > 0) {
+        await this.broadcastQueue.addBulk(
+          txResult.jobsToEnqueue.map((data) => ({
+            name: `broadcast-${campaignId}`,
+            data,
+            opts: {
+              jobId: `bc_${campaignId}_${data.logId}`,
+              attempts: 3,
+              backoff: { type: 'exponential', delay: 5000 },
+              ...(txResult.delayMs > 5000 ? { delay: txResult.delayMs } : {}),
+              removeOnComplete: 500,
+              removeOnFail: 1000,
+            },
+          })),
+        );
+      }
+    }
+
+    return txResult.updated;
   }
 
   async launch(tenantId: string, campaignId: string, idempotencyKey?: string) {

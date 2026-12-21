@@ -82,13 +82,16 @@ export interface CampaignItem {
   id: string;
   name: string;
   status: string;
+  templateContent?: string;
+  throttleConfig?: BroadcastThrottleConfig | null;
   totalTargets: number;
   sentCount: number;
   failedCount: number;
   channelId?: string | null;
   ctaPayload?: {
     ctas?: CtaAction[];
-    media?: { fileName?: string; mimeType?: string };
+    mode?: CtaFallbackMode;
+    media?: { base64?: string; fileName?: string; mimeType?: string };
     timezone?: string;
     targetFilter?: TargetAudienceFilter;
     retargetSegment?: string;
