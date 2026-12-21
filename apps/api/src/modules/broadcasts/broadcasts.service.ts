@@ -20,9 +20,11 @@ import { DatabaseService } from '../../database/database.service';
 import {
   broadcastCampaigns,
   broadcastLogs,
+  broadcastRescheduleLogs,
   contacts,
   contactSegments,
   salesDeals,
+  users,
   type SegmentRuleDef,
 } from '../../database/schema';
 import { buildBlacklistTagExistsSql, buildSegmentWhereSql } from '../crm/contacts-query.helper';
@@ -32,6 +34,7 @@ import {
   type AnalyzeTargetDto,
   type BroadcastMediaDto,
   CreateCampaignDto,
+  type RescheduleCampaignDto,
   type RetargetCampaignDto,
   type TargetAudienceFilterDto,
   UpdateCampaignDto,
@@ -561,13 +564,19 @@ export class BroadcastsService implements OnModuleDestroy {
     return fallbackAdvice;
   }
 
-  async create(tenantId: string, dto: CreateCampaignDto) {
+  async create(
+    tenantId: string,
+    dto: CreateCampaignDto,
+    actor?: { userId?: string | null; email?: string | null },
+  ) {
     validateBroadcastMedia(dto.media);
 
     const parsedSchedule = dto.scheduledAt ? new Date(dto.scheduledAt) : null;
     if (dto.scheduledAt && (!parsedSchedule || Number.isNaN(parsedSchedule.getTime()))) {
       throw new BadRequestException('Format tanggal & jam jadwal broadcast tidak valid.');
     }
+
+    const recipientTz = dto.recipientTimezone || dto.timezone || 'Asia/Jakarta';
 
     return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       const [row] = await tx
@@ -579,17 +588,20 @@ export class BroadcastsService implements OnModuleDestroy {
           status: CampaignStatus.DRAFT,
           templateContent: dto.templateContent,
           ctaPayload:
-            dto.ctas || dto.media || dto.targetFilter || dto.timezone
+            dto.ctas || dto.media || dto.targetFilter || dto.timezone || dto.recipientTimezone
               ? {
                   ctas: dto.ctas ?? [],
                   mode: dto.ctaFallbackMode ?? 'NUMBERED_TEXT',
                   ...(dto.media ? { media: dto.media } : {}),
                   ...(dto.targetFilter ? { targetFilter: dto.targetFilter } : {}),
-                  ...(dto.timezone ? { timezone: dto.timezone } : {}),
+                  timezone: recipientTz,
                 }
               : null,
           scheduledAt: parsedSchedule,
           throttleConfig: dto.throttleConfig ?? null,
+          campaignTag: dto.campaignTag?.trim() || null,
+          ownerUserId: dto.ownerUserId ?? actor?.userId ?? null,
+          recipientTimezone: recipientTz,
         })
         .returning();
       return row;
@@ -778,6 +790,9 @@ export class BroadcastsService implements OnModuleDestroy {
           );
       }
 
+      const nextRecipientTz =
+        dto.recipientTimezone ?? dto.timezone ?? existing.recipientTimezone ?? 'Asia/Jakarta';
+
       const [updated] = await tx
         .update(broadcastCampaigns)
         .set({
@@ -789,6 +804,13 @@ export class BroadcastsService implements OnModuleDestroy {
           throttleConfig: dto.throttleConfig ?? existing.throttleConfig,
           status: nextStatus,
           totalTargets: nextTotalTargets,
+          campaignTag:
+            dto.campaignTag !== undefined
+              ? dto.campaignTag.trim() || null
+              : existing.campaignTag,
+          ownerUserId:
+            dto.ownerUserId !== undefined ? dto.ownerUserId || null : existing.ownerUserId,
+          recipientTimezone: nextRecipientTz,
           updatedAt: new Date(),
         })
         .where(eq(broadcastCampaigns.id, campaignId))
@@ -1691,17 +1713,228 @@ export class BroadcastsService implements OnModuleDestroy {
     });
   }
 
+  async reschedule(
+    tenantId: string,
+    campaignId: string,
+    dto: RescheduleCampaignDto,
+    actor?: { userId?: string | null; email?: string | null },
+  ) {
+    const newScheduledAt = new Date(dto.scheduledAt);
+    if (Number.isNaN(newScheduledAt.getTime())) {
+      throw new BadRequestException('Format tanggal & jam jadwal baru tidak valid.');
+    }
+
+    const txResult = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(broadcastCampaigns)
+        .where(eq(broadcastCampaigns.id, campaignId))
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundException('Kampanye broadcast tidak ditemukan.');
+      }
+
+      if (
+        existing.status !== CampaignStatus.DRAFT &&
+        existing.status !== CampaignStatus.SCHEDULED
+      ) {
+        throw new BadRequestException(
+          'Hanya kampanye berstatus draft atau terjadwal yang dapat diubah jadwalnya.',
+        );
+      }
+
+      if (
+        existing.status === CampaignStatus.SCHEDULED &&
+        newScheduledAt.getTime() <= Date.now()
+      ) {
+        throw new BadRequestException('Jadwal baru harus berada di waktu mendatang.');
+      }
+
+      const nextTz =
+        dto.recipientTimezone || existing.recipientTimezone || 'Asia/Jakarta';
+      const prevPayload = { ...((existing.ctaPayload ?? {}) as Record<string, unknown>) };
+      const nextPayload = {
+        ...prevPayload,
+        timezone: nextTz,
+      };
+
+      const [log] = await tx
+        .insert(broadcastRescheduleLogs)
+        .values({
+          tenantId,
+          campaignId,
+          changedByUserId: actor?.userId ?? null,
+          previousScheduledAt: existing.scheduledAt,
+          newScheduledAt,
+          reason: dto.reason?.trim() || null,
+        })
+        .returning();
+
+      const [updated] = await tx
+        .update(broadcastCampaigns)
+        .set({
+          scheduledAt: newScheduledAt,
+          recipientTimezone: nextTz,
+          ctaPayload: nextPayload,
+          updatedAt: new Date(),
+        })
+        .where(eq(broadcastCampaigns.id, campaignId))
+        .returning();
+
+      let jobsToEnqueue: BroadcastJobData[] = [];
+      let pendingLogIds: string[] = [];
+
+      if (existing.status === CampaignStatus.SCHEDULED) {
+        const pendingRows = await tx
+          .select({
+            id: broadcastLogs.id,
+            contactId: broadcastLogs.contactId,
+            phone: broadcastLogs.phone,
+            contactName: contacts.name,
+            contactMetadata: contacts.metadata,
+          })
+          .from(broadcastLogs)
+          .leftJoin(contacts, eq(broadcastLogs.contactId, contacts.id))
+          .where(
+            and(
+              eq(broadcastLogs.campaignId, campaignId),
+              eq(broadcastLogs.status, BroadcastLogStatus.PENDING),
+            ),
+          );
+
+        pendingLogIds = pendingRows.map((p) => p.id);
+        jobsToEnqueue = pendingRows.map((row, idx) => ({
+          tenantId,
+          campaignId,
+          logId: row.id,
+          contactId: row.contactId,
+          phone: row.phone,
+          contactName: row.contactName ?? null,
+          contactMetadata: (row.contactMetadata as Record<string, unknown>) ?? {},
+          indexInBatch: idx + 1,
+        }));
+      }
+
+      await this.auditLogService?.log(tx, {
+        tenantId,
+        actorUserId: actor?.userId,
+        actorEmail: actor?.email,
+        action: 'broadcast.rescheduled',
+        targetType: 'broadcast_campaign',
+        targetId: campaignId,
+        metadata: {
+          previousScheduledAt: existing.scheduledAt?.toISOString() ?? null,
+          newScheduledAt: newScheduledAt.toISOString(),
+          recipientTimezone: nextTz,
+          reason: dto.reason?.trim() || null,
+        },
+      });
+
+      return {
+        updated,
+        log,
+        isScheduled: existing.status === CampaignStatus.SCHEDULED,
+        pendingLogIds,
+        jobsToEnqueue,
+      };
+    });
+
+    if (txResult.isScheduled) {
+      await this.removeQueuedJobs(campaignId, txResult.pendingLogIds);
+      if (txResult.jobsToEnqueue.length > 0) {
+        const delayMs = Math.max(0, newScheduledAt.getTime() - Date.now());
+        const stamp = Date.now();
+        await this.broadcastQueue.addBulk(
+          txResult.jobsToEnqueue.map((data) => ({
+            name: `broadcast-${campaignId}`,
+            data,
+            opts: {
+              jobId: `bc_${campaignId}_${data.logId}_rs${stamp}`,
+              attempts: 3,
+              backoff: { type: 'exponential', delay: 5000 },
+              ...(delayMs > 5000 ? { delay: delayMs } : {}),
+              removeOnComplete: 500,
+              removeOnFail: 1000,
+            },
+          })),
+        );
+      }
+    }
+
+    return {
+      campaign: txResult.updated,
+      log: txResult.log,
+      requeuedJobsCount: txResult.isScheduled ? txResult.jobsToEnqueue.length : 0,
+    };
+  }
+
+  async getRescheduleLogs(tenantId: string, campaignId: string) {
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({ id: broadcastCampaigns.id })
+        .from(broadcastCampaigns)
+        .where(eq(broadcastCampaigns.id, campaignId))
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundException('Kampanye broadcast tidak ditemukan.');
+      }
+
+      const rows = await tx
+        .select({
+          id: broadcastRescheduleLogs.id,
+          campaignId: broadcastRescheduleLogs.campaignId,
+          changedByUserId: broadcastRescheduleLogs.changedByUserId,
+          changedByName: users.fullName,
+          changedByEmail: users.email,
+          previousScheduledAt: broadcastRescheduleLogs.previousScheduledAt,
+          newScheduledAt: broadcastRescheduleLogs.newScheduledAt,
+          reason: broadcastRescheduleLogs.reason,
+          createdAt: broadcastRescheduleLogs.createdAt,
+        })
+        .from(broadcastRescheduleLogs)
+        .leftJoin(users, eq(broadcastRescheduleLogs.changedByUserId, users.id))
+        .where(eq(broadcastRescheduleLogs.campaignId, campaignId))
+        .orderBy(desc(broadcastRescheduleLogs.createdAt));
+
+      return rows.map((r) => ({
+        id: r.id,
+        campaignId: r.campaignId,
+        changedByUserId: r.changedByUserId,
+        changedByName: r.changedByName || r.changedByEmail || 'Sistem / Admin',
+        previousScheduledAt: r.previousScheduledAt ? r.previousScheduledAt.toISOString() : null,
+        newScheduledAt: r.newScheduledAt.toISOString(),
+        reason: r.reason ?? null,
+        createdAt: r.createdAt.toISOString(),
+      }));
+    });
+  }
+
   private async removeQueuedJobs(campaignId: string, logIds: string[]): Promise<void> {
-    if (logIds.length === 0) return;
-    const sample = logIds.slice(0, 500);
-    await Promise.allSettled(
-      sample.map(async (logId) => {
-        const job = await this.broadcastQueue.getJob(`bc_${campaignId}_${logId}`);
-        if (job) {
-          await job.remove().catch(() => undefined);
-        }
-      }),
-    );
+    // 1. Remove deterministic jobIds in batches of 500 across all logIds
+    for (let i = 0; i < logIds.length; i += 500) {
+      const batch = logIds.slice(i, i + 500);
+      await Promise.allSettled(
+        batch.map(async (logId) => {
+          const job = await this.broadcastQueue.getJob(`bc_${campaignId}_${logId}`);
+          if (job) {
+            await job.remove().catch(() => undefined);
+          }
+        }),
+      );
+    }
+
+    // 2. Also remove any delayed/waiting jobs with dynamic suffixes (_rs..., _r..., _t...)
+    try {
+      const queuedJobs = await this.broadcastQueue.getJobs(['delayed', 'waiting'], 0, 1000);
+      const matching = queuedJobs.filter((j) => j.data?.campaignId === campaignId);
+      if (matching.length > 0) {
+        await Promise.allSettled(matching.map((j) => j.remove().catch(() => undefined)));
+      }
+    } catch {
+      // ignore if queue scan fails transiently
+    }
   }
 
   async onModuleDestroy(): Promise<void> {

@@ -25,7 +25,11 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
+import {
+  resolveEffectiveFavicon,
+  validateBrandingImageUrl,
+} from '../../common/branding-image.util';
 import { CryptoService } from '../../common/crypto.service';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService, type TenantDb } from '../../database/database.service';
@@ -76,6 +80,15 @@ class UpdateSettingsDto {
   @IsString()
   @MaxLength(650_000)
   logoUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(300_000)
+  faviconUrl?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  useLogoAsFavicon?: boolean;
 
   @IsOptional()
   @IsString()
@@ -295,28 +308,6 @@ export class SettingsController {
     return digits;
   }
 
-  private validateLogoUrl(raw: string): string {
-    const trimmed = raw.trim();
-    if (!trimmed) return '';
-    if (/^https?:\/\/.+/i.test(trimmed)) return trimmed;
-    if (/^data:image\/(png|jpeg|jpg|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-      if (trimmed.length > 600_000) {
-        throw new BadRequestException('Ukuran logo maksimal 400KB.');
-      }
-      if (/^data:image\/svg\+xml;base64,/i.test(trimmed)) {
-        const base64Part = trimmed.slice(trimmed.indexOf(',') + 1);
-        const decodedSvg = Buffer.from(base64Part, 'base64').toString('utf8');
-        if (/<script\b|<foreignObject\b|javascript:|on[a-z]+\s*=/i.test(decodedSvg)) {
-          throw new BadRequestException('File SVG mengandung skrip atau elemen tidak aman.');
-        }
-      }
-      return trimmed;
-    }
-    throw new BadRequestException(
-      'Format URL logo tidak valid. Gunakan URL http(s) atau unggah gambar PNG/JPG/WebP/SVG.',
-    );
-  }
-
   private validateWebsiteUrl(raw: string): string {
     const trimmed = raw.trim();
     if (!trimmed) return '';
@@ -337,6 +328,43 @@ export class SettingsController {
     }
   }
 
+  private async loadPlatformBranding() {
+    try {
+      const res = await this.databaseService.db.execute<{
+        app_name: string | null;
+        app_logo_url: string | null;
+        app_favicon_url: string | null;
+        use_app_logo_as_favicon: boolean | null;
+      }>(sql`SELECT * FROM get_platform_branding()`);
+      const row = res.rows[0];
+      const appLogoUrl = row?.app_logo_url ?? '';
+      const appFaviconUrl = row?.app_favicon_url ?? '';
+      const useAppLogoAsFavicon = Boolean(row?.use_app_logo_as_favicon);
+      const effective = resolveEffectiveFavicon({
+        appLogoUrl,
+        appFaviconUrl,
+        useAppLogoAsFavicon,
+      });
+      return {
+        appName: row?.app_name || 'CRMChatEngineBroadcast',
+        appLogoUrl,
+        appFaviconUrl,
+        useAppLogoAsFavicon,
+        effectiveFaviconUrl: effective.faviconUrl,
+        effectiveFaviconSource: effective.source,
+      };
+    } catch {
+      return {
+        appName: 'CRMChatEngineBroadcast',
+        appLogoUrl: '',
+        appFaviconUrl: '',
+        useAppLogoAsFavicon: false,
+        effectiveFaviconUrl: null,
+        effectiveFaviconSource: 'default' as const,
+      };
+    }
+  }
+
   private async loadTenantForUpdate(tx: TenantDb, tenantId: string): Promise<{
     name: string;
     shortId: string;
@@ -345,6 +373,9 @@ export class SettingsController {
     quotas: Record<string, unknown>;
     encryptedAiApiKey: string | null;
     aiApiKeys: TenantAiApiKeyItem[];
+    logoUrl: string | null;
+    faviconUrl: string | null;
+    useLogoAsFavicon: boolean;
   }> {
     const [tenant] = await tx
       .select({
@@ -355,6 +386,9 @@ export class SettingsController {
         quotas: tenants.quotas,
         encryptedAiApiKey: tenants.encryptedAiApiKey,
         aiApiKeys: tenants.aiApiKeys,
+        logoUrl: tenants.logoUrl,
+        faviconUrl: tenants.faviconUrl,
+        useLogoAsFavicon: tenants.useLogoAsFavicon,
       })
       .from(tenants)
       .where(eq(tenants.id, tenantId))
@@ -390,6 +424,9 @@ export class SettingsController {
       quotas: (tenant.quotas as unknown as Record<string, unknown>) ?? {},
       encryptedAiApiKey: tenant.encryptedAiApiKey ?? null,
       aiApiKeys: keys,
+      logoUrl: tenant.logoUrl ?? null,
+      faviconUrl: tenant.faviconUrl ?? null,
+      useLogoAsFavicon: Boolean(tenant.useLogoAsFavicon),
     };
   }
 
@@ -409,29 +446,62 @@ export class SettingsController {
     }));
   }
 
-  private buildSettingsResponse(row: {
-    name: string;
-    shortId: string;
-    timezone: string;
-    businessHours: { startHour: number; endHour: number; followUpDelayHours: number };
-    quotas: Record<string, unknown>;
-    encryptedAiApiKey: string | null;
-    aiApiKeys: TenantAiApiKeyItem[];
-  }) {
+  private buildSettingsResponse(
+    row: {
+      name: string;
+      shortId: string;
+      timezone: string;
+      businessHours: { startHour: number; endHour: number; followUpDelayHours: number };
+      quotas: Record<string, unknown>;
+      encryptedAiApiKey: string | null;
+      aiApiKeys: TenantAiApiKeyItem[];
+      logoUrl?: string | null;
+      faviconUrl?: string | null;
+      useLogoAsFavicon?: boolean;
+    },
+    platformBranding: {
+      appName: string;
+      appLogoUrl: string;
+      appFaviconUrl: string;
+      useAppLogoAsFavicon: boolean;
+      effectiveFaviconUrl: string | null;
+      effectiveFaviconSource: string;
+    },
+  ) {
     const activeKey = row.aiApiKeys.find((k) => k.isActive);
+    const resolvedLogoUrl =
+      row.logoUrl ?? (typeof row.quotas.logoUrl === 'string' ? row.quotas.logoUrl : '');
+    const resolvedFaviconUrl = row.faviconUrl ?? '';
+    const useLogoAsFavicon = Boolean(row.useLogoAsFavicon);
+    const effectiveFavicon = resolveEffectiveFavicon({
+      tenantLogoUrl: resolvedLogoUrl,
+      tenantFaviconUrl: resolvedFaviconUrl,
+      tenantUseLogoAsFavicon: useLogoAsFavicon,
+      appLogoUrl: platformBranding.appLogoUrl,
+      appFaviconUrl: platformBranding.appFaviconUrl,
+      useAppLogoAsFavicon: platformBranding.useAppLogoAsFavicon,
+    });
+
     return {
       timezone: row.timezone,
       businessHours: row.businessHours,
       companyProfile: {
         name: row.name,
         shortId: row.shortId,
-        logoUrl: typeof row.quotas.logoUrl === 'string' ? row.quotas.logoUrl : '',
+        logoUrl: resolvedLogoUrl,
+        faviconUrl: resolvedFaviconUrl,
+        useLogoAsFavicon,
         phone: typeof row.quotas.companyPhone === 'string' ? row.quotas.companyPhone : '',
         address: typeof row.quotas.companyAddress === 'string' ? row.quotas.companyAddress : '',
         website: typeof row.quotas.companyWebsite === 'string' ? row.quotas.companyWebsite : '',
         escalationWaPhone:
           typeof row.quotas.escalationWaPhone === 'string' ? row.quotas.escalationWaPhone : '',
         salesWaPhone: typeof row.quotas.salesWaPhone === 'string' ? row.quotas.salesWaPhone : '',
+      },
+      platformBranding,
+      effectiveFavicon: {
+        url: effectiveFavicon.faviconUrl,
+        source: effectiveFavicon.source,
       },
       hasAiApiKey: Boolean(activeKey || row.encryptedAiApiKey),
       aiApiKeyMasked: this.maskKey(activeKey?.encryptedKey ?? row.encryptedAiApiKey),
@@ -442,8 +512,11 @@ export class SettingsController {
   @Get()
   async getSettings(@Req() req: AuthenticatedRequest) {
     const tenantId = this.requireTenantId(req);
-    const data = await this.ensureMigratedAiKeys(tenantId);
-    return this.buildSettingsResponse(data);
+    const [data, platformBranding] = await Promise.all([
+      this.ensureMigratedAiKeys(tenantId),
+      this.loadPlatformBranding(),
+    ]);
+    return this.buildSettingsResponse(data, platformBranding);
   }
 
   @Patch()
@@ -461,7 +534,11 @@ export class SettingsController {
     const validatedTimezone =
       dto.timezone !== undefined ? this.validateTimezone(dto.timezone) : undefined;
     const validatedLogoUrl =
-      dto.logoUrl !== undefined ? this.validateLogoUrl(dto.logoUrl) : undefined;
+      dto.logoUrl !== undefined ? validateBrandingImageUrl(dto.logoUrl, 'logo') : undefined;
+    const validatedFaviconUrl =
+      dto.faviconUrl !== undefined
+        ? validateBrandingImageUrl(dto.faviconUrl, 'favicon')
+        : undefined;
     const validatedWebsite =
       dto.companyWebsite !== undefined ? this.validateWebsiteUrl(dto.companyWebsite) : undefined;
     const validatedEscalationPhone =
@@ -529,6 +606,10 @@ export class SettingsController {
           timezone: nextTimezone,
           businessHours: dto.businessHours ?? existing.businessHours,
           quotas: nextQuotas,
+          logoUrl: validatedLogoUrl !== undefined ? validatedLogoUrl || null : existing.logoUrl,
+          faviconUrl:
+            validatedFaviconUrl !== undefined ? validatedFaviconUrl || null : existing.faviconUrl,
+          useLogoAsFavicon: dto.useLogoAsFavicon ?? existing.useLogoAsFavicon,
           encryptedAiApiKey: nextEncryptedAiKey,
           aiApiKeys: nextAiApiKeys,
           updatedAt: new Date(),
@@ -540,6 +621,9 @@ export class SettingsController {
           timezone: tenants.timezone,
           businessHours: tenants.businessHours,
           quotas: tenants.quotas,
+          logoUrl: tenants.logoUrl,
+          faviconUrl: tenants.faviconUrl,
+          useLogoAsFavicon: tenants.useLogoAsFavicon,
           encryptedAiApiKey: tenants.encryptedAiApiKey,
           aiApiKeys: tenants.aiApiKeys,
         });
@@ -560,6 +644,7 @@ export class SettingsController {
             dto.companyWebsite !== undefined ||
             dto.escalationWaPhone !== undefined ||
             dto.salesWaPhone !== undefined,
+          updatedFavicon: dto.faviconUrl !== undefined || dto.useLogoAsFavicon !== undefined,
           updatedBusinessHours: Boolean(dto.businessHours || dto.timezone),
           updatedAiApiKey: dto.aiApiKey !== undefined,
         },
@@ -568,15 +653,22 @@ export class SettingsController {
       return row;
     });
 
-    return this.buildSettingsResponse({
-      name: updated.name,
-      shortId: updated.shortId,
-      timezone: updated.timezone,
-      businessHours: updated.businessHours,
-      quotas: (updated.quotas as unknown as Record<string, unknown>) ?? {},
-      encryptedAiApiKey: updated.encryptedAiApiKey,
-      aiApiKeys: updated.aiApiKeys ?? [],
-    });
+    const platformBranding = await this.loadPlatformBranding();
+    return this.buildSettingsResponse(
+      {
+        name: updated.name,
+        shortId: updated.shortId,
+        timezone: updated.timezone,
+        businessHours: updated.businessHours,
+        quotas: (updated.quotas as unknown as Record<string, unknown>) ?? {},
+        logoUrl: updated.logoUrl,
+        faviconUrl: updated.faviconUrl,
+        useLogoAsFavicon: updated.useLogoAsFavicon,
+        encryptedAiApiKey: updated.encryptedAiApiKey,
+        aiApiKeys: updated.aiApiKeys ?? [],
+      },
+      platformBranding,
+    );
   }
 
   @Post('ai-keys')

@@ -232,6 +232,16 @@ export function validateCampaignPayload(
       media: payload.media,
       scheduledAt: payload.scheduledAt || undefined,
       timezone: payload.timezone || 'Asia/Jakarta',
+      campaignTag:
+        typeof payload.campaignTag === 'string' && payload.campaignTag.trim()
+          ? payload.campaignTag.trim().slice(0, 80)
+          : undefined,
+      recipientTimezone:
+        payload.recipientTimezone === 'Asia/Makassar' ||
+        payload.recipientTimezone === 'Asia/Jayapura' ||
+        payload.recipientTimezone === 'Asia/Jakarta'
+          ? payload.recipientTimezone
+          : payload.timezone || 'Asia/Jakarta',
       idempotencyKey: payload.idempotencyKey?.trim().slice(0, 128) || undefined,
       throttleConfig: {
         minDelayMs,

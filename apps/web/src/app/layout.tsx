@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { DM_Sans, Geist, Inter, Plus_Jakarta_Sans } from 'next/font/google';
+import { DynamicFavicon } from '@/components/DynamicFavicon';
 import { ThemeProvider } from '@/components/ThemeProvider';
 import { UiFeedbackProvider } from '@/components/UiFeedback';
 import { THEME_INIT_SCRIPT } from '@/lib/theme';
@@ -51,6 +52,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body className="min-h-screen bg-background font-sans text-foreground antialiased">
         <ThemeProvider>
+          <DynamicFavicon />
           <UiFeedbackProvider>{children}</UiFeedbackProvider>
         </ThemeProvider>
       </body>

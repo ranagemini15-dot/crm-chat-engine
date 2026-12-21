@@ -98,6 +98,9 @@ export interface CampaignItem {
   } | null;
   scheduledAt?: string | null;
   completedAt?: string | null;
+  campaignTag?: string | null;
+  ownerUserId?: string | null;
+  recipientTimezone?: string | null;
   createdAt?: string;
 }
 
@@ -172,6 +175,8 @@ export interface CreateAndLaunchPayload {
   media?: BroadcastMediaPayload;
   scheduledAt?: string;
   timezone?: string;
+  campaignTag?: string;
+  recipientTimezone?: string;
   idempotencyKey?: string;
   throttleConfig: BroadcastThrottleConfig;
 }

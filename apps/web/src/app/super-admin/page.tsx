@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Database,
   Layers,
+  Palette,
   Plus,
   RefreshCw,
   Server,
@@ -24,6 +25,7 @@ import { AuditLogsTab, type SuperAdminAuditLogItem } from './AuditLogsTab';
 import { ErpAiHubTab, type AiGovernancePayload, type ErpHubPayload } from './ErpAiHubTab';
 import { QueueHealthTab, type QueueHealthPayload } from './QueueHealthTab';
 import { FeatureFlagsTab } from './FeatureFlagsTab';
+import { BrandingTab } from './BrandingTab';
 
 import { TenantsTab } from './TenantsTab';
 import { UsersTab } from './UsersTab';
@@ -33,7 +35,7 @@ import type { TenantItem, GlobalUserItem, PlatformPlanItem, SuperAdminOverview }
 
 export default function SuperAdminPage() {
   const { confirmDialog, toast } = useUiFeedback();
-  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit' | 'queues' | 'erp-ai'>('tenants');
+  const [tab, setTab] = useState<'tenants' | 'users' | 'plans' | 'channels' | 'flags' | 'audit' | 'queues' | 'erp-ai' | 'branding'>('tenants');
   const loadAuditLogs = async (limit: number): Promise<SuperAdminAuditLogItem[]> => {
     const res = await apiFetch<SuperAdminAuditLogItem[]>(`/super-admin/audit-logs?limit=${limit}`);
     return Array.isArray(res) ? res : [];
@@ -727,6 +729,17 @@ export default function SuperAdminPage() {
               <PlugZap className="h-4 w-4" strokeWidth={1.75} />
               ERP & AI Hub
             </button>
+            <button
+              onClick={() => setTab('branding')}
+              className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold ${
+                tab === 'branding'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'border border-border bg-card text-muted-foreground hover:bg-muted'
+              }`}
+            >
+              <Palette className="h-4 w-4" strokeWidth={1.75} />
+              Branding & Favicon
+            </button>
           </div>
 
           {tab === 'tenants' && <TenantsTab data={data} toggleTenantActive={toggleTenantActive} openEditQuotas={openEditQuotas} openForceLogoutTenant={openForceLogoutTenant} />}
@@ -757,6 +770,7 @@ export default function SuperAdminPage() {
               onUpdateAdvisor={updateTenantAiAdvisor}
             />
           )}
+          {tab === 'branding' && <BrandingTab />}
         </div>
       )}
 

@@ -1,6 +1,7 @@
 import { Global, Module } from '@nestjs/common';
 import { CryptoService } from '../../common/crypto.service';
 import { ExternalApiModule } from '../external-api/external-api.module';
+import { BrandingController } from './branding.controller';
 import { ContactJobsService } from './contact-jobs.service';
 import { ContactJobsWorker } from './contact-jobs.worker';
 import { ContactsController } from './contacts.controller';
@@ -38,6 +39,7 @@ import { WidgetPublicController } from './widget-public.controller';
     SalesDealsController,
     ExternalLogsController,
     SettingsController,
+    BrandingController,
     UsersController,
     CtwaController,
     CtwaPublicController,

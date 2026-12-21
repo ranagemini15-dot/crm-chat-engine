@@ -1,15 +1,22 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { Building2, Save, Upload } from 'lucide-react';
+import { AlertTriangle, Building2, Globe, Save, Upload } from 'lucide-react';
 import { CopyableKeyChip } from '@/components/shared';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { apiFetch } from '@/lib/api';
+import {
+  dispatchBrandingUpdatedEvent,
+  generateFaviconPreviewFromLogo,
+  readFaviconFileAsDataUrl,
+  readLogoFileAsDataUrl,
+} from '@/lib/favicon-utils';
 import type { SettingsResponse } from './types';
 
 interface CompanyProfileCardProps {
   shortId?: string;
   initialProfile?: SettingsResponse['companyProfile'];
+  platformBranding?: SettingsResponse['platformBranding'];
   fallbackName?: string;
   onSaved?: (res: SettingsResponse) => void;
 }
@@ -17,6 +24,8 @@ interface CompanyProfileCardProps {
 interface ProfileSnapshot {
   companyName: string;
   logoUrl: string;
+  faviconUrl: string;
+  useLogoAsFavicon: boolean;
   companyPhone: string;
   companyWebsite: string;
   companyAddress: string;
@@ -27,12 +36,16 @@ interface ProfileSnapshot {
 export function CompanyProfileCard({
   shortId,
   initialProfile,
+  platformBranding,
   fallbackName,
   onSaved,
 }: CompanyProfileCardProps) {
   const { toast } = useUiFeedback();
   const [companyName, setCompanyName] = useState('');
   const [logoUrl, setLogoUrl] = useState('');
+  const [faviconUrl, setFaviconUrl] = useState('');
+  const [useLogoAsFavicon, setUseLogoAsFavicon] = useState(false);
+  const [logoFaviconPreview, setLogoFaviconPreview] = useState('');
   const [companyPhone, setCompanyPhone] = useState('');
   const [companyWebsite, setCompanyWebsite] = useState('');
   const [companyAddress, setCompanyAddress] = useState('');
@@ -46,6 +59,8 @@ export function CompanyProfileCard({
       ? {
           companyName: initialProfile.name || fallbackName || '',
           logoUrl: initialProfile.logoUrl || '',
+          faviconUrl: initialProfile.faviconUrl || '',
+          useLogoAsFavicon: Boolean(initialProfile.useLogoAsFavicon),
           companyPhone: initialProfile.phone || '',
           companyWebsite: initialProfile.website || '',
           companyAddress: initialProfile.address || '',
@@ -55,6 +70,8 @@ export function CompanyProfileCard({
       : {
           companyName: fallbackName || '',
           logoUrl: '',
+          faviconUrl: '',
+          useLogoAsFavicon: false,
           companyPhone: '',
           companyWebsite: '',
           companyAddress: '',
@@ -63,6 +80,8 @@ export function CompanyProfileCard({
         };
     setCompanyName(next.companyName);
     setLogoUrl(next.logoUrl);
+    setFaviconUrl(next.faviconUrl);
+    setUseLogoAsFavicon(next.useLogoAsFavicon);
     setCompanyPhone(next.companyPhone);
     setCompanyWebsite(next.companyWebsite);
     setCompanyAddress(next.companyAddress);
@@ -71,13 +90,30 @@ export function CompanyProfileCard({
     setSavedSnapshot(next);
   }, [initialProfile, fallbackName]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!useLogoAsFavicon || !logoUrl.trim()) {
+      setLogoFaviconPreview('');
+      return;
+    }
+    void generateFaviconPreviewFromLogo(logoUrl, 64).then((preview) => {
+      if (!cancelled) setLogoFaviconPreview(preview);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [useLogoAsFavicon, logoUrl]);
+
   const isUploadedDataUrl = logoUrl.startsWith('data:');
+  const isUploadedFaviconDataUrl = faviconUrl.startsWith('data:');
 
   const hasUnsavedChanges = useMemo(() => {
     if (!savedSnapshot) return false;
     return (
       companyName !== savedSnapshot.companyName ||
       logoUrl !== savedSnapshot.logoUrl ||
+      faviconUrl !== savedSnapshot.faviconUrl ||
+      useLogoAsFavicon !== savedSnapshot.useLogoAsFavicon ||
       companyPhone !== savedSnapshot.companyPhone ||
       companyWebsite !== savedSnapshot.companyWebsite ||
       companyAddress !== savedSnapshot.companyAddress ||
@@ -88,6 +124,8 @@ export function CompanyProfileCard({
     savedSnapshot,
     companyName,
     logoUrl,
+    faviconUrl,
+    useLogoAsFavicon,
     companyPhone,
     companyWebsite,
     companyAddress,
@@ -95,47 +133,53 @@ export function CompanyProfileCard({
     salesWaPhone,
   ]);
 
-  const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const activeFaviconPreview = useMemo(() => {
+    if (useLogoAsFavicon && logoUrl.trim()) {
+      return {
+        url: logoFaviconPreview || logoUrl.trim(),
+        label: 'Dari Logo Perusahaan',
+        badgeClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/15',
+        dotClass: 'bg-emerald-500',
+      };
+    }
+    if (faviconUrl.trim()) {
+      return {
+        url: faviconUrl.trim(),
+        label: 'Favicon Kustom',
+        badgeClass: 'bg-sky-50 text-sky-700 ring-1 ring-sky-600/15',
+        dotClass: 'bg-sky-500',
+      };
+    }
+    return {
+      url: platformBranding?.effectiveFaviconUrl || '/icon.svg',
+      label: 'Default Aplikasi (Super Admin)',
+      badgeClass: 'bg-muted text-muted-foreground ring-1 ring-border',
+      dotClass: 'bg-slate-400',
+    };
+  }, [useLogoAsFavicon, logoUrl, logoFaviconPreview, faviconUrl, platformBranding]);
+
+  const handleLogoFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.type === 'image/svg+xml' && file.size > 400 * 1024) {
-      toast('Ukuran file SVG maksimal 400KB.', 'error');
-      return;
+    try {
+      const nextUrl = await readLogoFileAsDataUrl(file);
+      setLogoUrl(nextUrl);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memproses file logo.', 'error');
     }
-    if (file.size > 2 * 1024 * 1024) {
-      toast('Ukuran file logo maksimal 2MB.', 'error');
-      return;
+  };
+
+  const handleFaviconFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const nextUrl = await readFaviconFileAsDataUrl(file);
+      setFaviconUrl(nextUrl);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memproses file favicon.', 'error');
     }
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) return;
-      if (file.type === 'image/svg+xml') {
-        setLogoUrl(dataUrl);
-        return;
-      }
-
-      const img = new Image();
-      img.onload = () => {
-        const maxDim = 256;
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          setLogoUrl(dataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        setLogoUrl(canvas.toDataURL('image/webp', 0.88));
-      };
-      img.onerror = () => setLogoUrl(dataUrl);
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -148,6 +192,8 @@ export function CompanyProfileCard({
         body: JSON.stringify({
           companyName: companyName.trim(),
           logoUrl: logoUrl.trim(),
+          faviconUrl: faviconUrl.trim(),
+          useLogoAsFavicon,
           companyPhone: companyPhone.trim(),
           companyWebsite: companyWebsite.trim(),
           companyAddress: companyAddress.trim(),
@@ -176,9 +222,12 @@ export function CompanyProfileCard({
           }),
         );
         window.dispatchEvent(new Event('crm-tenant-updated'));
+        dispatchBrandingUpdatedEvent();
         setSavedSnapshot({
           companyName: res.companyProfile.name,
           logoUrl: res.companyProfile.logoUrl || '',
+          faviconUrl: res.companyProfile.faviconUrl || '',
+          useLogoAsFavicon: Boolean(res.companyProfile.useLogoAsFavicon),
           companyPhone: res.companyProfile.phone || '',
           companyWebsite: res.companyProfile.website || '',
           companyAddress: res.companyProfile.address || '',
@@ -187,7 +236,7 @@ export function CompanyProfileCard({
         });
       }
       onSaved?.(res);
-      toast('Master Profil & Logo Perusahaan berhasil disimpan.', 'success');
+      toast('Master Profil, Logo & Favicon Perusahaan berhasil disimpan.', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menyimpan profil perusahaan.', 'error');
     } finally {
@@ -251,7 +300,7 @@ export function CompanyProfileCard({
             <input
               type="file"
               accept="image/png,image/jpeg,image/webp,image/svg+xml"
-              onChange={handleLogoFileChange}
+              onChange={(e) => void handleLogoFileChange(e)}
               className="hidden"
             />
           </label>
@@ -354,23 +403,151 @@ export function CompanyProfileCard({
               className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm tabular-nums text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
             />
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-3 sm:col-span-2">
-            {hasUnsavedChanges && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-600/15">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                Perubahan belum disimpan
-              </span>
+        </div>
+      </div>
+
+      {/* Favicon Workspace */}
+      <div className="mt-6 border-t border-border pt-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Globe className="h-4 w-4 text-primary" strokeWidth={1.75} />
+            <div>
+              <h4 className="font-heading text-sm font-semibold text-foreground">
+                Favicon Workspace
+              </h4>
+              <p className="text-xs text-muted-foreground">
+                Atur ikon tab browser khusus untuk workspace perusahaan Anda.
+              </p>
+            </div>
+          </div>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium ${activeFaviconPreview.badgeClass}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${activeFaviconPreview.dotClass}`} />
+            {activeFaviconPreview.label}
+          </span>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-12">
+          <div className="space-y-3 md:col-span-7">
+            <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-muted/30 p-3 transition hover:bg-muted/50">
+              <input
+                type="checkbox"
+                checked={useLogoAsFavicon}
+                onChange={(e) => setUseLogoAsFavicon(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-border text-primary accent-primary"
+              />
+              <div>
+                <span className="block text-xs font-semibold text-foreground">
+                  Gunakan logo sebagai favicon
+                </span>
+                <span className="block text-[11px] text-muted-foreground">
+                  Otomatis menggunakan Logo Perusahaan sebagai ikon tab browser.
+                </span>
+              </div>
+            </label>
+
+            {useLogoAsFavicon && !logoUrl.trim() && (
+              <div className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                <span>
+                  Logo Perusahaan belum diunggah. Sementara ini favicon akan memakai fallback favicon kustom atau Default Aplikasi (Super Admin).
+                </span>
+              </div>
             )}
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
-            >
-              <Save className="h-4 w-4" strokeWidth={1.75} />
-              {saving ? 'Menyimpan...' : 'Simpan Profil Perusahaan'}
-            </button>
+
+            <div className={useLogoAsFavicon ? 'pointer-events-none opacity-50' : ''}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="text-xs font-medium text-foreground">
+                  Favicon Kustom (.ico, .png, .svg, .webp — Maks 200KB)
+                </label>
+                {faviconUrl && !useLogoAsFavicon && (
+                  <button
+                    type="button"
+                    onClick={() => setFaviconUrl('')}
+                    className="text-[11px] font-medium text-rose-600 hover:underline"
+                  >
+                    Hapus Favicon
+                  </button>
+                )}
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-muted">
+                  <Upload className="h-3.5 w-3.5" strokeWidth={1.75} />
+                  Upload Favicon
+                  <input
+                    type="file"
+                    disabled={useLogoAsFavicon}
+                    accept=".ico,image/x-icon,image/vnd.microsoft.icon,image/png,image/jpeg,image/webp,image/svg+xml"
+                    onChange={(e) => void handleFaviconFileChange(e)}
+                    className="hidden"
+                  />
+                </label>
+                <input
+                  disabled={useLogoAsFavicon}
+                  value={isUploadedFaviconDataUrl ? '' : faviconUrl}
+                  onChange={(e) => setFaviconUrl(e.target.value)}
+                  placeholder={
+                    isUploadedFaviconDataUrl
+                      ? 'Favicon menggunakan file unggahan'
+                      : 'https://perusahaan.com/favicon.ico'
+                  }
+                  className="min-w-[180px] flex-1 rounded-lg border border-border bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border bg-muted/30 p-3.5 md:col-span-5">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Preview Favicon Aktif
+            </p>
+            <div className="rounded-t-lg border border-b-0 border-border bg-muted/70 px-2.5 pt-2">
+              <div className="inline-flex max-w-full items-center gap-2 rounded-t-md border border-b-0 border-border bg-card px-2.5 py-1 text-xs font-medium text-foreground">
+                <img
+                  src={activeFaviconPreview.url}
+                  alt="Preview favicon aktif"
+                  className="h-4 w-4 shrink-0 rounded-[3px] object-contain"
+                />
+                <span className="truncate">{companyName || 'Workspace'}</span>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 rounded-b-lg border border-border bg-background p-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-card">
+                <img
+                  src={activeFaviconPreview.url}
+                  alt="Ikon favicon 32x32"
+                  className="h-7 w-7 object-contain"
+                />
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-foreground">
+                  {activeFaviconPreview.label}
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Langsung diterapkan di tab browser setelah disimpan.
+                </p>
+              </div>
+            </div>
           </div>
         </div>
+      </div>
+
+      <div className="mt-5 flex flex-wrap items-center justify-end gap-3 border-t border-border pt-4">
+        {hasUnsavedChanges && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-700 ring-1 ring-amber-600/15">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            Perubahan belum disimpan
+          </span>
+        )}
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition hover:bg-primary-hover disabled:opacity-50"
+        >
+          <Save className="h-4 w-4" strokeWidth={1.75} />
+          {saving ? 'Menyimpan...' : 'Simpan Profil Perusahaan'}
+        </button>
       </div>
     </form>
   );

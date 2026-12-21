@@ -27,6 +27,10 @@ import {
 } from '@crm/shared';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import {
+  resolveEffectiveFavicon,
+  validateBrandingImageUrl,
+} from '../../common/branding-image.util';
 import { DatabaseService } from '../../database/database.service';
 import { tenants } from '../../database/schema';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -51,6 +55,12 @@ const updateTenantSchema = z.object({
 const updateTenantAiAdvisorSchema = z.object({
   advisorEnabled: z.boolean().optional(),
   monthlyAdvisorTokenCap: z.number().int().min(0).max(500_000_000).nullable().optional(),
+});
+const updatePlatformBrandingSchema = z.object({
+  appName: z.string().trim().min(2).max(150).optional(),
+  appLogoUrl: z.string().max(650_000).nullable().optional(),
+  appFaviconUrl: z.string().max(300_000).nullable().optional(),
+  useAppLogoAsFavicon: z.boolean().optional(),
 });
 const updateTenantFlagsSchema = z.object({
   flags: z.record(z.string(), z.boolean()),
@@ -172,6 +182,8 @@ export class SuperAdminController implements OnModuleDestroy {
         plan_code: string | null;
         feature_flags: Record<string, boolean> | null;
         logo_url: string | null;
+        favicon_url: string | null;
+        use_logo_as_favicon: boolean | null;
       }>(sql`SELECT * FROM super_admin_list_tenants()`),
       this.databaseService.db.execute<{
         id: string;
@@ -239,6 +251,8 @@ export class SuperAdminController implements OnModuleDestroy {
         planCode: t.plan_code ?? null,
         featureFlags: t.feature_flags ?? {},
         logoUrl: t.logo_url ?? null,
+        faviconUrl: t.favicon_url ?? null,
+        useLogoAsFavicon: Boolean(t.use_logo_as_favicon),
       })),
       channels: channels.map((c) => ({
         id: c.id,
@@ -1220,6 +1234,100 @@ export class SuperAdminController implements OnModuleDestroy {
 
     return { ok: true, tenantId: id, advisorEnabled, monthlyAdvisorTokenCap };
   }
+
+  private formatPlatformBranding(
+    row:
+      | {
+          app_name: string | null;
+          app_logo_url: string | null;
+          app_favicon_url: string | null;
+          use_app_logo_as_favicon: boolean | null;
+          updated_at: string | null;
+        }
+      | undefined,
+  ) {
+    const appName = row?.app_name || 'CRMChatEngineBroadcast';
+    const appLogoUrl = row?.app_logo_url ?? '';
+    const appFaviconUrl = row?.app_favicon_url ?? '';
+    const useAppLogoAsFavicon = Boolean(row?.use_app_logo_as_favicon);
+    const effective = resolveEffectiveFavicon({
+      appLogoUrl,
+      appFaviconUrl,
+      useAppLogoAsFavicon,
+    });
+    return {
+      appName,
+      appLogoUrl,
+      appFaviconUrl,
+      useAppLogoAsFavicon,
+      effectiveFaviconUrl: effective.faviconUrl,
+      effectiveFaviconSource: effective.source,
+      updatedAt: row?.updated_at ?? null,
+    };
+  }
+
+  @Get('branding')
+  async getPlatformBranding() {
+    const res = await this.databaseService.db.execute<{
+      app_name: string | null;
+      app_logo_url: string | null;
+      app_favicon_url: string | null;
+      use_app_logo_as_favicon: boolean | null;
+      updated_at: string | null;
+    }>(sql`SELECT * FROM get_platform_branding()`);
+    return this.formatPlatformBranding(res.rows[0]);
+  }
+
+  @Patch('branding')
+  async updatePlatformBranding(@Req() req: AuthRequest, @Body() body: unknown) {
+    const parsed = updatePlatformBrandingSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const d = parsed.data;
+    const setAppName = d.appName !== undefined;
+    const setAppLogo = d.appLogoUrl !== undefined;
+    const setAppFavicon = d.appFaviconUrl !== undefined;
+
+    const validatedLogo = setAppLogo
+      ? validateBrandingImageUrl(d.appLogoUrl ?? '', 'logo')
+      : null;
+    const validatedFavicon = setAppFavicon
+      ? validateBrandingImageUrl(d.appFaviconUrl ?? '', 'favicon')
+      : null;
+
+    const res = await this.databaseService.db.execute<{
+      app_name: string | null;
+      app_logo_url: string | null;
+      app_favicon_url: string | null;
+      use_app_logo_as_favicon: boolean | null;
+      updated_at: string | null;
+    }>(
+      sql`SELECT * FROM super_admin_update_platform_branding(
+        ${setAppName}::boolean,
+        ${setAppName ? d.appName ?? null : null}::varchar,
+        ${setAppLogo}::boolean,
+        ${validatedLogo}::text,
+        ${setAppFavicon}::boolean,
+        ${validatedFavicon}::text,
+        ${d.useAppLogoAsFavicon ?? null}::boolean
+      )`,
+    );
+
+    await this.writeAudit(req, 'platform.branding.update', 'platform_settings', 'global', null, {
+      appNameUpdated: setAppName,
+      appLogoUpdated: setAppLogo,
+      appLogoCleared: setAppLogo && !validatedLogo,
+      appFaviconUpdated: setAppFavicon,
+      appFaviconCleared: setAppFavicon && !validatedFavicon,
+      ...(d.useAppLogoAsFavicon !== undefined
+        ? { useAppLogoAsFavicon: d.useAppLogoAsFavicon }
+        : {}),
+    });
+
+    return this.formatPlatformBranding(res.rows[0]);
+  }
+
   private async checkInfrastructure() {
     let postgres = 'down';
     let redis = 'down';

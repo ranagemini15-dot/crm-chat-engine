@@ -42,6 +42,8 @@ interface BroadcastWizardProps {
   timezone: string;
   editingCampaign?: CampaignItem | null;
   duplicateFrom?: CampaignItem | null;
+  initialScheduledAt?: string | null;
+  initialTimezone?: string | null;
   initialDraft?: {
     name?: string;
     segmentMode?: TargetMode;
@@ -108,6 +110,8 @@ export function BroadcastWizard({
   timezone,
   editingCampaign,
   duplicateFrom,
+  initialScheduledAt,
+  initialTimezone,
   initialDraft,
   onSuccess,
   onCancel,
@@ -191,10 +195,22 @@ export function BroadcastWizard({
   );
 
   const [scheduleMode, setScheduleMode] = useState<'now' | 'scheduled'>(
-    editingCampaign?.status === 'scheduled' && editingCampaign.scheduledAt ? 'scheduled' : 'now',
+    (editingCampaign?.status === 'scheduled' && editingCampaign.scheduledAt) ||
+      Boolean(initialScheduledAt)
+      ? 'scheduled'
+      : 'now',
   );
   const [scheduledAtInput, setScheduledAtInput] = useState(() =>
-    toLocalDateTimeInput(editingCampaign?.scheduledAt),
+    toLocalDateTimeInput(editingCampaign?.scheduledAt ?? initialScheduledAt),
+  );
+  const [campaignTag, setCampaignTag] = useState<string>(
+    sourceCampaign?.campaignTag ?? '',
+  );
+  const [recipientTimezone, setRecipientTimezone] = useState<string>(
+    sourceCampaign?.recipientTimezone ||
+      initialTimezone ||
+      timezone ||
+      'Asia/Jakarta',
   );
 
   const [minDelaySec, setMinDelaySec] = useState(
@@ -470,7 +486,9 @@ export function BroadcastWizard({
                 : editingCampaign.status === 'scheduled'
                   ? ''
                   : undefined,
-            timezone,
+            timezone: recipientTimezone,
+            campaignTag: campaignTag.trim(),
+            recipientTimezone,
             throttleConfig: {
               minDelayMs: Math.max(0, minDelaySec) * 1000,
               maxDelayMs: Math.max(minDelaySec, maxDelaySec) * 1000,
@@ -588,7 +606,9 @@ export function BroadcastWizard({
               scheduleMode === 'scheduled' && scheduledAtInput
                 ? new Date(scheduledAtInput).toISOString()
                 : undefined,
-            timezone,
+            timezone: recipientTimezone,
+            campaignTag: campaignTag.trim() || undefined,
+            recipientTimezone,
             idempotencyKey,
             throttleConfig: {
               minDelayMs: Math.max(0, minDelaySec) * 1000,
@@ -719,6 +739,19 @@ export function BroadcastWizard({
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Misal: Promo Akhir Bulan"
                 className="w-full rounded-lg border border-slate-200 px-3.5 py-2.5 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">
+                Campaign Tag Kalender (Opsional)
+              </label>
+              <input
+                value={campaignTag}
+                onChange={(e) => setCampaignTag(e.target.value)}
+                placeholder="Misal: gajian-desember, flash-sale"
+                maxLength={80}
+                className="w-full rounded-lg border border-slate-200 px-3.5 py-2 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
               />
             </div>
 
@@ -1378,16 +1411,32 @@ export function BroadcastWizard({
               </div>
 
               {scheduleMode === 'scheduled' && (
-                <div className="mt-3 rounded-xl border border-primary/25 bg-accent/30 p-3.5">
-                  <label className="mb-1.5 block text-xs font-semibold text-slate-800">
-                    Tanggal &amp; Jam Publish Broadcast ({formatTimezoneLabel(timezone)})
-                  </label>
-                  <input
-                    type="datetime-local"
-                    value={scheduledAtInput}
-                    onChange={(e) => setScheduledAtInput(e.target.value)}
-                    className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-primary"
-                  />
+                <div className="mt-3 space-y-3 rounded-xl border border-primary/25 bg-accent/30 p-3.5">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-800">
+                      Tanggal &amp; Jam Publish Broadcast ({formatTimezoneLabel(recipientTimezone)})
+                    </label>
+                    <input
+                      type="datetime-local"
+                      value={scheduledAtInput}
+                      onChange={(e) => setScheduledAtInput(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none focus:border-primary"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-slate-800">
+                      Zona Waktu Penerima
+                    </label>
+                    <select
+                      value={recipientTimezone}
+                      onChange={(e) => setRecipientTimezone(e.target.value)}
+                      className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800 outline-none focus:border-primary"
+                    >
+                      <option value="Asia/Jakarta">WIB — Asia/Jakarta (GMT+07:00)</option>
+                      <option value="Asia/Makassar">WITA — Asia/Makassar (GMT+08:00)</option>
+                      <option value="Asia/Jayapura">WIT — Asia/Jayapura (GMT+09:00)</option>
+                    </select>
+                  </div>
                 </div>
               )}
             </div>

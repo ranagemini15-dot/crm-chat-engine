@@ -7,7 +7,9 @@ import {
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   Max,
+  MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
@@ -133,6 +135,19 @@ export class CreateCampaignDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(80)
+  campaignTag?: string;
+
+  @IsOptional()
+  @IsUUID()
+  ownerUserId?: string;
+
+  @IsOptional()
+  @IsIn(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'])
+  recipientTimezone?: string;
+
+  @IsOptional()
+  @IsString()
   idempotencyKey?: string;
 
   @IsOptional()
@@ -185,9 +200,118 @@ export class UpdateCampaignDto {
   timezone?: string;
 
   @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  campaignTag?: string;
+
+  @IsOptional()
+  @IsUUID()
+  ownerUserId?: string;
+
+  @IsOptional()
+  @IsIn(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'])
+  recipientTimezone?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => ThrottleConfigDto)
   throttleConfig?: ThrottleConfigDto;
+}
+
+export class RescheduleCampaignDto {
+  @IsString()
+  scheduledAt!: string;
+
+  @IsOptional()
+  @IsIn(['Asia/Jakarta', 'Asia/Makassar', 'Asia/Jayapura'])
+  recipientTimezone?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  reason?: string;
+}
+
+export class CreateCalendarItemDto {
+  @IsIn(['milestone', 'task'])
+  type!: 'milestone' | 'task';
+
+  @IsString()
+  @MaxLength(180)
+  title!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  campaignTag?: string;
+
+  @IsOptional()
+  @IsUUID()
+  ownerUserId?: string;
+
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Format tanggal mulai harus YYYY-MM-DD.' })
+  startDate!: string;
+
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Format tanggal selesai harus YYYY-MM-DD.' })
+  endDate!: string;
+
+  @IsOptional()
+  @IsIn(['pending', 'in_progress', 'done'])
+  status?: 'pending' | 'in_progress' | 'done';
+
+  @IsOptional()
+  @IsIn(['primary', 'emerald', 'amber', 'rose', 'sky', 'violet', 'slate'])
+  colorToken?: string;
+}
+
+export class UpdateCalendarItemDto {
+  @IsOptional()
+  @IsIn(['milestone', 'task'])
+  type?: 'milestone' | 'task';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(180)
+  title?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  description?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  campaignTag?: string | null;
+
+  @IsOptional()
+  @IsString()
+  ownerUserId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Format tanggal mulai harus YYYY-MM-DD.' })
+  startDate?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'Format tanggal selesai harus YYYY-MM-DD.' })
+  endDate?: string;
+
+  @IsOptional()
+  @IsIn(['pending', 'in_progress', 'done'])
+  status?: 'pending' | 'in_progress' | 'done';
+
+  @IsOptional()
+  @IsIn(['primary', 'emerald', 'amber', 'rose', 'sky', 'violet', 'slate'])
+  colorToken?: string;
 }
 
 export class RetargetCampaignDto {

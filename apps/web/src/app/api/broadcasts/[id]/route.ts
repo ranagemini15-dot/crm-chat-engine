@@ -38,6 +38,10 @@ export async function PATCH(
       payload.scheduledAt = typeof raw.scheduledAt === 'string' ? raw.scheduledAt : '';
     }
     if (typeof raw.timezone === 'string') payload.timezone = raw.timezone;
+    if (typeof raw.campaignTag === 'string') payload.campaignTag = raw.campaignTag;
+    if (typeof raw.recipientTimezone === 'string') {
+      payload.recipientTimezone = raw.recipientTimezone;
+    }
     if (raw.throttleConfig && typeof raw.throttleConfig === 'object') {
       payload.throttleConfig = raw.throttleConfig;
     }

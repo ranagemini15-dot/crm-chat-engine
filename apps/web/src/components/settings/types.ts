@@ -34,11 +34,25 @@ export interface SettingsResponse {
     name: string;
     shortId: string;
     logoUrl: string;
+    faviconUrl?: string;
+    useLogoAsFavicon?: boolean;
     phone: string;
     address: string;
     website: string;
     escalationWaPhone?: string;
     salesWaPhone?: string;
+  };
+  platformBranding?: {
+    appName: string;
+    appLogoUrl: string;
+    appFaviconUrl: string;
+    useAppLogoAsFavicon: boolean;
+    effectiveFaviconUrl: string | null;
+    effectiveFaviconSource: string;
+  };
+  effectiveFavicon?: {
+    url: string | null;
+    source: string;
   };
   hasAiApiKey?: boolean;
   aiApiKeyMasked?: string | null;

@@ -346,6 +346,7 @@ export default function SettingsPage() {
                 <CompanyProfileCard
                   shortId={me?.tenant?.shortId}
                   initialProfile={settingsData?.companyProfile}
+                  platformBranding={settingsData?.platformBranding}
                   fallbackName={me?.tenant?.name}
                   onSaved={(res) => {
                     setSettingsData(res);

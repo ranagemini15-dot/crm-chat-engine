@@ -20,6 +20,18 @@ export interface TenantItem {
   planCode?: string | null;
   featureFlags?: Record<string, boolean>;
   logoUrl?: string | null;
+  faviconUrl?: string | null;
+  useLogoAsFavicon?: boolean;
+}
+
+export interface PlatformBrandingResponse {
+  appName: string;
+  appLogoUrl: string;
+  appFaviconUrl: string;
+  useAppLogoAsFavicon: boolean;
+  effectiveFaviconUrl: string | null;
+  effectiveFaviconSource: 'platform_logo' | 'platform_custom' | 'default' | string;
+  updatedAt: string | null;
 }
 
 export interface ChannelMonitorItem {

@@ -66,8 +66,20 @@ export const tenants = pgTable('tenants', {
     .$type<Array<{ id: string; shortcut: string; title: string; text: string }>>()
     .notNull()
     .default([]),
+  logoUrl: text('logo_url'),
+  faviconUrl: text('favicon_url'),
+  useLogoAsFavicon: boolean('use_logo_as_favicon').notNull().default(false),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const platformSettings = pgTable('platform_settings', {
+  id: smallint('id').primaryKey().default(1),
+  appName: varchar('app_name', { length: 150 }).notNull().default('CRMChatEngineBroadcast'),
+  appLogoUrl: text('app_logo_url'),
+  appFaviconUrl: text('app_favicon_url'),
+  useAppLogoAsFavicon: boolean('use_app_logo_as_favicon').notNull().default(false),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -293,8 +305,44 @@ export const broadcastCampaigns = pgTable('broadcast_campaigns', {
   failedCount: integer('failed_count').notNull().default(0),
   scheduledAt: timestamp('scheduled_at', { withTimezone: true }),
   completedAt: timestamp('completed_at', { withTimezone: true }),
+  campaignTag: varchar('campaign_tag', { length: 80 }),
+  ownerUserId: uuid('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
+  recipientTimezone: varchar('recipient_timezone', { length: 64 }).notNull().default('Asia/Jakarta'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const broadcastCalendarItems = pgTable('broadcast_calendar_items', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  type: varchar('type', { length: 20 }).notNull(),
+  title: varchar('title', { length: 180 }).notNull(),
+  description: text('description'),
+  campaignTag: varchar('campaign_tag', { length: 80 }),
+  ownerUserId: uuid('owner_user_id').references(() => users.id, { onDelete: 'set null' }),
+  startDate: date('start_date').notNull(),
+  endDate: date('end_date').notNull(),
+  status: varchar('status', { length: 24 }).notNull().default('pending'),
+  colorToken: varchar('color_token', { length: 24 }).notNull().default('primary'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const broadcastRescheduleLogs = pgTable('broadcast_reschedule_logs', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  tenantId: uuid('tenant_id')
+    .notNull()
+    .references(() => tenants.id, { onDelete: 'cascade' }),
+  campaignId: uuid('campaign_id')
+    .notNull()
+    .references(() => broadcastCampaigns.id, { onDelete: 'cascade' }),
+  changedByUserId: uuid('changed_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  previousScheduledAt: timestamp('previous_scheduled_at', { withTimezone: true }),
+  newScheduledAt: timestamp('new_scheduled_at', { withTimezone: true }).notNull(),
+  reason: text('reason'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
 
 

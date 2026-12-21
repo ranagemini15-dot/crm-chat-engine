@@ -49,6 +49,8 @@ export async function POST(request: Request) {
         media: dto.media,
         scheduledAt: dto.scheduledAt,
         timezone: dto.timezone,
+        campaignTag: dto.campaignTag,
+        recipientTimezone: dto.recipientTimezone,
         throttleConfig: dto.throttleConfig,
       }),
       cache: 'no-store',

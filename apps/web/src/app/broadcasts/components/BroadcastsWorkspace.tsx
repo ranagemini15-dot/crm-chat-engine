@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus } from 'lucide-react';
+import { CalendarDays, Clock, List, Plus } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { useUiFeedback } from '@/components/UiFeedback';
 import { ensureServerSessionSynced, getAuthToken } from '@/lib/api';
@@ -15,9 +15,11 @@ import {
   retargetCampaignAction,
   retryFailedCampaignAction,
 } from '../actions';
+import { BroadcastCalendarView } from './BroadcastCalendarView';
 import { BroadcastWizard } from './BroadcastWizard';
 import { CampaignListTable } from './CampaignListTable';
 import { CampaignReportDrawer } from './CampaignReportDrawer';
+import type { DisplayTimezone } from './calendar-types';
 import type {
   ActionResult,
   AudienceOptions,
@@ -48,6 +50,10 @@ export function BroadcastsWorkspace() {
 
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'list' | 'calendar' | 'chronological'>('list');
+  const [calendarRefreshSignal, setCalendarRefreshSignal] = useState(0);
+  const [initialScheduledAt, setInitialScheduledAt] = useState<string | null>(null);
+  const [initialScheduledTz, setInitialScheduledTz] = useState<DisplayTimezone | null>(null);
   const [showWizard, setShowWizard] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CampaignItem | null>(null);
   const [duplicateCampaign, setDuplicateCampaign] = useState<CampaignItem | null>(null);
@@ -124,10 +130,13 @@ export function BroadcastsWorkspace() {
     setShowWizard(false);
     setEditingCampaign(null);
     setDuplicateCampaign(null);
+    setInitialScheduledAt(null);
+    setInitialScheduledTz(null);
     setAdvisorDraft(null);
     setNotice(message);
     toast('Broadcast berhasil diproses!', 'success');
     await refreshCampaigns();
+    setCalendarRefreshSignal((n) => n + 1);
   };
 
   const handleOpenReport = async (campaignId: string) => {
@@ -200,24 +209,25 @@ export function BroadcastsWorkspace() {
       }
       toast(`Kampanye "${c.name}" telah dibatalkan.`, 'success');
       await refreshCampaigns();
+      setCalendarRefreshSignal((n) => n + 1);
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleRetryFailed = async (c: CampaignItem) => {
+  const handleRetryFailedByMeta = async (id: string, name: string, failedCount: number) => {
     const confirmed = await confirmDialog({
       title: 'Kirim Ulang Pesan Gagal',
-      message: `Kirim ulang ${c.failedCount} pesan gagal pada kampanye "${c.name}"? Kontak yang sudah opt-out/blacklist tetap dikecualikan.`,
+      message: `Kirim ulang ${failedCount} pesan gagal pada kampanye "${name}"? Kontak yang sudah opt-out/blacklist tetap dikecualikan.`,
       confirmLabel: 'Ya, Kirim Ulang',
       cancelLabel: 'Batal',
       danger: false,
     });
     if (!confirmed) return;
 
-    setBusyId(c.id);
+    setBusyId(id);
     try {
-      const res = await runWithSessionRetry(() => retryFailedCampaignAction(c.id));
+      const res = await runWithSessionRetry(() => retryFailedCampaignAction(id));
       if (!res.ok) {
         await alertDialog({
           title: 'Gagal Mengirim Ulang',
@@ -234,9 +244,14 @@ export function BroadcastsWorkspace() {
       );
       toast('Pesan gagal dimasukkan ulang ke antrean.', 'success');
       await refreshCampaigns();
+      setCalendarRefreshSignal((n) => n + 1);
     } finally {
       setBusyId(null);
     }
+  };
+
+  const handleRetryFailed = async (c: CampaignItem) => {
+    await handleRetryFailedByMeta(c.id, c.name, c.failedCount);
   };
 
   const handleRetarget = async (segment: 'failed' | 'not_replied' | 'cta_clicked') => {
@@ -318,52 +333,144 @@ export function BroadcastsWorkspace() {
         <BroadcastWizard
           key={
             editingCampaign?.id ??
-            (duplicateCampaign ? `dup-${duplicateCampaign.id}` : advisorDraft ? 'advisor' : 'new')
+            (duplicateCampaign
+              ? `dup-${duplicateCampaign.id}`
+              : initialScheduledAt
+                ? `cal-${initialScheduledAt}`
+                : advisorDraft
+                  ? 'advisor'
+                  : 'new')
           }
           channels={channels}
           audienceOptions={audienceOptions}
           timezone={timezone}
           editingCampaign={editingCampaign}
           duplicateFrom={duplicateCampaign}
+          initialScheduledAt={initialScheduledAt}
+          initialTimezone={initialScheduledTz}
           initialDraft={advisorDraft}
           onSuccess={(msg) => void handleWizardSuccess(msg)}
           onCancel={() => {
             setShowWizard(false);
             setEditingCampaign(null);
             setDuplicateCampaign(null);
+            setInitialScheduledAt(null);
+            setInitialScheduledTz(null);
           }}
         />
       ) : (
-        <CampaignListTable
-          campaigns={campaigns}
-          loading={loading}
-          busyId={busyId}
-          onOpenWizard={() => {
-            setEditingCampaign(null);
-            setDuplicateCampaign(null);
-            setAdvisorDraft(null);
-            setShowWizard(true);
-          }}
-          onOpenReport={(id) => void handleOpenReport(id)}
-          onEdit={(c) => {
-            setEditingCampaign(c);
-            setDuplicateCampaign(null);
-            setAdvisorDraft(null);
-            setShowWizard(true);
-            setNotice('');
-          }}
-          onDuplicate={(c) => {
-            setDuplicateCampaign(c);
-            setEditingCampaign(null);
-            setAdvisorDraft(null);
-            setShowWizard(true);
-            setNotice('');
-          }}
-          onPause={(c) => void handlePause(c)}
-          onResume={(c) => void handleResume(c)}
-          onCancel={(c) => void handleCancel(c)}
-          onRetryFailed={(c) => void handleRetryFailed(c)}
-        />
+        <div className="space-y-4">
+          {/* Multi-View Toggle: Daftar | Kalender | Kronologis */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div
+              role="tablist"
+              aria-label="Tampilan Broadcast"
+              className="inline-flex rounded-xl border border-border bg-card p-1 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+            >
+              {(
+                [
+                  { id: 'list', label: 'Daftar', icon: List },
+                  { id: 'calendar', label: 'Kalender', icon: CalendarDays },
+                  { id: 'chronological', label: 'Kronologis', icon: Clock },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = viewMode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setViewMode(item.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? 'bg-primary text-primary-foreground shadow-sm'
+                        : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" strokeWidth={1.75} />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {viewMode === 'list' ? (
+            <CampaignListTable
+              campaigns={campaigns}
+              loading={loading}
+              busyId={busyId}
+              onOpenWizard={() => {
+                setEditingCampaign(null);
+                setDuplicateCampaign(null);
+                setInitialScheduledAt(null);
+                setInitialScheduledTz(null);
+                setAdvisorDraft(null);
+                setShowWizard(true);
+              }}
+              onOpenReport={(id) => void handleOpenReport(id)}
+              onEdit={(c) => {
+                setEditingCampaign(c);
+                setDuplicateCampaign(null);
+                setInitialScheduledAt(null);
+                setInitialScheduledTz(null);
+                setAdvisorDraft(null);
+                setShowWizard(true);
+                setNotice('');
+              }}
+              onDuplicate={(c) => {
+                setDuplicateCampaign(c);
+                setEditingCampaign(null);
+                setInitialScheduledAt(null);
+                setInitialScheduledTz(null);
+                setAdvisorDraft(null);
+                setShowWizard(true);
+                setNotice('');
+              }}
+              onPause={(c) => void handlePause(c)}
+              onResume={(c) => void handleResume(c)}
+              onCancel={(c) => void handleCancel(c)}
+              onRetryFailed={(c) => void handleRetryFailed(c)}
+            />
+          ) : (
+            <BroadcastCalendarView
+              mode={viewMode}
+              defaultTimezone={timezone}
+              refreshSignal={calendarRefreshSignal}
+              onScheduleOnDate={(iso, tz) => {
+                setEditingCampaign(null);
+                setDuplicateCampaign(null);
+                setAdvisorDraft(null);
+                setInitialScheduledAt(iso);
+                setInitialScheduledTz(tz);
+                setShowWizard(true);
+                setNotice('');
+              }}
+              onEditCampaign={(campaignId) => {
+                const match = campaigns.find((c) => c.id === campaignId);
+                if (match) {
+                  setEditingCampaign(match);
+                  setDuplicateCampaign(null);
+                  setInitialScheduledAt(null);
+                  setInitialScheduledTz(null);
+                  setAdvisorDraft(null);
+                  setShowWizard(true);
+                  setNotice('');
+                } else {
+                  void refreshCampaigns().then(() => {
+                    toast('Data kampanye sedang diperbarui. Klik Edit sekali lagi.', 'info');
+                  });
+                }
+              }}
+              onOpenReport={(id) => void handleOpenReport(id)}
+              onRetryFailed={(id, name, failedCount) =>
+                void handleRetryFailedByMeta(id, name, failedCount)
+              }
+            />
+          )}
+        </div>
       )}
 
       {reportData && (
