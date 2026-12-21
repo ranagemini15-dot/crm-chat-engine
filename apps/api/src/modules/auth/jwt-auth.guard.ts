@@ -8,6 +8,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { sql } from 'drizzle-orm';
+import { resolveJwtSecret } from '../../common/runtime-secrets.util';
 import type { RequestWithTenant } from '../../common/tenant-context.middleware';
 import { DatabaseService } from '../../database/database.service';
 import { RedisService } from '../redis/redis.service';
@@ -51,7 +52,7 @@ export class JwtAuthGuard implements CanActivate {
     let payload: JwtUserPayload;
     try {
       payload = await this.jwtService.verifyAsync<JwtUserPayload>(token, {
-        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        secret: resolveJwtSecret(this.configService),
       });
     } catch {
       throw new UnauthorizedException('Token autentikasi tidak valid atau kedaluwarsa.');

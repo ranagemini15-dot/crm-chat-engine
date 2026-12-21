@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -15,6 +16,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import { Queue } from 'bullmq';
 import {
   QUEUE_AI_ADVISOR,
@@ -31,11 +33,15 @@ import {
   resolveEffectiveFavicon,
   validateBrandingImageUrl,
 } from '../../common/branding-image.util';
+import { resolveJwtSecret } from '../../common/runtime-secrets.util';
 import { DatabaseService } from '../../database/database.service';
 import { tenants } from '../../database/schema';
-import { JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { JwtAuthGuard, type JwtUserPayload } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { InboxGateway } from '../inbox/inbox.gateway';
 import { RedisService } from '../redis/redis.service';
+
+const SESSION_CACHE_TTL_SEC = 86400;
 
 const quotasSchema = z.object({
   maxChannels: z.number().int().min(1).default(3),
@@ -94,6 +100,11 @@ const updateUserSchema = z.object({
   erpSalesPersonCode: z.string().max(64).nullable().optional(),
 });
 
+const impersonateUserSchema = z.object({
+  reason: z.string().trim().min(5, 'Alasan atau nomor tiket minimal 5 karakter.').max(300),
+  ttlMinutes: z.coerce.number().int().min(5).max(30).default(15),
+});
+
 const planSchema = z.object({
   code: z
     .string()
@@ -142,6 +153,8 @@ export class SuperAdminController implements OnModuleDestroy {
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
     private readonly configService: ConfigService,
+    private readonly inboxGateway: InboxGateway,
+    private readonly jwtService: JwtService,
   ) {
     const bullConnection = {
       host: this.configService.get<string>('REDIS_HOST', 'localhost'),
@@ -546,6 +559,29 @@ export class SuperAdminController implements OnModuleDestroy {
       }
     }
 
+    if (d.isActive === false) {
+      await this.redisService.client
+        .set(`auth:tv:${id}`, 'revoked', 'EX', SESSION_CACHE_TTL_SEC)
+        .catch(() => null);
+      await this.inboxGateway.disconnectUserSockets(id, 'user_deactivated');
+    } else if (d.password || d.role !== undefined) {
+      const bumpRes = await this.databaseService.db.execute<{
+        tenant_id: string;
+        new_token_version: number;
+      }>(sql`SELECT * FROM super_admin_force_logout_user(${id}::uuid)`);
+      const bumped = bumpRes.rows[0];
+      if (bumped) {
+        await this.redisService.client
+          .set(`auth:tv:${id}`, String(Number(bumped.new_token_version ?? 1)), 'EX', SESSION_CACHE_TTL_SEC)
+          .catch(() => null);
+      } else {
+        await this.redisService.client.del(`auth:tv:${id}`).catch(() => null);
+      }
+      await this.inboxGateway.disconnectUserSockets(id, 'session_invalidated');
+    } else if (d.isActive === true) {
+      await this.redisService.client.del(`auth:tv:${id}`).catch(() => null);
+    }
+
     await this.writeAudit(req, 'user.update', 'user', id, d.tenantId ?? null, {
       role: d.role,
       isActive: d.isActive,
@@ -557,6 +593,173 @@ export class SuperAdminController implements OnModuleDestroy {
     return { ok: true, passwordReset: Boolean(d.password) };
   }
 
+  @Post('users/:id/force-logout')
+  async forceLogoutUser(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!this.extractSafeUuid(id)) {
+      throw new BadRequestException('ID pengguna tidak valid.');
+    }
+
+    const res = await this.databaseService.db.execute<{
+      tenant_id: string;
+      new_token_version: number;
+    }>(sql`SELECT * FROM super_admin_force_logout_user(${id}::uuid)`);
+
+    const row = res.rows[0];
+    if (!row) {
+      throw new NotFoundException('User tidak ditemukan.');
+    }
+
+    const newTokenVersion = Number(row.new_token_version ?? 1);
+    const targetTenantId = row.tenant_id;
+
+    await this.redisService.client
+      .set(`auth:tv:${id}`, String(newTokenVersion), 'EX', SESSION_CACHE_TTL_SEC)
+      .catch(() => null);
+    const disconnectedSockets = await this.inboxGateway.disconnectUserSockets(id, 'force_logout');
+
+    await this.writeAudit(req, 'user.force_logout', 'user', id, targetTenantId, {
+      newTokenVersion,
+      disconnectedSockets,
+    });
+
+    return { ok: true, userId: id, newTokenVersion, disconnectedSockets };
+  }
+
+  @Post('users/:id/impersonate')
+  async impersonateUser(@Req() req: AuthRequest, @Param('id') id: string, @Body() body: unknown) {
+    if (!this.extractSafeUuid(id)) {
+      throw new BadRequestException('ID pengguna tidak valid.');
+    }
+
+    const parsed = impersonateUserSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+
+    const actorId = req.user?.userId ?? req.user?.sub ?? req.user?.id ?? null;
+    if (actorId === id) {
+      throw new BadRequestException('Tidak dapat melakukan impersonasi akun Anda sendiri.');
+    }
+
+    const res = await this.databaseService.db.execute<{
+      id: string;
+      tenant_id: string;
+      tenant_name: string;
+      tenant_short_id: string;
+      tenant_is_active: boolean;
+      email: string;
+      full_name: string;
+      role: string;
+      is_active: boolean;
+      is_deleted: boolean;
+      token_version: number;
+    }>(sql`SELECT * FROM super_admin_get_impersonation_target(${id}::uuid)`);
+
+    const target = res.rows[0];
+    if (!target || target.is_deleted) {
+      throw new NotFoundException('User tidak ditemukan.');
+    }
+    if ((target.role ?? '').toLowerCase() === 'super_admin') {
+      throw new ForbiddenException('Tidak dapat melakukan impersonasi terhadap akun Super Admin.');
+    }
+    if (!target.is_active) {
+      throw new BadRequestException('Tidak dapat impersonasi akun yang sedang nonaktif.');
+    }
+    if (!target.tenant_is_active) {
+      throw new BadRequestException(
+        'Tidak dapat impersonasi user pada tenant yang sedang disuspend.',
+      );
+    }
+
+    const { reason, ttlMinutes } = parsed.data;
+    const payload: JwtUserPayload = {
+      sub: target.id,
+      tenantId: target.tenant_id,
+      email: target.email,
+      role: target.role,
+      tv: Number(target.token_version ?? 1),
+      imp: true,
+      impBy: actorId ?? undefined,
+      impByEmail: req.user?.email ?? undefined,
+      impReason: reason,
+    };
+
+    const accessToken = await this.jwtService.signAsync(payload, {
+      secret: resolveJwtSecret(this.configService),
+      expiresIn: `${ttlMinutes}m`,
+    });
+    const expiresAt = new Date(Date.now() + ttlMinutes * 60 * 1000).toISOString();
+
+    await this.writeAudit(req, 'user.impersonate', 'user', target.id, target.tenant_id, {
+      targetEmail: target.email,
+      targetRole: target.role,
+      reason,
+      ttlMinutes,
+      expiresAt,
+    });
+
+    return {
+      ok: true,
+      accessToken,
+      expiresAt,
+      user: {
+        id: target.id,
+        tenantId: target.tenant_id,
+        email: target.email,
+        fullName: target.full_name,
+        role: target.role,
+      },
+      tenant: {
+        id: target.tenant_id,
+        shortId: target.tenant_short_id,
+        name: target.tenant_name,
+      },
+    };
+  }
+
+  @Post('tenants/:id/force-logout')
+  async forceLogoutTenant(@Req() req: AuthRequest, @Param('id') id: string) {
+    if (!this.extractSafeUuid(id)) {
+      throw new BadRequestException('Tenant ID tidak valid.');
+    }
+
+    const tenantRes = await this.databaseService.db.execute<{ id: string }>(
+      sql`SELECT id FROM tenants WHERE id = ${id}::uuid LIMIT 1`,
+    );
+    if (tenantRes.rows.length === 0) {
+      throw new NotFoundException('Tenant tidak ditemukan.');
+    }
+
+    const res = await this.databaseService.db.execute<{
+      user_id: string;
+      new_token_version: number;
+    }>(sql`SELECT * FROM super_admin_force_logout_tenant(${id}::uuid)`);
+
+    const rows = res.rows;
+    await Promise.allSettled(
+      rows.map((r) =>
+        this.redisService.client.set(
+          `auth:tv:${r.user_id}`,
+          String(Number(r.new_token_version ?? 1)),
+          'EX',
+          SESSION_CACHE_TTL_SEC,
+        ),
+      ),
+    );
+
+    const disconnectedSockets = await this.inboxGateway.disconnectUsersSockets(
+      rows.map((r) => r.user_id),
+      'tenant_force_logout',
+    );
+
+    await this.writeAudit(req, 'tenant.force_logout', 'tenant', id, id, {
+      affectedUsers: rows.length,
+      disconnectedSockets,
+    });
+
+    return { ok: true, tenantId: id, affectedUsers: rows.length, disconnectedSockets };
+  }
+
   @Delete('users/:id')
   async deleteUser(@Req() req: AuthRequest, @Param('id') id: string) {
     const res = await this.databaseService.db.execute<{ tenant_id: string | null }>(
@@ -565,6 +768,10 @@ export class SuperAdminController implements OnModuleDestroy {
     if (!res.rows[0]?.tenant_id) {
       throw new NotFoundException('User tidak ditemukan.');
     }
+    await this.redisService.client
+      .set(`auth:tv:${id}`, 'revoked', 'EX', SESSION_CACHE_TTL_SEC)
+      .catch(() => null);
+    await this.inboxGateway.disconnectUserSockets(id, 'user_deleted');
     await this.writeAudit(req, 'user.delete', 'user', id, null, {});
     return { deleted: true, id };
   }

@@ -87,3 +87,120 @@ export interface SandboxSimResult {
   tokensUsed?: number;
   sandboxMeta?: SandboxMeta;
 }
+
+export interface ChannelOption {
+  id: string;
+  name: string;
+  phoneNumber: string | null;
+}
+
+export interface KnowledgeChunkItem {
+  id: string;
+  botRole: string;
+  sourceName: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface GroupedDocument {
+  key: string;
+  sourceName: string;
+  botRole: string;
+  chunkCount: number;
+  chunkIds: string[];
+  chunks: Array<{ id: string; content: string }>;
+  createdAt: string;
+}
+
+export interface DbColumnMapping {
+  column: string;
+  label: string;
+  isSearchable: boolean;
+  format: 'text' | 'currency';
+}
+
+export type DbSourceType = 'postgresql' | 'mysql' | 'mariadb' | 'rest_api';
+
+export interface DbSourceItem {
+  id: string;
+  name: string;
+  dbType: string;
+  customSql: string | null;
+  columnMappings: DbColumnMapping[] | null;
+  tableName: string | null;
+  nameColumn: string | null;
+  priceColumn: string | null;
+  stockColumn: string | null;
+  descriptionColumn: string | null;
+  botRole: string;
+  isActive: boolean;
+  connectionMeta?: {
+    host: string;
+    port: string;
+    username: string;
+    database: string;
+    apiUrl?: string;
+    apiMethod?: 'GET' | 'POST';
+    apiAuthHeaderName?: string;
+    apiDataPath?: string;
+    apiSearchParam?: string;
+    hasApiToken?: boolean;
+  };
+}
+
+export interface DbSourceDraftState {
+  taskTitle: string;
+  dbType: DbSourceType;
+  apiUrl: string;
+  apiMethod: 'GET' | 'POST';
+  apiAuthHeaderName: string;
+  apiAuthToken: string;
+  apiDataPath: string;
+  apiSearchParam: string;
+  dbHost: string;
+  dbPort: string;
+  dbUser: string;
+  dbPassword: string;
+  dbDatabase: string;
+  dbAlias: string;
+  queryMode: 'sql' | 'simple';
+  customSql: string;
+  dbTable: string;
+  dbNameCol: string;
+  dbPriceCol: string;
+  dbStockCol: string;
+  dbDescCol: string;
+  columnMappings: DbColumnMapping[];
+}
+
+export interface BotMediaItem {
+  id: string;
+  botRole: string;
+  title: string;
+  description: string | null;
+  keywords: string | null;
+  mediaType: 'image' | 'document';
+  mimeType: string;
+  fileName: string;
+  fallbackUrl: string | null;
+  aiSummary?: string | null;
+  isActive: boolean;
+}
+
+export interface IntentRuleItem {
+  id: string;
+  intentName: string;
+  triggerKeywords: string[];
+  matchType?: 'contains' | 'exact' | 'regex';
+  targetBotRole: string;
+  attitudePrompt: string;
+  autoReplyTemplate?: string | null;
+  priority: number;
+  isActive: boolean;
+}
+
+export interface WaFlowOption {
+  id: string;
+  name: string;
+  isActive: boolean;
+}

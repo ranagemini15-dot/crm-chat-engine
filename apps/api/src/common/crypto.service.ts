@@ -1,16 +1,14 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { resolveEncryptionKeyHex } from './runtime-secrets.util';
 
 @Injectable()
 export class CryptoService {
   private readonly key: Buffer;
 
   constructor(private readonly configService: ConfigService) {
-    const hexKey = this.configService.get<string>('APP_ENCRYPTION_KEY', '');
-    if (hexKey.length !== 64) {
-      throw new Error('APP_ENCRYPTION_KEY must be a 64-character hex string (32 bytes for AES-256-GCM).');
-    }
+    const hexKey = resolveEncryptionKeyHex(this.configService);
     this.key = Buffer.from(hexKey, 'hex');
   }
 

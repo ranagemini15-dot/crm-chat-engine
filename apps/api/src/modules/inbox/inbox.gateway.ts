@@ -1,3 +1,4 @@
+import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -10,7 +11,11 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { eq, sql } from 'drizzle-orm';
+import type Redis from 'ioredis';
 import type { Server, Socket } from 'socket.io';
+import { shouldRunHttp } from '../../common/app-role.util';
+import { corsOriginDelegate } from '../../common/cors.util';
+import { resolveJwtSecret } from '../../common/runtime-secrets.util';
 import { DatabaseService } from '../../database/database.service';
 import { users } from '../../database/schema';
 import type { JwtUserPayload } from '../auth/jwt-auth.guard';
@@ -18,6 +23,7 @@ import { RedisService } from '../redis/redis.service';
 
 const SESSION_CACHE_TTL_SEC = 300;
 const AGENT_PRESENCE_TTL_SEC = 6 * 3600;
+const INBOX_PUBSUB_CHANNEL = 'ws:inbox:broadcast';
 
 interface SocketUserData {
   userId: string;
@@ -40,13 +46,19 @@ export interface ConversationViewer {
 }
 
 @WebSocketGateway({
-  cors: { origin: '*' },
+  cors: {
+    origin: corsOriginDelegate,
+    credentials: true,
+  },
   namespace: '/inbox',
 })
-export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class InboxGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy
+{
   @WebSocketServer()
   server?: Server;
 
+  private subClient?: Redis;
   private readonly presenceByConv = new Map<string, Map<string, PresenceEntry>>();
   private readonly socketConvs = new Map<string, Set<string>>();
   private readonly userSockets = new Map<string, Set<string>>();
@@ -57,6 +69,44 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
   ) {}
+
+  async onModuleInit(): Promise<void> {
+    if (!shouldRunHttp()) {
+      return;
+    }
+
+    this.subClient = this.redisService.client.duplicate();
+    this.subClient.on('error', () => undefined);
+    this.subClient.on('message', (channel: string, raw: string) => {
+      if (channel !== INBOX_PUBSUB_CHANNEL || !this.server) {
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw) as {
+          tenantId?: string;
+          event?: string;
+          data?: Record<string, unknown>;
+        };
+        if (parsed.tenantId && parsed.event && parsed.data) {
+          this.server.to(`tenant:${parsed.tenantId}`).emit(parsed.event, parsed.data);
+        }
+      } catch {
+        // ignore malformed pub/sub payloads
+      }
+    });
+
+    await this.subClient.subscribe(INBOX_PUBSUB_CHANNEL).catch(() => null);
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    if (!this.subClient) {
+      return;
+    }
+    const client = this.subClient;
+    this.subClient = undefined;
+    await client.unsubscribe(INBOX_PUBSUB_CHANNEL).catch(() => null);
+    await client.quit().catch(() => null);
+  }
 
   async handleConnection(client: Socket): Promise<void> {
     try {
@@ -70,7 +120,7 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
 
       const payload = await this.jwtService.verifyAsync<JwtUserPayload>(token, {
-        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        secret: resolveJwtSecret(this.configService),
       });
 
       const cacheKey = `auth:tv:${payload.sub}`;
@@ -117,6 +167,7 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
       client.data = { ...(client.data ?? {}), ...userData };
 
       await client.join(`tenant:${payload.tenantId}`);
+      await client.join(`user:${payload.sub}`);
       await this.markAgentPresence(payload.tenantId, payload.sub, client.id, 'connect');
     } catch {
       client.disconnect(true);
@@ -268,7 +319,14 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   emitToTenant(tenantId: string, event: string, data: Record<string, unknown>): void {
-    this.server?.to(`tenant:${tenantId}`).emit(event, data);
+    if (this.server) {
+      this.server.to(`tenant:${tenantId}`).emit(event, data);
+      return;
+    }
+
+    void this.redisService.client
+      .publish(INBOX_PUBSUB_CHANNEL, JSON.stringify({ tenantId, event, data }))
+      .catch(() => null);
   }
 
   emitMessageStatus(
@@ -276,6 +334,46 @@ export class InboxGateway implements OnGatewayConnection, OnGatewayDisconnect {
     payload: { conversationId: string; messageId: string; status: string },
   ): void {
     this.emitToTenant(tenantId, 'message:status', payload);
+  }
+
+  async disconnectUserSockets(userId: string, reason = 'force_logout'): Promise<number> {
+    const cleanUserId = typeof userId === 'string' ? userId.trim() : '';
+    if (!cleanUserId || !this.server) {
+      return 0;
+    }
+
+    const room = `user:${cleanUserId}`;
+    const allSockets = await this.server.fetchSockets().catch(() => []);
+    const matchingSockets = allSockets.filter(
+      (s) => (s.data as Partial<SocketUserData> | undefined)?.userId === cleanUserId,
+    );
+
+    this.server.to(room).emit('auth:force_logout', { reason });
+    this.server.in(room).disconnectSockets(true);
+
+    for (const sock of matchingSockets) {
+      sock.disconnect(true);
+    }
+
+    return matchingSockets.length;
+  }
+
+  async disconnectUsersSockets(userIds: string[], reason = 'force_logout'): Promise<number> {
+    const uniqueIds = Array.from(
+      new Set(
+        userIds
+          .map((id) => (typeof id === 'string' ? id.trim() : ''))
+          .filter((id) => id.length > 0),
+      ),
+    );
+    if (uniqueIds.length === 0) {
+      return 0;
+    }
+
+    const counts = await Promise.all(
+      uniqueIds.map((uid) => this.disconnectUserSockets(uid, reason)),
+    );
+    return counts.reduce((sum, n) => sum + n, 0);
   }
 
   private updateTypingState(client: Socket, rawConvId: unknown, isTyping: boolean): void {

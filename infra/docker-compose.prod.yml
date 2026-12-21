@@ -1,0 +1,237 @@
+# Production Docker Compose for Linux VPS Deployment
+# Splits REST/WebSocket API (APP_ROLE=api) and BullMQ Workers/Crons (APP_ROLE=worker).
+# Usage:
+#   docker compose --env-file .env -f infra/docker-compose.prod.yml up -d --build
+# Required env vars in .env: POSTGRES_ADMIN_PASSWORD, DATABASE_URL, REDIS_PASSWORD,
+#   MINIO_ROOT_USER, MINIO_ROOT_PASSWORD, EVOLUTION_API_KEY, JWT_SECRET,
+#   APP_ENCRYPTION_KEY, CORS_ALLOWED_ORIGINS.
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: crm-postgres-prod
+    restart: unless-stopped
+    mem_limit: ${POSTGRES_MEM_LIMIT:-1024m}
+    environment:
+      POSTGRES_USER: ${POSTGRES_ADMIN_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD is required}
+      POSTGRES_DB: postgres
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql:ro
+    networks:
+      - crm_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_ADMIN_USER:-postgres}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: crm-redis-prod
+    restart: unless-stopped
+    mem_limit: ${REDIS_MEM_LIMIT:-384m}
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?REDIS_PASSWORD is required}"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - crm_net
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+
+  minio:
+    image: pgsty/minio:latest
+    container_name: crm-minio-prod
+    restart: unless-stopped
+    mem_limit: ${MINIO_MEM_LIMIT:-512m}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+    volumes:
+      - minio_data:/data
+    networks:
+      - crm_net
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: pgsty/mc:latest
+    container_name: crm-minio-init-prod
+    depends_on:
+      minio:
+        condition: service_healthy
+    networks:
+      - crm_net
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required} ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required};
+      mc mb --ignore-existing local/${MINIO_BUCKET:-crm-media};
+      exit 0;
+      "
+
+  evolution-api:
+    # Pin versi stabil Evolution API (override via EVOLUTION_IMAGE_TAG di .env, hindari :latest di produksi)
+    image: evoapicloud/evolution-api:${EVOLUTION_IMAGE_TAG:-v2.3.8}
+    container_name: crm-evolution-api-prod
+    restart: unless-stopped
+    mem_limit: ${EVOLUTION_MEM_LIMIT:-768m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${EVOLUTION_PORT:-8085}:8080"
+    networks:
+      - crm_net
+    environment:
+      SERVER_PORT: 8080
+      SERVER_URL: ${EVOLUTION_PUBLIC_URL:?EVOLUTION_PUBLIC_URL is required}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY is required}
+      AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES: "true"
+
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_ADMIN_USER:-postgres}:${POSTGRES_ADMIN_PASSWORD:?POSTGRES_ADMIN_PASSWORD is required}@postgres:5432/evolution_db?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: evolution_exchange
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "false"
+      DATABASE_SAVE_MESSAGE_UPDATE: "false"
+      DATABASE_SAVE_DATA_CONTACTS: "false"
+      DATABASE_SAVE_DATA_CHATS: "false"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+
+      # Redis DB /1 strictly isolated from BullMQ DB /0
+      CACHE_REDIS_ENABLED: "true"
+      CACHE_REDIS_URI: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required}@redis:6379/1
+      CACHE_REDIS_PREFIX_KEY: evolution
+      CACHE_REDIS_SAVE_INSTANCES: "false"
+      CACHE_LOCAL_ENABLED: "false"
+
+      S3_ENABLED: "true"
+      S3_ACCESS_KEY: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      S3_BUCKET: ${MINIO_BUCKET:-crm-media}
+      S3_PORT: 9000
+      S3_ENDPOINT: minio
+      S3_USE_SSL: "false"
+
+      WEBHOOK_GLOBAL_ENABLED: "true"
+      WEBHOOK_GLOBAL_URL: ${EVOLUTION_GLOBAL_WEBHOOK_URL:-http://api:3001/api/v1/webhooks/evolution}
+      WEBHOOK_GLOBAL_WEBHOOK_BY_EVENTS: "false"
+      WEBHOOK_EVENTS_MESSAGES_UPSERT: "true"
+      WEBHOOK_EVENTS_MESSAGES_UPDATE: "true"
+      WEBHOOK_EVENTS_SEND_MESSAGE: "true"
+      WEBHOOK_EVENTS_CONNECTION_UPDATE: "true"
+      WEBHOOK_EVENTS_QRCODE_UPDATED: "true"
+
+  api:
+    build:
+      context: ..
+      dockerfile: apps/api/Dockerfile
+    image: crm-api:prod
+    container_name: crm-api-prod
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: ${API_MEM_LIMIT:-768m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-3001}:3001"
+    networks:
+      - crm_net
+    environment:
+      NODE_ENV: production
+      APP_ROLE: api
+      API_PORT: 3001
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_BULLMQ_DB: 0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:?CORS_ALLOWED_ORIGINS is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY is required}
+      EVOLUTION_BASE_URL: http://evolution-api:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY is required}
+      MINIO_BASE_URL: http://minio:9000
+      MINIO_API_PORT: 9000
+      SHORTLINK_BASE_URL: ${SHORTLINK_BASE_URL:-http://localhost:3001}
+      ALLOW_BAILEYS_BROADCAST_FALLBACK: ${ALLOW_BAILEYS_BROADCAST_FALLBACK:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/api/v1/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  worker:
+    image: crm-api:prod
+    container_name: crm-worker-prod
+    restart: unless-stopped
+    stop_grace_period: 45s
+    mem_limit: ${WORKER_MEM_LIMIT:-1024m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    networks:
+      - crm_net
+    environment:
+      NODE_ENV: production
+      APP_ROLE: worker
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_BULLMQ_DB: 0
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY is required}
+      EVOLUTION_BASE_URL: http://evolution-api:8080
+      EVOLUTION_API_KEY: ${EVOLUTION_API_KEY:?EVOLUTION_API_KEY is required}
+      MINIO_BASE_URL: http://minio:9000
+      MINIO_API_PORT: 9000
+      SHORTLINK_BASE_URL: ${SHORTLINK_BASE_URL:-http://localhost:3001}
+      ALLOW_BAILEYS_BROADCAST_FALLBACK: ${ALLOW_BAILEYS_BROADCAST_FALLBACK:-false}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+    healthcheck:
+      test: ["CMD", "node", "-e", "const fs=require('fs');const s=fs.statSync('/tmp/worker-healthy');process.exit(Date.now()-s.mtimeMs<35000?0:1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+networks:
+  crm_net:
+    driver: bridge
+
+volumes:
+  pg_data:
+  redis_data:
+  minio_data:

@@ -1,7 +1,7 @@
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { ScheduleModule } from '@nestjs/schedule';
 import { LoggerModule } from 'nestjs-pino';
+import { shouldRunWorkers } from './common/app-role.util';
 import {
   TenantContextMiddleware,
   type RequestWithTenant,
@@ -21,6 +21,7 @@ import { MessagingModule } from './modules/messaging/messaging.module';
 import { PartnerOffersModule } from './modules/partner-offers/partner-offers.module';
 import { RedisModule } from './modules/redis/redis.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
+import { WorkersModule } from './modules/workers/workers.module';
 
 @Module({
   imports: [
@@ -28,7 +29,6 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
       isGlobal: true,
       envFilePath: ['.env', '../../.env'],
     }),
-    ScheduleModule.forRoot(),
     LoggerModule.forRoot({
       pinoHttp: {
         level: process.env.LOG_LEVEL || 'info',
@@ -56,6 +56,7 @@ import { WebhooksModule } from './modules/webhooks/webhooks.module';
     ExternalApiModule,
     WebhooksModule,
     HealthModule,
+    ...(shouldRunWorkers() ? [WorkersModule] : []),
   ],
 })
 export class AppModule implements NestModule {

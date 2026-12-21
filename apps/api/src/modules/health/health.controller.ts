@@ -1,6 +1,7 @@
 import { Controller, Get, HttpStatus, Res } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Response } from 'express';
+import { resolveAppRole } from '../../common/app-role.util';
 import { DatabaseService } from '../../database/database.service';
 import { RedisService } from '../redis/redis.service';
 
@@ -18,6 +19,22 @@ export class HealthController {
     private readonly configService: ConfigService,
   ) {}
 
+  @Get('live')
+  async checkLiveness(@Res() res: Response): Promise<void> {
+    const [postgres, redis] = await Promise.all([this.checkPostgres(), this.checkRedis()]);
+    const ok = postgres.status === 'up' && redis.status === 'up';
+
+    res.status(ok ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).json({
+      status: ok ? 'ok' : 'degraded',
+      role: resolveAppRole(),
+      timestamp: new Date().toISOString(),
+      services: {
+        postgres,
+        redis,
+      },
+    });
+  }
+
   @Get()
   async check(@Res() res: Response): Promise<void> {
     const [postgres, redis, evolution] = await Promise.all([
@@ -30,6 +47,7 @@ export class HealthController {
 
     res.status(allUp ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE).json({
       status: allUp ? 'ok' : 'degraded',
+      role: resolveAppRole(),
       timestamp: new Date().toISOString(),
       services: {
         postgres,

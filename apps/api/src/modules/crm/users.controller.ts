@@ -29,6 +29,7 @@ import { DatabaseService, type TenantDb } from '../../database/database.service'
 import { auditLogs, users } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { InboxGateway } from '../inbox/inbox.gateway';
 import { RedisService } from '../redis/redis.service';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -166,6 +167,7 @@ export class UsersController {
     private readonly databaseService: DatabaseService,
     private readonly redisService: RedisService,
     private readonly auditLogService: AuditLogService,
+    private readonly inboxGateway: InboxGateway,
   ) {}
 
   private hashPassword(password: string): string {
@@ -764,6 +766,10 @@ export class UsersController {
         await this.redisService.client
           .set(`auth:tv:${id}`, txResult.cacheAction.value, 'EX', SESSION_CACHE_TTL_SEC)
           .catch(() => null);
+        await this.inboxGateway.disconnectUserSockets(
+          id,
+          txResult.cacheAction.value === 'revoked' ? 'user_deactivated' : 'session_invalidated',
+        );
       }
     }
 
@@ -823,6 +829,7 @@ export class UsersController {
     await this.redisService.client
       .set(`auth:tv:${id}`, String(result.newTokenVersion), 'EX', SESSION_CACHE_TTL_SEC)
       .catch(() => null);
+    await this.inboxGateway.disconnectUserSockets(id, 'force_logout');
 
     return { ok: true, userId: id, newTokenVersion: result.newTokenVersion };
   }
@@ -883,6 +890,7 @@ export class UsersController {
     await this.redisService.client
       .set(`auth:tv:${id}`, 'revoked', 'EX', SESSION_CACHE_TTL_SEC)
       .catch(() => null);
+    await this.inboxGateway.disconnectUserSockets(id, 'user_deleted');
 
     return out;
   }

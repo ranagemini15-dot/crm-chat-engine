@@ -3,6 +3,7 @@ import { BadRequestException, Injectable, UnauthorizedException } from '@nestjs/
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { eq, sql } from 'drizzle-orm';
+import { resolveJwtSecret } from '../../common/runtime-secrets.util';
 import { DatabaseService } from '../../database/database.service';
 import { tenants, users } from '../../database/schema';
 import type { JwtUserPayload } from './jwt-auth.guard';
@@ -75,14 +76,14 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(payload, {
-      secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+      secret: resolveJwtSecret(this.configService),
       expiresIn: '12h',
     });
 
     const refreshToken = await this.jwtService.signAsync(
       { ...payload, type: 'refresh' },
       {
-        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        secret: resolveJwtSecret(this.configService),
         expiresIn: '7d',
       },
     );
@@ -132,14 +133,14 @@ export class AuthService {
     };
 
     const accessToken = await this.jwtService.signAsync(payload, {
-      secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+      secret: resolveJwtSecret(this.configService),
       expiresIn: '12h',
     });
 
     const refreshToken = await this.jwtService.signAsync(
       { ...payload, type: 'refresh' },
       {
-        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        secret: resolveJwtSecret(this.configService),
         expiresIn: '7d',
       },
     );
@@ -197,7 +198,7 @@ export class AuthService {
       const decoded = await this.jwtService.verifyAsync<JwtUserPayload & { type?: string }>(
         refreshToken,
         {
-          secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+          secret: resolveJwtSecret(this.configService),
         },
       );
 
@@ -231,7 +232,7 @@ export class AuthService {
       };
 
       const accessToken = await this.jwtService.signAsync(payload, {
-        secret: this.configService.get<string>('JWT_SECRET', 'change_me_jwt_secret_dev_only'),
+        secret: resolveJwtSecret(this.configService),
         expiresIn: '12h',
       });
 

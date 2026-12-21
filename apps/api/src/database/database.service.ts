@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { sql } from 'drizzle-orm';
 import { Pool } from 'pg';
+import { resolveDatabaseUrl } from '../common/runtime-secrets.util';
 import * as schema from './schema';
 
 export type TenantDb = NodePgDatabase<typeof schema>;
@@ -13,9 +14,7 @@ export class DatabaseService implements OnModuleDestroy {
   public readonly db: TenantDb;
 
   constructor(private readonly configService: ConfigService) {
-    const connectionString =
-      this.configService.get<string>('DATABASE_URL') ||
-      'postgresql://crm_app:crm_app_dev_password@localhost:5433/crm_saas_db';
+    const connectionString = resolveDatabaseUrl(this.configService);
 
     this.pool = new Pool({ connectionString });
     this.db = drizzle(this.pool, { schema });

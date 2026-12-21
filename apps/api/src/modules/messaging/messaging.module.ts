@@ -2,7 +2,6 @@ import { Global, Module } from '@nestjs/common';
 import { ChannelRouterService } from './channel-router.service';
 import { EvolutionApiClient } from './clients/evolution-api.client';
 import { CtaFallbackTransformer } from './cta-fallback.transformer';
-import { InboundWebhookWorker } from './inbound-webhook.worker';
 import { OutboundThrottleService } from './outbound-throttle.service';
 import { ShortlinkController } from './shortlink.controller';
 
@@ -14,7 +13,6 @@ import { ShortlinkController } from './shortlink.controller';
     CtaFallbackTransformer,
     OutboundThrottleService,
     ChannelRouterService,
-    InboundWebhookWorker,
   ],
   exports: [
     EvolutionApiClient,
