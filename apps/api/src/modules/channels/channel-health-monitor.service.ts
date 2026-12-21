@@ -1,8 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
-import { eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
-import { ChannelStatus } from '@crm/shared';
+import { ChannelStatus, EngineType } from '@crm/shared';
 import { DatabaseService } from '../../database/database.service';
 import { tenants, waChannels } from '../../database/schema';
 import { InboxGateway } from '../inbox/inbox.gateway';
@@ -43,7 +43,15 @@ export class ChannelHealthMonitorService {
         const channels = await tx
           .select()
           .from(waChannels)
-          .where(isNull(waChannels.deletedAt));
+          .where(
+            and(
+              isNull(waChannels.deletedAt),
+              inArray(waChannels.engineType, [
+                EngineType.WHATSAPP_CLOUD,
+                EngineType.WHATSAPP_BAILEYS,
+              ]),
+            ),
+          );
 
         const now = new Date();
         for (const ch of channels) {

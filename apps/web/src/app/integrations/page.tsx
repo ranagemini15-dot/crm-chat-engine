@@ -28,6 +28,7 @@ import { useUiFeedback } from '@/components/UiFeedback';
 import { ExternalLogsCard } from '@/components/integrations/ExternalLogsCard';
 import { IntegrationDocsCard } from '@/components/integrations/IntegrationDocsCard';
 import { IntegrationTesterCard } from '@/components/integrations/IntegrationTesterCard';
+import { TenantApiKeyCard } from '@/components/integrations/TenantApiKeyCard';
 import type {
   ChannelKeyItem,
   ExternalLogItem,
@@ -291,6 +292,9 @@ export default function IntegrationsPage() {
                 </div>
               )}
             </div>
+
+            {/* Tenant API Key (X-API-Key) Show-Once Rotation */}
+            <TenantApiKeyCard />
 
             {/* 3 Focused Tabs */}
             <div

@@ -20,13 +20,6 @@ export function useChannelsRealtime() {
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const fetchSeqRef = useRef(0);
 
-  const broadcastOfflineCount = useCallback((rows: ChannelItem[]) => {
-    const offlineCount = rows.filter((c) => !isChannelOnline(c)).length;
-    window.dispatchEvent(
-      new CustomEvent('crm-channels-updated', { detail: { offlineCount } }),
-    );
-  }, []);
-
   const setChannelBusy = useCallback((id: string, busy: boolean) => {
     setBusyIds((prev) => {
       const next = new Set(prev);
@@ -54,7 +47,6 @@ export function useChannelsRealtime() {
       if (result.ok && Array.isArray(result.data)) {
         setChannels(result.data);
         setLastSyncedAt(new Date());
-        broadcastOfflineCount(result.data);
         setError(null);
         return result.data;
       }
@@ -65,7 +57,6 @@ export function useChannelsRealtime() {
         if (seq !== fetchSeqRef.current) return null;
         setChannels(rows);
         setLastSyncedAt(new Date());
-        broadcastOfflineCount(rows);
         setError(null);
         return rows;
       } catch (err) {
@@ -79,7 +70,7 @@ export function useChannelsRealtime() {
         return null;
       }
     },
-    [broadcastOfflineCount],
+    [],
   );
 
   const loadAgents = useCallback(async () => {
@@ -145,7 +136,6 @@ export function useChannelsRealtime() {
                     }
                   : c,
               );
-              broadcastOfflineCount(next);
               return next;
             });
           }
@@ -168,7 +158,15 @@ export function useChannelsRealtime() {
       window.clearInterval(pollInterval);
       socket?.disconnect();
     };
-  }, [broadcastOfflineCount, loadAgents, refreshChannels]);
+  }, [loadAgents, refreshChannels]);
+
+  useEffect(() => {
+    if (!lastSyncedAt) return;
+    const offlineCount = channels.filter((c) => !isChannelOnline(c)).length;
+    window.dispatchEvent(
+      new CustomEvent('crm-channels-updated', { detail: { offlineCount } }),
+    );
+  }, [channels, lastSyncedAt]);
 
   return {
     channels,

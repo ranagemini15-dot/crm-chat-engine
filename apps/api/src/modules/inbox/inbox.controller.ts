@@ -31,7 +31,6 @@ import {
   conversations,
   knowledgeChunks,
   messages,
-  omnichannelConnectors,
   tenants,
   users,
   waChannels,
@@ -39,6 +38,7 @@ import {
 import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
 import { HandoverService } from '../ai-bots/handover.service';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
+import { OmnichannelService } from '../crm/omnichannel.service';
 import { EmbeddingService } from '../knowledge/embedding.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
@@ -299,6 +299,7 @@ export class InboxController {
     private readonly embeddingService: EmbeddingService,
     private readonly inboxGateway: InboxGateway,
     private readonly redisService: RedisService,
+    private readonly omnichannelService: OmnichannelService,
   ) {}
 
   @Get('conversations')
@@ -1242,25 +1243,22 @@ export class InboxController {
 
     try {
       if (conv.engineType === 'TELEGRAM') {
-        const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-          const [conn] = await tx
-            .select({ config: omnichannelConnectors.config })
-            .from(omnichannelConnectors)
-            .where(eq(omnichannelConnectors.channelId, conv.channelId))
-            .limit(1);
-          return conn;
-        });
-        const botToken = String(connector?.config?.botToken ?? '').trim();
+        const botToken = await this.omnichannelService.getTelegramBotTokenByChannelId(
+          tenantId,
+          conv.channelId,
+        );
         const chatId = conv.phone.replace(/^tg_/, '');
-        if (botToken && chatId) {
-          const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ chat_id: chatId, text: cleanText }),
-          });
-          if (!tgRes.ok) {
-            throw new Error('Telegram API error');
-          }
+        if (!botToken || !chatId) {
+          throw new Error('Telegram bot token missing or inactive');
+        }
+        const tgRes = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ chat_id: chatId, text: cleanText }),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!tgRes.ok) {
+          throw new Error('Telegram API error');
         }
       } else if (conv.engineType !== 'WEB_CHAT') {
         await this.channelRouter.sendMessage({
@@ -1274,7 +1272,9 @@ export class InboxController {
     } catch {
       await this.releaseIdempotency(tenantId, idempotencyKey);
       throw new BadGatewayException(
-        'Pesan gagal dikirim ke WhatsApp. Periksa status koneksi nomor pengirim, lalu klik Coba Lagi.',
+        conv.engineType === 'TELEGRAM'
+          ? 'Pesan gagal dikirim ke Telegram. Periksa status bot dan token Telegram Anda, lalu klik Coba Lagi.'
+          : 'Pesan gagal dikirim ke WhatsApp. Periksa status koneksi nomor pengirim, lalu klik Coba Lagi.',
       );
     }
 

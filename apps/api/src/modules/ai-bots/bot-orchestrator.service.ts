@@ -30,7 +30,6 @@ import {
   loyaltyRewards,
   loyaltyTransactions,
   messages,
-  omnichannelConnectors,
   salesDeals,
   tenants,
   waChannels,
@@ -38,6 +37,7 @@ import {
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { AiAdvisorService } from '../ai-advisor/ai-advisor.service';
 import { CtwaCapiService, isCtwaMissingSchemaError } from '../crm/ctwa-capi.service';
+import { OmnichannelService } from '../crm/omnichannel.service';
 import { PartnerOfferEngineService } from '../partner-offers/partner-offer-engine.service';
 import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
@@ -97,6 +97,7 @@ export class BotOrchestratorService {
     @Optional() private readonly partnerOfferEngine?: PartnerOfferEngineService,
     @Optional() private readonly ctwaCapiService?: CtwaCapiService,
     @Optional() private readonly botSessionService?: BotSessionService,
+    @Optional() private readonly omnichannelService?: OmnichannelService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -3019,15 +3020,9 @@ export class BotOrchestratorService {
     });
 
     if (channelInfo?.engineType === 'TELEGRAM') {
-      const connector = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-        const [conn] = await tx
-          .select({ config: omnichannelConnectors.config })
-          .from(omnichannelConnectors)
-          .where(eq(omnichannelConnectors.channelId, channelId))
-          .limit(1);
-        return conn;
-      });
-      const botToken = String(connector?.config?.botToken ?? '').trim();
+      const botToken = this.omnichannelService
+        ? await this.omnichannelService.getTelegramBotTokenByChannelId(tenantId, channelId)
+        : null;
       const chatId = phone.replace(/^tg_/, '');
       if (botToken && chatId) {
         try {

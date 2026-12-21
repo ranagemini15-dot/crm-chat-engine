@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import {
   BadRequestException,
   Body,
@@ -6,6 +6,7 @@ import {
   Delete,
   Get,
   NotFoundException,
+  Optional,
   Param,
   Patch,
   Post,
@@ -31,6 +32,7 @@ import { DatabaseService, type TenantDb } from '../../database/database.service'
 import { type TenantAiApiKeyItem, tenants } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { RedisService } from '../redis/redis.service';
 
 class BusinessHoursDto {
   @IsInt()
@@ -139,6 +141,7 @@ export class SettingsController {
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
     private readonly cryptoService: CryptoService,
+    @Optional() private readonly redisService?: RedisService,
   ) {}
 
   private requireTenantId(req: AuthenticatedRequest): string {
@@ -146,6 +149,125 @@ export class SettingsController {
       throw new UnauthorizedException('Konteks tenant tidak valid.');
     }
     return req.tenantId;
+  }
+
+  @Get('tenant-api-key')
+  async getTenantApiKeyStatus(@Req() req: AuthenticatedRequest) {
+    const tenantId = this.requireTenantId(req);
+    return this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [tenant] = await tx
+        .select({
+          apiKeyPrefix: tenants.apiKeyPrefix,
+          updatedAt: tenants.updatedAt,
+        })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .limit(1);
+
+      if (!tenant) {
+        throw new NotFoundException('Workspace perusahaan tidak ditemukan.');
+      }
+
+      return {
+        apiKeyPrefix: tenant.apiKeyPrefix,
+        configured: Boolean(tenant.apiKeyPrefix),
+        workspaceUpdatedAt: tenant.updatedAt,
+      };
+    });
+  }
+
+  @Post('tenant-api-key/rotate')
+  async rotateTenantApiKey(@Req() req: AuthenticatedRequest) {
+    const tenantId = this.requireTenantId(req);
+    const rotated = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: tenants.id,
+          apiKeyPrefix: tenants.apiKeyPrefix,
+          apiKeyHash: tenants.apiKeyHash,
+          isActive: tenants.isActive,
+        })
+        .from(tenants)
+        .where(eq(tenants.id, tenantId))
+        .for('update')
+        .limit(1);
+
+      if (!existing) {
+        throw new NotFoundException('Workspace perusahaan tidak ditemukan.');
+      }
+
+      if (!existing.isActive) {
+        throw new BadRequestException('Workspace perusahaan sedang nonaktif.');
+      }
+
+      const rawApiKey = `wb_${randomBytes(24).toString('hex')}`;
+      const apiKeyPrefix = rawApiKey.slice(0, 16);
+      const apiKeyHash = createHash('sha256').update(rawApiKey).digest('hex');
+      const rotatedAt = new Date();
+
+      await tx
+        .update(tenants)
+        .set({
+          apiKeyPrefix,
+          apiKeyHash,
+          updatedAt: rotatedAt,
+        })
+        .where(eq(tenants.id, tenantId));
+
+      await this.auditLogService.log(tx, {
+        tenantId,
+        actorUserId: req.user?.sub ?? null,
+        actorEmail: req.user?.email ?? null,
+        action: 'tenant.api_key.rotated',
+        targetType: 'tenant',
+        targetId: tenantId,
+        metadata: {
+          previousPrefix: existing.apiKeyPrefix,
+          newPrefix: apiKeyPrefix,
+        },
+      });
+
+      return {
+        previousHash: existing.apiKeyHash,
+        rawApiKey,
+        apiKeyPrefix,
+        rotatedAt: rotatedAt.toISOString(),
+      };
+    });
+
+    if (this.redisService?.client) {
+      if (rotated.previousHash) {
+        await this.redisService.client
+          .del(`ext_auth:ak:${rotated.previousHash}`)
+          .catch(() => null);
+      }
+      try {
+        let cursor = '0';
+        const pattern = `dash:v2:summary:${tenantId}:*`;
+        do {
+          const [nextCursor, keys] = await this.redisService.client.scan(
+            cursor,
+            'MATCH',
+            pattern,
+            'COUNT',
+            100,
+          );
+          cursor = nextCursor;
+          if (keys.length > 0) {
+            await this.redisService.client.del(...keys);
+          }
+        } while (cursor !== '0');
+      } catch {
+        // Non-fatal: cache Redis akan kedaluwarsa otomatis sesuai TTL
+      }
+    }
+
+    return {
+      ok: true,
+      apiKey: rotated.rawApiKey,
+      apiKeyPrefix: rotated.apiKeyPrefix,
+      rotatedAt: rotated.rotatedAt,
+    };
   }
 
   private validateTimezone(tz: string): string {

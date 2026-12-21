@@ -2,8 +2,11 @@ import {
   BadRequestException,
   Body,
   Controller,
+  ForbiddenException,
   Get,
   Header,
+  HttpException,
+  HttpStatus,
   NotFoundException,
   Post,
   Query,
@@ -15,12 +18,18 @@ import { z } from 'zod';
 import { DatabaseService } from '../../database/database.service';
 import { contacts, conversations, messages } from '../../database/schema';
 import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
+import { RedisService } from '../redis/redis.service';
+import {
+  buildWidgetEmbedScript,
+  normalizeAllowedOrigins,
+  sanitizeHexColor,
+} from './omnichannel.service';
 
 const widgetMessageSchema = z.object({
-  key: z.string().min(5),
+  key: z.string().min(5).max(100),
   visitorId: z.string().min(4).max(64),
   visitorName: z.string().max(120).optional(),
-  text: z.string().min(1).max(2000),
+  text: z.string().trim().min(1).max(2000),
 });
 
 interface ResolvedWidget {
@@ -33,11 +42,15 @@ interface ResolvedWidget {
   is_active: boolean;
 }
 
+const VISITOR_RATE_LIMIT_PER_MIN = 20;
+const IP_RATE_LIMIT_PER_MIN = 60;
+
 @Controller('widget')
 export class WidgetPublicController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly botOrchestrator: BotOrchestratorService,
+    private readonly redisService: RedisService,
   ) {}
 
   private async resolveWidget(publicKey: string): Promise<ResolvedWidget> {
@@ -51,16 +64,84 @@ export class WidgetPublicController {
     return row;
   }
 
+  private assertAllowedOrigin(widget: ResolvedWidget, req: Request): void {
+    const allowedOrigins = normalizeAllowedOrigins(widget.config?.allowedOrigins);
+    if (allowedOrigins.length === 0) return;
+
+    const rawSource =
+      (typeof req.headers.origin === 'string' && req.headers.origin.trim()) ||
+      (typeof req.headers.referer === 'string' && req.headers.referer.trim()) ||
+      '';
+
+    if (!rawSource) {
+      throw new ForbiddenException('Domain tidak diizinkan mengakses widget ini.');
+    }
+
+    let requestOrigin = '';
+    try {
+      requestOrigin = new URL(rawSource).origin;
+    } catch {
+      throw new ForbiddenException('Domain tidak diizinkan mengakses widget ini.');
+    }
+
+    if (!allowedOrigins.includes(requestOrigin)) {
+      throw new ForbiddenException('Domain tidak diizinkan mengakses widget ini.');
+    }
+  }
+
+  private getClientIp(req: Request): string {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0].trim();
+    }
+    return req.ip || req.socket?.remoteAddress || 'unknown';
+  }
+
+  private async enforceRateLimit(
+    key: string,
+    visitorKey: string,
+    clientIp: string,
+  ): Promise<void> {
+    try {
+      const visitorBucket = `wc_rl:${key}:${visitorKey}`;
+      const ipBucket = `wc_rl_ip:${clientIp}`;
+
+      const visitorCount = await this.redisService.client.incr(visitorBucket);
+      if (visitorCount === 1) {
+        await this.redisService.client.expire(visitorBucket, 60);
+      }
+
+      const ipCount = await this.redisService.client.incr(ipBucket);
+      if (ipCount === 1) {
+        await this.redisService.client.expire(ipBucket, 60);
+      }
+
+      if (
+        visitorCount > VISITOR_RATE_LIMIT_PER_MIN ||
+        ipCount > IP_RATE_LIMIT_PER_MIN
+      ) {
+        throw new HttpException(
+          'Terlalu banyak pesan dalam waktu singkat. Coba beberapa detik lagi.',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      // Fail-open if Redis is temporarily unavailable
+    }
+  }
+
   @Get('config')
-  async getConfig(@Query('key') key: string) {
+  async getConfig(@Query('key') key: string, @Req() req: Request) {
     if (!key) throw new BadRequestException('Parameter key wajib diisi.');
     const widget = await this.resolveWidget(key);
+    this.assertAllowedOrigin(widget, req);
     return {
       name: widget.name,
       greeting:
         (widget.config?.greeting as string) ||
         'Halo! Ada yang bisa kami bantu hari ini?',
-      primaryColor: (widget.config?.primaryColor as string) || '#2563EB',
+      primaryColor: sanitizeHexColor(widget.config?.primaryColor),
     };
   }
 
@@ -68,11 +149,13 @@ export class WidgetPublicController {
   async getMessages(
     @Query('key') key: string,
     @Query('visitorId') visitorId: string,
+    @Req() req: Request,
   ) {
     if (!key || !visitorId) {
       throw new BadRequestException('Parameter key dan visitorId wajib diisi.');
     }
     const widget = await this.resolveWidget(key);
+    this.assertAllowedOrigin(widget, req);
     const phoneKey = `web_${visitorId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
 
     return this.databaseService.runInTenantTransaction(widget.tenant_id, async (tx) => {
@@ -113,7 +196,7 @@ export class WidgetPublicController {
   }
 
   @Post('messages')
-  async sendMessage(@Body() body: unknown) {
+  async sendMessage(@Body() body: unknown, @Req() req: Request) {
     const parsed = widgetMessageSchema.safeParse(body);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
@@ -121,7 +204,15 @@ export class WidgetPublicController {
 
     const { key, visitorId, visitorName, text } = parsed.data;
     const widget = await this.resolveWidget(key);
-    const cleanVisitor = `web_${visitorId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+    this.assertAllowedOrigin(widget, req);
+
+    const sanitizedVisitor = visitorId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (sanitizedVisitor.length < 4) {
+      throw new BadRequestException('visitorId tidak valid.');
+    }
+
+    await this.enforceRateLimit(key, sanitizedVisitor, this.getClientIp(req));
+    const cleanVisitor = `web_${sanitizedVisitor}`;
 
     if (visitorName?.trim()) {
       await this.databaseService.runInTenantTransaction(widget.tenant_id, async (tx) => {
@@ -156,37 +247,29 @@ export class WidgetPublicController {
 
   @Get('embed.js')
   @Header('Content-Type', 'application/javascript; charset=utf-8')
+  @Header('Cache-Control', 'public, max-age=60')
   async getEmbedScript(@Query('key') key: string, @Req() req: Request) {
     if (!key) {
       return 'console.error("CRM WebChat: key missing");';
     }
     const widget = await this.resolveWidget(key);
-    const protocol = req.headers['x-forwarded-proto'] || req.protocol || 'http';
+    const protocol =
+      (typeof req.headers['x-forwarded-proto'] === 'string'
+        ? req.headers['x-forwarded-proto'].split(',')[0].trim()
+        : undefined) ||
+      req.protocol ||
+      'http';
     const host = req.get('host') || 'localhost:3001';
     const apiBase = `${protocol}://${host}/api/v1/widget`;
-    const color = String(widget.config?.primaryColor || '#2563EB');
-    const title = String(widget.name || 'Live Chat').replace(/"/g, '\\"');
-    const greeting = String(
-      widget.config?.greeting || 'Halo! Ada yang bisa kami bantu hari ini?',
-    ).replace(/"/g, '\\"');
 
-    return `(function(){
-  var KEY=${JSON.stringify(key)},API=${JSON.stringify(apiBase)},COLOR=${JSON.stringify(color)},TITLE=${JSON.stringify(title)},GREETING=${JSON.stringify(greeting)};
-  var vid=localStorage.getItem("crm_wc_vid");if(!vid){vid="v"+Math.random().toString(36).slice(2,10);localStorage.setItem("crm_wc_vid",vid);}
-  var btn=document.createElement("button");
-  btn.innerHTML="💬";
-  btn.style.cssText="position:fixed;bottom:20px;right:20px;z-index:99999;width:56px;height:56px;border-radius:50%;border:none;background:"+COLOR+";color:#fff;font-size:24px;cursor:pointer;box-shadow:0 8px 24px rgba(0,0,0,0.2);";
-  var box=document.createElement("div");
-  box.style.cssText="display:none;position:fixed;bottom:88px;right:20px;z-index:99999;width:340px;max-width:92vw;height:460px;background:#fff;border-radius:16px;box-shadow:0 12px 36px rgba(0,0,0,0.18);overflow:hidden;flex-direction:column;font-family:system-ui,sans-serif;border:1px solid #e2e8f0;";
-  box.innerHTML='<div style="background:'+COLOR+';color:#fff;padding:14px 16px;font-weight:700;font-size:14px;display:flex;justify-content:space-between;align-items:center;"><span>'+TITLE+'</span><span id="crm-wc-x" style="cursor:pointer;font-size:18px;">×</span></div><div id="crm-wc-msgs" style="flex:1;overflow-y:auto;padding:12px;background:#f8fafc;display:flex;flex-direction:column;gap:8px;font-size:13px;"></div><form id="crm-wc-form" style="display:flex;gap:6px;padding:10px;border-top:1px solid #e2e8f0;background:#fff;"><input id="crm-wc-inp" placeholder="Tulis pesan..." style="flex:1;padding:8px 12px;border:1px solid #cbd5e1;border-radius:10px;font-size:13px;outline:none;"/><button type="submit" style="background:'+COLOR+';color:#fff;border:none;border-radius:10px;padding:8px 14px;font-weight:600;font-size:13px;cursor:pointer;">Kirim</button></form>';
-  document.body.appendChild(btn);document.body.appendChild(box);
-  var msgsEl=box.querySelector("#crm-wc-msgs"),inp=box.querySelector("#crm-wc-inp"),form=box.querySelector("#crm-wc-form");
-  function render(list){msgsEl.innerHTML="";if(!list.length){var g=document.createElement("div");g.style.cssText="background:#fff;border:1px solid #e2e8f0;padding:10px 12px;border-radius:12px;align-self:flex-start;max-width:82%;color:#1e293b;";g.textContent=GREETING;msgsEl.appendChild(g);}list.forEach(function(m){var d=document.createElement("div");var isOut=m.direction==="outbound";d.style.cssText="padding:9px 12px;border-radius:12px;max-width:82%;white-space:pre-wrap;word-break:break-word;"+(isOut?"background:#fff;border:1px solid #e2e8f0;align-self:flex-start;color:#0f172a;":"background:"+COLOR+";color:#fff;align-self:flex-end;");d.textContent=m.content||"";msgsEl.appendChild(d);});msgsEl.scrollTop=msgsEl.scrollHeight;}
-  function load(){fetch(API+"/messages?key="+encodeURIComponent(KEY)+"&visitorId="+encodeURIComponent(vid)).then(function(r){return r.json();}).then(function(d){if(Array.isArray(d))render(d);}).catch(function(){});}
-  btn.onclick=function(){box.style.display=box.style.display==="none"?"flex":"none";if(box.style.display==="flex")load();};
-  box.querySelector("#crm-wc-x").onclick=function(){box.style.display="none";};
-  form.onsubmit=function(e){e.preventDefault();var t=inp.value.trim();if(!t)return;inp.value="";fetch(API+"/messages",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({key:KEY,visitorId:vid,text:t})}).then(function(){load();});};
-  setInterval(function(){if(box.style.display==="flex")load();},5000);
-})();`;
+    return buildWidgetEmbedScript({
+      key,
+      apiBase,
+      color: widget.config?.primaryColor,
+      title: String(widget.name || 'Live Chat'),
+      greeting: String(
+        widget.config?.greeting || 'Halo! Ada yang bisa kami bantu hari ini?',
+      ),
+    });
   }
 }

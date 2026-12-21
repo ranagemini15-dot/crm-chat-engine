@@ -6,7 +6,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import {
   ChannelStatus,
@@ -242,7 +242,18 @@ export class ChannelsService {
 
   async list(tenantId: string) {
     const rows = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx.select().from(waChannels).where(isNull(waChannels.deletedAt));
+      return tx
+        .select()
+        .from(waChannels)
+        .where(
+          and(
+            isNull(waChannels.deletedAt),
+            inArray(waChannels.engineType, [
+              EngineType.WHATSAPP_CLOUD,
+              EngineType.WHATSAPP_BAILEYS,
+            ]),
+          ),
+        );
     });
     return rows.map((row) => this.toSafeChannel(row));
   }
@@ -829,7 +840,15 @@ export class ChannelsService {
       const channels = await tx
         .select()
         .from(waChannels)
-        .where(isNull(waChannels.deletedAt));
+        .where(
+          and(
+            isNull(waChannels.deletedAt),
+            inArray(waChannels.engineType, [
+              EngineType.WHATSAPP_CLOUD,
+              EngineType.WHATSAPP_BAILEYS,
+            ]),
+          ),
+        );
       const rows: Array<{ id: string; instanceName: string; status: string }> = [];
 
       for (const ch of channels) {
@@ -961,7 +980,18 @@ export class ChannelsService {
 
   async updateWebhookBulk(tenantId: string, webhookUrl: string) {
     const channels = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
-      return tx.select().from(waChannels).where(isNull(waChannels.deletedAt));
+      return tx
+        .select()
+        .from(waChannels)
+        .where(
+          and(
+            isNull(waChannels.deletedAt),
+            inArray(waChannels.engineType, [
+              EngineType.WHATSAPP_CLOUD,
+              EngineType.WHATSAPP_BAILEYS,
+            ]),
+          ),
+        );
     });
 
     const updated: string[] = [];

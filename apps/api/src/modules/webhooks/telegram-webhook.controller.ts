@@ -1,9 +1,20 @@
-import { Body, Controller, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
 import { DatabaseService } from '../../database/database.service';
 import { contacts } from '../../database/schema';
 import { BotOrchestratorService } from '../ai-bots/bot-orchestrator.service';
+import { isUuid, OmnichannelService } from '../crm/omnichannel.service';
 import { RedisService } from '../redis/redis.service';
 
 interface TelegramUpdate {
@@ -20,6 +31,7 @@ export class TelegramWebhookController {
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly botOrchestrator: BotOrchestratorService,
+    private readonly omnichannelService: OmnichannelService,
     private readonly redisService: RedisService,
     private readonly logger: PinoLogger,
   ) {
@@ -30,13 +42,11 @@ export class TelegramWebhookController {
   @HttpCode(HttpStatus.OK)
   async handleUpdate(
     @Param('connectorId') connectorId: string,
+    @Headers('x-telegram-bot-api-secret-token') secretToken: string | undefined,
     @Body() update: TelegramUpdate,
   ): Promise<{ ok: boolean }> {
-    const msg = update?.message;
-    const text = msg?.text?.trim();
-    const chatId = msg?.chat?.id;
-    if (!msg || !text || chatId === undefined) {
-      return { ok: true };
+    if (!isUuid(connectorId)) {
+      throw new BadRequestException('ID konektor Telegram tidak valid.');
     }
 
     const res = await this.databaseService.db.execute<{
@@ -50,6 +60,21 @@ export class TelegramWebhookController {
 
     const row = res.rows[0];
     if (!row || !row.is_active || !row.channel_id) {
+      return { ok: true };
+    }
+
+    if (!this.omnichannelService.verifyTelegramWebhookSecret(row.config, secretToken)) {
+      this.logger.warn(
+        { tenantId: row.tenant_id, channelId: row.channel_id, connectorId },
+        'Rejected Telegram webhook update with invalid secret token',
+      );
+      throw new UnauthorizedException('Token webhook Telegram tidak valid.');
+    }
+
+    const msg = update?.message;
+    const text = msg?.text?.trim();
+    const chatId = msg?.chat?.id;
+    if (!msg || !text || chatId === undefined) {
       return { ok: true };
     }
 

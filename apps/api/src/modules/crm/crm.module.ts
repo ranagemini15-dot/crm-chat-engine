@@ -19,6 +19,7 @@ import { LoyaltyController } from './loyalty.controller';
 import { LoyaltyService } from './loyalty.service';
 import { LoyaltyWorker } from './loyalty.worker';
 import { OmnichannelController } from './omnichannel.controller';
+import { OmnichannelService } from './omnichannel.service';
 import { ReportsController } from './reports.controller';
 import { ReportsService } from './reports.service';
 import { ReportsWorker } from './reports.worker';
@@ -61,14 +62,17 @@ import { WidgetPublicController } from './widget-public.controller';
     ReportsService,
     ReportsWorker,
     DashboardService,
+    OmnichannelService,
   ],
   exports: [
+    CryptoService,
     ContactJobsService,
     CtwaCapiService,
     CommerceService,
     LoyaltyService,
     ReportsService,
     DashboardService,
+    OmnichannelService,
   ],
 })
 export class CrmModule {}
