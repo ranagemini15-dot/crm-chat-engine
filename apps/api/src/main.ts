@@ -1,9 +1,11 @@
 import { type INestApplicationContext, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import type { Request } from 'express';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module';
 import { type AppRole, resolveAppRole, shouldRunHttp } from './common/app-role.util';
+import { isCorsOriginAllowed } from './common/cors.util';
 
 const SHUTDOWN_TIMEOUT_MS = 25_000;
 
@@ -62,6 +64,7 @@ async function bootstrap(): Promise<void> {
 
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { bufferLogs: true });
   const logger = app.get(Logger);
+  app.set('trust proxy', 1);
   app.useBodyParser('json', {
     limit: '15mb',
     verify: (req: { rawBody?: Buffer }, _res: unknown, buf: Buffer) => {
@@ -69,7 +72,28 @@ async function bootstrap(): Promise<void> {
     },
   });
   app.useBodyParser('urlencoded', { extended: true, limit: '15mb' });
-  app.enableCors({ origin: true, credentials: true });
+  app.enableCors(
+    (
+      req: Request,
+      callback: (err: Error | null, options: { origin: boolean; credentials: boolean }) => void,
+    ) => {
+      const path = req.path || req.originalUrl || '';
+      // Public embeddable webchat widget enforces per-widget allowedOrigins in WidgetPublicController
+      if (path.startsWith('/api/v1/widget/')) {
+        callback(null, { origin: true, credentials: false });
+        return;
+      }
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+      if (isCorsOriginAllowed(origin)) {
+        callback(null, { origin: true, credentials: true });
+        return;
+      }
+      callback(new Error(`Origin tidak diizinkan oleh CORS: ${origin ?? 'unknown'}`), {
+        origin: false,
+        credentials: false,
+      });
+    },
+  );
   app.useLogger(logger);
   app.setGlobalPrefix('api/v1', {
     exclude: ['c/:logId'],

@@ -3,10 +3,27 @@ import { join } from 'path';
 import { Pool } from 'pg';
 
 async function runMigrations(): Promise<void> {
-  const connectionString =
+  const isProd = (process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
+  const configuredUrl = (
     process.env.DATABASE_ADMIN_URL ||
     process.env.DATABASE_URL ||
-    'postgresql://postgres:postgres_dev_password@localhost:5433/crm_saas_db';
+    ''
+  ).trim();
+
+  if (isProd) {
+    if (
+      !configuredUrl ||
+      configuredUrl.includes('postgres_dev_password') ||
+      configuredUrl.includes('crm_app_dev_password')
+    ) {
+      throw new Error(
+        'DATABASE_ADMIN_URL (or DATABASE_URL) must be set and must not use dev passwords in production.',
+      );
+    }
+  }
+
+  const connectionString =
+    configuredUrl || 'postgresql://postgres:postgres_dev_password@localhost:5433/crm_saas_db';
 
   const pool = new Pool({ connectionString });
   const client = await pool.connect();

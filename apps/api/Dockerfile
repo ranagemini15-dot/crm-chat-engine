@@ -21,6 +21,7 @@ RUN pnpm install --frozen-lockfile --prod --filter @crm/api...
 
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/src/database/migrations ./apps/api/dist/src/database/migrations
 
 RUN chown -R node:node /app
 USER node
