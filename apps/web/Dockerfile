@@ -29,7 +29,7 @@ RUN pnpm install --frozen-lockfile --prod --filter @crm/web...
 
 COPY --from=builder /app/packages/shared/dist ./packages/shared/dist
 COPY --from=builder /app/apps/web/.next ./apps/web/.next
-COPY --from=builder /app/apps/web/next.config.ts ./apps/web/next.config.ts
+COPY --from=builder /app/apps/web/next.config.mjs ./apps/web/next.config.mjs
 COPY --from=builder /app/apps/web/package.json ./apps/web/package.json
 
 RUN chown -R node:node /app

@@ -1,5 +1,8 @@
 import path from 'path';
-import type { NextConfig } from 'next';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const apiPort = process.env.API_PORT || '3001';
 const defaultApiV1Target = `http://localhost:${apiPort}/api/v1`;
@@ -18,7 +21,7 @@ const apiV1Target = normalizedTarget.endsWith('/api/v1')
   ? normalizedTarget
   : `${normalizedTarget}/api/v1`;
 
-const nextConfig: NextConfig = {
+const nextConfig = {
   transpilePackages: ['@crm/shared'],
   outputFileTracingRoot: path.join(__dirname, '../../'),
   async rewrites() {

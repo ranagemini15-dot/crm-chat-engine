@@ -5,5 +5,8 @@ dist/
 *.log
 .DS_Store
 infra/volumes/
+infra/.env.vm
+infra/.crm_app_pass
+crm_backup.sql
 apps/api/uploads/
 *.tsbuildinfo
