@@ -94,28 +94,63 @@ fi
 
 cd "$REPO_ROOT"
 
+wait_for_postgres() {
+  echo "[INFO] Menunggu postgres siap menerima koneksi..."
+  ATTEMPTS=0
+  until docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres pg_isready -U "${POSTGRES_ADMIN_USER:-postgres}" >/dev/null 2>&1; do
+    ATTEMPTS=$((ATTEMPTS + 1))
+    if [ "$ATTEMPTS" -ge 30 ]; then
+      echo "[ERROR] PostgreSQL belum siap setelah 60 detik." >&2
+      exit 1
+    fi
+    sleep 2
+  done
+}
+
+run_migrate_cmd() {
+  if [ "${1:-}" = "--status" ]; then
+    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" run --rm --no-deps \
+      -e NODE_ENV=production \
+      -e DATABASE_ADMIN_URL="$DATABASE_ADMIN_URL" \
+      api node apps/api/dist/src/database/migrate.js --status
+  else
+    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" run --rm --no-deps \
+      -e NODE_ENV=production \
+      -e DATABASE_ADMIN_URL="$DATABASE_ADMIN_URL" \
+      api node apps/api/dist/src/database/migrate.js
+  fi
+}
+
+if [ "$MODE" = "--migrate-status" ]; then
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d postgres
+  wait_for_postgres
+  echo "[INFO] Mengecek status migrasi database..."
+  run_migrate_cmd --status
+  exit 0
+fi
+
+if [ "$MODE" = "--migrate-only" ]; then
+  if ! docker image inspect crm-api:prod >/dev/null 2>&1; then
+    echo "[INFO] Image crm-api:prod belum ada, membangun image api terlebih dahulu..."
+    docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" build api
+  fi
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d postgres
+  wait_for_postgres
+  echo "[INFO] Menjalankan migrasi database (one-shot dengan DATABASE_ADMIN_URL)..."
+  run_migrate_cmd
+  exit 0
+fi
+
 echo "[2/5] Membangun image produksi (api & web)..."
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" build api web
 
 echo "[3/5] Menyalakan layanan infrastruktur (postgres, redis, minio)..."
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d postgres redis minio minio-init
 
-echo "[INFO] Menunggu postgres siap menerima koneksi..."
-ATTEMPTS=0
-until docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres pg_isready -U "${POSTGRES_ADMIN_USER:-postgres}" >/dev/null 2>&1; do
-  ATTEMPTS=$((ATTEMPTS + 1))
-  if [ "$ATTEMPTS" -ge 30 ]; then
-    echo "[ERROR] PostgreSQL belum siap setelah 60 detik." >&2
-    exit 1
-  fi
-  sleep 2
-done
+wait_for_postgres
 
 echo "[4/5] Menjalankan migrasi database (one-shot dengan DATABASE_ADMIN_URL)..."
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" run --rm --no-deps \
-  -e NODE_ENV=production \
-  -e DATABASE_ADMIN_URL="$DATABASE_ADMIN_URL" \
-  api node apps/api/dist/src/database/migrate.js
+run_migrate_cmd
 
 echo "[5/5] Menyalakan layanan aplikasi (evolution-api, api, worker, web)..."
 docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d evolution-api api worker web

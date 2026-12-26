@@ -70,6 +70,42 @@ Jika seluruh pemeriksaan `[OK]`, jalankan deploy penuh (build image → start in
 
 ---
 
+## 3B. Migrasi Database & Bootstrap Super Admin Awal
+
+Skrip `migrate.js` berjalan secara idempoten dengan PostgreSQL advisory lock (`pg_advisory_lock`) dan transaksi per file migrasi. Seluruh migrasi `0001`–`0042` telah dilengkapi rekonsiliasi skema (`0024_prereq_bot_media_and_columns.sql` & `0042_prod_deploy_schema_reconcile.sql`) sehingga aman untuk **install baru di server kosong** maupun **upgrade server yang sudah berjalan**.
+
+**Backup wajib sebelum migrasi pada server yang sudah memiliki data:**
+```bash
+docker compose --env-file /opt/crm-chat-engine/.env -f /opt/crm-chat-engine/infra/docker-compose.prod.yml \
+  exec -T postgres pg_dump -U postgres -d crm_saas_db | gzip > /var/backups/crm_saas_pre_migrate_$(date +%F_%H%M).sql.gz
+```
+
+**Cek daftar migrasi yang belum dijalankan (`--status`):**
+```bash
+./infra/deploy-prod.sh --migrate-status
+```
+
+**Jalankan migrasi database saja (tanpa restart/rebuild penuh):**
+```bash
+./infra/deploy-prod.sh --migrate-only
+```
+
+**Bootstrap akun Super Admin awal (sekali saja saat server baru kosong):**
+```bash
+set -a; . ./.env; set +a
+docker compose --env-file .env -f infra/docker-compose.prod.yml run --rm --no-deps \
+  -e NODE_ENV=production \
+  -e DATABASE_ADMIN_URL="$DATABASE_ADMIN_URL" \
+  -e SEED_ADMIN_EMAIL="owner@domainanda.com" \
+  -e SEED_ADMIN_PASSWORD="GantiPasswordKuatMin12Karakter!" \
+  -e SEED_ADMIN_ROLE="super_admin" \
+  api node apps/api/dist/src/database/seed.js
+```
+
+> **Keamanan:** Di mode `NODE_ENV=production`, `seed.js` menolak password default (`Admin12345!`), placeholder `CHANGE_ME`, atau panjang `< 12` karakter, dan tidak pernah mencetak password maupun API key penuh ke log.
+
+---
+
 ## 4. Konfigurasi Nginx & SSL (HTTPS)
 
 1. Salin template [nginx.prod.conf.example](file:///d:/AntiGravity/crm-chat-engine/infra/nginx.prod.conf.example):

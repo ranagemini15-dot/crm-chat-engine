@@ -9,6 +9,7 @@
     "dev:api": "pnpm --filter @crm/api dev",
     "dev:web": "pnpm --filter @crm/web dev",
     "db:migrate": "pnpm --filter @crm/api db:migrate",
+    "db:migrate:status": "pnpm --filter @crm/api db:migrate:status",
     "db:seed": "pnpm --filter @crm/api db:seed",
     "test:rls": "pnpm --filter @crm/api test:rls"
   }
