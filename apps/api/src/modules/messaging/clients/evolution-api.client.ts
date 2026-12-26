@@ -38,28 +38,33 @@ export class EvolutionApiClient {
     const integration =
       params.engineType === EngineType.WHATSAPP_CLOUD ? 'WHATSAPP-BUSINESS' : 'WHATSAPP-BAILEYS';
 
-    return this.request<Record<string, unknown>>('/instance/create', 'POST', {
-      instanceName: params.instanceName,
-      integration,
-      qrcode: params.engineType === EngineType.WHATSAPP_BAILEYS,
-      token: params.cloudCredentials?.token,
-      number: params.cloudCredentials?.numberId,
-      businessId: params.cloudCredentials?.businessId,
-      webhook: params.webhookUrl
-        ? {
-            url: params.webhookUrl,
-            byEvents: false,
-            base64: false,
-            events: [
-              'MESSAGES_UPSERT',
-              'MESSAGES_UPDATE',
-              'SEND_MESSAGE',
-              'CONNECTION_UPDATE',
-              'QRCODE_UPDATED',
-            ],
-          }
-        : undefined,
-    });
+    return this.request<Record<string, unknown>>(
+      '/instance/create',
+      'POST',
+      {
+        instanceName: params.instanceName,
+        integration,
+        qrcode: false,
+        token: params.cloudCredentials?.token || this.apiKey || undefined,
+        number: params.cloudCredentials?.numberId,
+        businessId: params.cloudCredentials?.businessId,
+        webhook: params.webhookUrl
+          ? {
+              url: params.webhookUrl,
+              byEvents: false,
+              base64: false,
+              events: [
+                'MESSAGES_UPSERT',
+                'MESSAGES_UPDATE',
+                'SEND_MESSAGE',
+                'CONNECTION_UPDATE',
+                'QRCODE_UPDATED',
+              ],
+            }
+          : undefined,
+      },
+      30000,
+    );
   }
 
   async fetchInstances(): Promise<EvolutionInstanceInfo[]> {
@@ -76,7 +81,7 @@ export class EvolutionApiClient {
   }
 
   async getQrCode(instanceName: string): Promise<{ base64?: string; code?: string; pairingCode?: string }> {
-    return this.request(`/instance/connect/${encodeURIComponent(instanceName)}`, 'GET');
+    return this.request(`/instance/connect/${encodeURIComponent(instanceName)}`, 'GET', undefined, 30000);
   }
 
   async setWebhook(instanceName: string, webhookUrl: string): Promise<Record<string, unknown>> {
@@ -401,9 +406,10 @@ export class EvolutionApiClient {
     path: string,
     method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     body?: unknown,
+    timeoutMs = 15000,
   ): Promise<T> {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 10000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
       const response = await fetch(`${this.baseUrl}${path}`, {

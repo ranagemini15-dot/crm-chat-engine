@@ -4,6 +4,7 @@ import {
   Injectable,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
@@ -292,12 +293,27 @@ export class ChannelsService {
       : null;
 
     const globalWebhookUrl = this.configService.get<string>('EVOLUTION_GLOBAL_WEBHOOK_URL');
-    await this.evolutionClient.createInstance({
-      instanceName,
-      engineType: dto.engineType,
-      webhookUrl: globalWebhookUrl,
-      cloudCredentials: dto.cloudCredentials,
-    });
+    try {
+      await this.evolutionClient.createInstance({
+        instanceName,
+        engineType: dto.engineType,
+        webhookUrl: globalWebhookUrl,
+        cloudCredentials: dto.cloudCredentials,
+      });
+    } catch (err) {
+      const translated = translateGatewayError(err);
+      this.logger.error(
+        {
+          tenantId,
+          channelId,
+          instanceName,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        'Failed to create Evolution instance; attempting best-effort cleanup',
+      );
+      await this.evolutionClient.deleteInstance(instanceName);
+      throw new ServiceUnavailableException(translated.message);
+    }
 
     let created: WaChannelRow;
     try {

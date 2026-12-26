@@ -4,6 +4,24 @@ const TOKEN_COOKIE = 'crm_access_token';
 const TENANT_COOKIE = 'crm_tenant_id';
 const MAX_AGE_SECONDS = 60 * 60 * 24 * 7; // 7 hari
 
+function isHttpsRequest(request: Request): boolean {
+  const override = (process.env.COOKIE_SECURE ?? '').trim().toLowerCase();
+  if (override === 'true') return true;
+  if (override === 'false') return false;
+
+  const forwardedProto = request.headers.get('x-forwarded-proto');
+  if (forwardedProto) {
+    const first = forwardedProto.split(',')[0]?.trim().toLowerCase();
+    return first === 'https';
+  }
+
+  try {
+    return new URL(request.url).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 export async function POST(request: Request) {
   try {
     const body = (await request.json()) as { token?: unknown; tenantId?: unknown };
@@ -17,7 +35,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const secure = process.env.NODE_ENV === 'production';
+    const secure = isHttpsRequest(request);
     const response = NextResponse.json({ ok: true });
 
     response.cookies.set(TOKEN_COOKIE, token, {
@@ -44,9 +62,22 @@ export async function POST(request: Request) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(request: Request) {
+  const secure = isHttpsRequest(request);
   const response = NextResponse.json({ ok: true });
-  response.cookies.set(TOKEN_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 });
-  response.cookies.set(TENANT_COOKIE, '', { httpOnly: true, path: '/', maxAge: 0 });
+  response.cookies.set(TOKEN_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    path: '/',
+    maxAge: 0,
+  });
+  response.cookies.set(TENANT_COOKIE, '', {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure,
+    path: '/',
+    maxAge: 0,
+  });
   return response;
 }
