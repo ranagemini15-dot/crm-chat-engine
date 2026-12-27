@@ -20,6 +20,7 @@ import { KnowledgeModule } from './modules/knowledge/knowledge.module';
 import { MessagingModule } from './modules/messaging/messaging.module';
 import { PartnerOffersModule } from './modules/partner-offers/partner-offers.module';
 import { RedisModule } from './modules/redis/redis.module';
+import { StorageModule } from './modules/storage/storage.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 import { WorkersModule } from './modules/workers/workers.module';
 
@@ -43,6 +44,7 @@ import { WorkersModule } from './modules/workers/workers.module';
     }),
     DatabaseModule,
     RedisModule,
+    StorageModule,
     AuthModule,
     KnowledgeModule,
     InboxModule,

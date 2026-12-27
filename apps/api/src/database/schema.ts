@@ -80,6 +80,11 @@ export const platformSettings = pgTable('platform_settings', {
   appLogoUrl: text('app_logo_url'),
   appFaviconUrl: text('app_favicon_url'),
   useAppLogoAsFavicon: boolean('use_app_logo_as_favicon').notNull().default(false),
+  mediaStorageConfig: jsonb('media_storage_config')
+    .$type<Record<string, unknown>>()
+    .notNull()
+    .default({ provider: 'local', fallbackToLocal: true }),
+  mediaStorageEncryptedCredentials: text('media_storage_encrypted_credentials'),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 });
 

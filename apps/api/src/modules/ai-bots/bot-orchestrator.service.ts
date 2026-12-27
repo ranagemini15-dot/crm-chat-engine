@@ -1,5 +1,4 @@
 import { createHash, randomUUID } from 'crypto';
-import * as fs from 'fs';
 import { Injectable, Optional } from '@nestjs/common';
 import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from 'drizzle-orm';
 import { PinoLogger } from 'nestjs-pino';
@@ -43,6 +42,7 @@ import { RagSearchService } from '../knowledge/rag-search.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { EvolutionApiClient } from '../messaging/clients/evolution-api.client';
 import { RedisService } from '../redis/redis.service';
+import { StorageService } from '../storage/storage.service';
 import { BotSessionService } from './bot-session.service';
 import {
   adjustToBusinessHours,
@@ -98,6 +98,7 @@ export class BotOrchestratorService {
     @Optional() private readonly ctwaCapiService?: CtwaCapiService,
     @Optional() private readonly botSessionService?: BotSessionService,
     @Optional() private readonly omnichannelService?: OmnichannelService,
+    @Optional() private readonly storageService?: StorageService,
   ) {
     this.logger.setContext(BotOrchestratorService.name);
   }
@@ -2379,8 +2380,12 @@ export class BotOrchestratorService {
       } else if (call.name === 'send_library_media') {
         const mediaId = String(call.args.mediaId ?? '');
         const item = mediaItems.find((m) => m.id === mediaId) ?? mediaItems[0];
-        if (item && fs.existsSync(item.filePath)) {
-          const base64 = fs.readFileSync(item.filePath).toString('base64');
+        const loadedMedia =
+          item && this.storageService
+            ? await this.storageService.readMedia(item.filePath)
+            : null;
+        if (item && loadedMedia) {
+          const base64 = loadedMedia.buffer.toString('base64');
           const baseCaption = String(
             call.args.caption || llmRes.text || `Ini kak, saya kirimkan ${item.title} ya 😊`,
           );

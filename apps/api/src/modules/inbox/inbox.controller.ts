@@ -1,5 +1,4 @@
 import { randomUUID } from 'crypto';
-import * as fs from 'fs';
 import * as path from 'path';
 import {
   BadGatewayException,
@@ -42,6 +41,7 @@ import { OmnichannelService } from '../crm/omnichannel.service';
 import { EmbeddingService } from '../knowledge/embedding.service';
 import { ChannelRouterService } from '../messaging/channel-router.service';
 import { RedisService } from '../redis/redis.service';
+import { StorageService } from '../storage/storage.service';
 import { InboxGateway } from './inbox.gateway';
 
 type MediaCategory = 'image' | 'audio' | 'document';
@@ -300,6 +300,7 @@ export class InboxController {
     private readonly inboxGateway: InboxGateway,
     private readonly redisService: RedisService,
     private readonly omnichannelService: OmnichannelService,
+    private readonly storageService: StorageService,
   ) {}
 
   @Get('conversations')
@@ -959,10 +960,13 @@ export class InboxController {
 
     const safeOriginal = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
     const safeName = `${randomUUID()}-${safeOriginal}`;
-    const dir = path.resolve(process.cwd(), 'uploads', 'inbox-media', tenantId);
-    fs.mkdirSync(dir, { recursive: true });
-    const fullPath = path.join(dir, safeName);
-    fs.writeFileSync(fullPath, file.buffer);
+    const stored = await this.storageService.putMedia({
+      tenantId,
+      folder: 'inbox-media',
+      fileName: safeName,
+      buffer: file.buffer,
+      contentType: mime,
+    });
 
     const cleanCaption = caption?.trim() || (category === 'audio' ? '[Voice Note]' : file.originalname);
 
@@ -983,11 +987,7 @@ export class InboxController {
         });
       }
     } catch {
-      try {
-        if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath);
-      } catch {
-        // ignore cleanup errors
-      }
+      await this.storageService.deleteMedia(stored.storageRef);
       await this.releaseIdempotency(tenantId, idempotencyKey);
       throw new BadGatewayException(
         'Lampiran gagal dikirim ke WhatsApp. Pastikan nomor pengirim dalam status Terhubung, lalu coba lagi.',
@@ -1125,14 +1125,33 @@ export class InboxController {
     if (!safeName || safeName === '.' || safeName === '..' || safeName.includes('\0')) {
       throw new BadRequestException('Nama file tidak valid.');
     }
-    const baseDir = path.resolve(process.cwd(), 'uploads', 'inbox-media', req.tenantId!);
-    const fullPath = path.resolve(baseDir, safeName);
-    if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
+    const stored = await this.storageService.readInboxMedia(req.tenantId!, safeName);
+    if (!stored) {
       throw new NotFoundException('File tidak ditemukan.');
     }
+    const ext = path.extname(safeName).toLowerCase();
+    const mimeFallback =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.jpg' || ext === '.jpeg'
+          ? 'image/jpeg'
+          : ext === '.webp'
+            ? 'image/webp'
+            : ext === '.gif'
+              ? 'image/gif'
+              : ext === '.pdf'
+                ? 'application/pdf'
+                : ext === '.ogg'
+                  ? 'audio/ogg'
+                  : ext === '.mp3'
+                    ? 'audio/mpeg'
+                    : ext === '.mp4'
+                      ? 'video/mp4'
+                      : 'application/octet-stream';
+    res.setHeader('Content-Type', stored.contentType || mimeFallback);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, max-age=300');
-    return res.sendFile(fullPath);
+    return res.send(stored.buffer);
   }
 
   @Get('conversations/:id/messages')

@@ -1,6 +1,4 @@
 import { randomUUID } from 'crypto';
-import * as fs from 'fs';
-import * as path from 'path';
 import {
   BadRequestException,
   Body,
@@ -27,6 +25,7 @@ import { DatabaseService } from '../../database/database.service';
 import { botMediaLibrary } from '../../database/schema';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { StorageService } from '../storage/storage.service';
 import { LlmProviderAdapter } from './llm-provider.adapter';
 
 class UploadBotMediaDto {
@@ -84,6 +83,7 @@ export class BotMediaController {
     private readonly databaseService: DatabaseService,
     private readonly auditLogService: AuditLogService,
     private readonly llmAdapter: LlmProviderAdapter,
+    private readonly storageService: StorageService,
   ) {}
 
   @Get()
@@ -136,10 +136,14 @@ export class BotMediaController {
 
     const tenantId = req.tenantId!;
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const dir = path.resolve(process.cwd(), 'uploads', 'bot-media', tenantId);
-    fs.mkdirSync(dir, { recursive: true });
-    const filePath = path.join(dir, `${randomUUID()}-${safeName}`);
-    fs.writeFileSync(filePath, file.buffer);
+    const stored = await this.storageService.putMedia({
+      tenantId,
+      folder: 'bot-media',
+      fileName: `${randomUUID()}-${safeName}`,
+      buffer: file.buffer,
+      contentType: file.mimetype,
+    });
+    const filePath = stored.storageRef;
 
     const mediaType = file.mimetype.startsWith('image/') ? 'image' : 'document';
     const aiSummary = await this.llmAdapter.analyzeMediaForLibrary({
@@ -197,11 +201,16 @@ export class BotMediaController {
         .limit(1);
       return row;
     });
-    if (!item || !fs.existsSync(item.filePath)) {
+    if (!item) {
       throw new NotFoundException('File galeri tidak ditemukan di server.');
     }
 
-    const buffer = fs.readFileSync(item.filePath);
+    const stored = await this.storageService.readMedia(item.filePath);
+    if (!stored) {
+      throw new NotFoundException('File galeri tidak ditemukan di penyimpanan.');
+    }
+
+    const buffer = stored.buffer;
     const aiSummary = await this.llmAdapter.analyzeMediaForLibrary({
       tenantId,
       title: item.title,
@@ -315,11 +324,16 @@ export class BotMediaController {
         .limit(1);
       return row;
     });
-    if (!item || !fs.existsSync(item.filePath)) {
+    if (!item) {
       throw new NotFoundException('File tidak ditemukan di server.');
     }
-    res.setHeader('Content-Type', item.mimeType);
-    res.setHeader('Content-Disposition', `inline; filename="${item.fileName}"`);
-    return res.sendFile(item.filePath);
+    const stored = await this.storageService.readMedia(item.filePath);
+    if (!stored) {
+      throw new NotFoundException('File tidak ditemukan di penyimpanan.');
+    }
+    res.setHeader('Content-Type', item.mimeType || stored.contentType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${item.fileName.replace(/"/g, '')}"`);
+    return res.send(stored.buffer);
   }
 }

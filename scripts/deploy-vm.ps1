@@ -89,11 +89,11 @@ if [ "$runMigFlag" = "1" ]; then
   . infra/.env.vm
   set +a
   docker compose --env-file infra/.env.vm -f infra/docker-compose.vm.yml build api
-  docker compose --env-file infra/.env.vm -f infra/docker-compose.vm.yml run --rm --no-deps \
+  docker compose --env-file infra/.env.vm -f infra/docker-compose.vm.yml run --rm --no-deps -T \
     -w /app/apps/api \
     -e NODE_ENV=production \
     -e DATABASE_ADMIN_URL="`$DATABASE_ADMIN_URL" \
-    api node dist/src/database/migrate.js
+    api node dist/src/database/migrate.js < /dev/null
 fi
 docker compose --env-file infra/.env.vm -f infra/docker-compose.vm.yml up -d $buildFlag
 echo ""

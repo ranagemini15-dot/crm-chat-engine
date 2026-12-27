@@ -66,19 +66,76 @@ const ALERT_STYLES: Record<
   },
 };
 
+const MAX_VISIBLE_TOASTS = 4;
+
 export function UiFeedbackProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [alertState, setAlertState] = useState<AlertOptions | null>(null);
   const [confirmState, setConfirmState] = useState<ConfirmOptions | null>(null);
   const alertResolverRef = useRef<(() => void) | null>(null);
   const resolverRef = useRef<((value: boolean) => void) | null>(null);
+  const toastTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  const toastSeqRef = useRef(0);
 
-  const toast = useCallback((message: string, type: ToastType = 'info') => {
-    const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3500);
+  const dismissToast = useCallback((id: number) => {
+    const existingTimer = toastTimersRef.current.get(id);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const scheduleToastDismiss = useCallback(
+    (id: number) => {
+      const existingTimer = toastTimersRef.current.get(id);
+      if (existingTimer) {
+        clearTimeout(existingTimer);
+      }
+      const timer = setTimeout(() => {
+        toastTimersRef.current.delete(id);
+        setToasts((prev) => prev.filter((t) => t.id !== id));
+      }, 3500);
+      toastTimersRef.current.set(id, timer);
+    },
+    [],
+  );
+
+  const toast = useCallback(
+    (message: string, type: ToastType = 'info') => {
+      setToasts((prev) => {
+        const existing = prev.find((t) => t.message === message && t.type === type);
+        if (existing) {
+          scheduleToastDismiss(existing.id);
+          return prev;
+        }
+        toastSeqRef.current += 1;
+        const id = Date.now() * 1000 + (toastSeqRef.current % 1000);
+        scheduleToastDismiss(id);
+        const next = [...prev, { id, message, type }];
+        if (next.length > MAX_VISIBLE_TOASTS) {
+          const evicted = next.slice(0, next.length - MAX_VISIBLE_TOASTS);
+          for (const item of evicted) {
+            const timer = toastTimersRef.current.get(item.id);
+            if (timer) {
+              clearTimeout(timer);
+              toastTimersRef.current.delete(item.id);
+            }
+          }
+          return next.slice(next.length - MAX_VISIBLE_TOASTS);
+        }
+        return next;
+      });
+    },
+    [scheduleToastDismiss],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer));
+      timers.clear();
+    };
   }, []);
 
   const alertDialog = useCallback((options: AlertOptions | string): Promise<void> => {
@@ -155,7 +212,7 @@ export function UiFeedbackProvider({ children }: { children: React.ReactNode }) 
             )}
             <span className="flex-1">{t.message}</span>
             <button
-              onClick={() => setToasts((prev) => prev.filter((item) => item.id !== t.id))}
+              onClick={() => dismissToast(t.id)}
               className="opacity-60 hover:opacity-100"
             >
               <X className="h-3.5 w-3.5" />

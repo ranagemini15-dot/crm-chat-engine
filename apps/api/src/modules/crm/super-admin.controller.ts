@@ -40,8 +40,24 @@ import { JwtAuthGuard, type JwtUserPayload } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
 import { InboxGateway } from '../inbox/inbox.gateway';
 import { RedisService } from '../redis/redis.service';
+import { StorageService } from '../storage/storage.service';
 
 const SESSION_CACHE_TTL_SEC = 86400;
+
+const mediaStorageSchema = z.object({
+  provider: z.enum(['local', 'minio', 'rustfs', 'gcs', 'aws_s3', 'cloudflare_r2', 's3_custom']),
+  endpoint: z.string().max(500).optional(),
+  region: z.string().max(64).optional(),
+  bucket: z.string().max(128).optional(),
+  forcePathStyle: z.boolean().optional(),
+  publicBaseUrl: z.string().max(500).optional(),
+  keyPrefix: z.string().max(128).optional(),
+  fallbackToLocal: z.boolean().optional(),
+  accessKeyId: z.string().max(256).optional(),
+  secretAccessKey: z.string().max(512).optional(),
+  useEnvMinioCredentials: z.boolean().optional(),
+  clearCredentials: z.boolean().optional(),
+});
 
 const quotasSchema = z.object({
   maxChannels: z.number().int().min(1).default(3),
@@ -155,6 +171,7 @@ export class SuperAdminController implements OnModuleDestroy {
     private readonly configService: ConfigService,
     private readonly inboxGateway: InboxGateway,
     private readonly jwtService: JwtService,
+    private readonly storageService: StorageService,
   ) {
     const bullConnection = {
       host: this.configService.get<string>('REDIS_HOST', 'localhost'),
@@ -1535,6 +1552,57 @@ export class SuperAdminController implements OnModuleDestroy {
     return this.formatPlatformBranding(res.rows[0]);
   }
 
+  @Get('storage')
+  async getMediaStorageSettings() {
+    return this.storageService.getPublicSettings();
+  }
+
+  @Patch('storage')
+  async updateMediaStorageSettings(@Req() req: AuthRequest, @Body() body: unknown) {
+    const parsed = mediaStorageSchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    try {
+      const updated = await this.storageService.updateSettings(parsed.data);
+      await this.writeAudit(req, 'platform.storage.update', 'platform_settings', 'media_storage', null, {
+        provider: updated.provider,
+        bucket: updated.bucket || null,
+        endpoint: updated.endpoint || null,
+        fallbackToLocal: updated.fallbackToLocal,
+        credentialsUpdated: Boolean(
+          parsed.data.accessKeyId ||
+            parsed.data.secretAccessKey ||
+            parsed.data.useEnvMinioCredentials ||
+            parsed.data.clearCredentials,
+        ),
+      });
+      return updated;
+    } catch (err) {
+      throw new BadRequestException(
+        err instanceof Error ? err.message : 'Gagal menyimpan pengaturan penyimpanan media.',
+      );
+    }
+  }
+
+  @Post('storage/test')
+  async testMediaStorageSettings(@Req() req: AuthRequest, @Body() body: unknown) {
+    const parsed =
+      body && typeof body === 'object' && Object.keys(body as Record<string, unknown>).length > 0
+        ? mediaStorageSchema.partial().safeParse(body)
+        : null;
+    if (parsed && !parsed.success) {
+      throw new BadRequestException(parsed.error.flatten());
+    }
+    const result = await this.storageService.testConnection(parsed?.data);
+    await this.writeAudit(req, 'platform.storage.test', 'platform_settings', 'media_storage', null, {
+      provider: result.provider,
+      ok: result.ok,
+      latencyMs: result.latencyMs,
+    });
+    return result;
+  }
+
   private async checkInfrastructure() {
     let postgres = 'down';
     let redis = 'down';
@@ -1564,13 +1632,7 @@ export class SuperAdminController implements OnModuleDestroy {
     }
 
     try {
-      const minioPort = this.configService.get<string>('MINIO_API_PORT', '9000');
-      const rawMinioBase = this.configService.get<string>('MINIO_BASE_URL', '').trim();
-      const minioBase = (rawMinioBase || `http://localhost:${minioPort}`).replace(/\/+$/, '');
-      const res = await fetch(`${minioBase}/minio/health/live`, {
-        signal: AbortSignal.timeout(5000),
-      });
-      minio = res.ok ? 'up' : 'down';
+      minio = await this.storageService.checkHealth();
     } catch {
       minio = 'down';
     }

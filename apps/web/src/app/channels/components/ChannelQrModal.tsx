@@ -37,17 +37,29 @@ export function ChannelQrModal({
   const requestIdRef = useRef(0);
   const isOpenRef = useRef(false);
   const connectedHandledRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  const onConnectedRef = useRef(onConnected);
+
+  onCloseRef.current = onClose;
+  onConnectedRef.current = onConnected;
+
+  const channelId = channel?.id ?? null;
 
   const markConnected = useCallback(() => {
     if (connectedHandledRef.current || !isOpenRef.current) return;
     connectedHandledRef.current = true;
     setConnected(true);
     setError(null);
-    onConnected();
-    window.setTimeout(() => {
-      if (isOpenRef.current) onClose();
+    onConnectedRef.current();
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      if (isOpenRef.current) onCloseRef.current();
     }, 1200);
-  }, [onClose, onConnected]);
+  }, []);
 
   const fetchQr = useCallback(
     async (channelId: string, isManual = false) => {
@@ -86,11 +98,15 @@ export function ChannelQrModal({
     [markConnected],
   );
 
-  // Open/close lifecycle
+  // Open/close lifecycle (keyed strictly on channelId so parent re-renders never reset connected state)
   useEffect(() => {
-    if (!channel) {
+    if (!channelId) {
       isOpenRef.current = false;
       requestIdRef.current += 1;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
       return;
     }
 
@@ -103,34 +119,38 @@ export function ChannelQrModal({
     setAutoRefreshCount(0);
     setExpiredPaused(false);
     setCopiedCode(false);
-    void fetchQr(channel.id, true);
+    void fetchQr(channelId, true);
 
     return () => {
       isOpenRef.current = false;
       requestIdRef.current += 1;
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
     };
-  }, [channel, fetchQr]);
+  }, [channelId, fetchQr]);
 
   // Realtime socket signal from parent
   useEffect(() => {
-    if (channel && realtimeConnected) {
+    if (channelId && realtimeConnected) {
       markConnected();
     }
-  }, [channel, realtimeConnected, markConnected]);
+  }, [channelId, realtimeConnected, markConnected]);
 
   // Escape key close
   useEffect(() => {
-    if (!channel) return;
+    if (!channelId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [channel, onClose]);
+  }, [channelId]);
 
   // Countdown timer + auto-refresh (max 3 cycles)
   useEffect(() => {
-    if (!channel || connected || loading || expiredPaused || !qrData) return;
+    if (!channelId || connected || loading || expiredPaused || !qrData) return;
 
     const timer = window.setInterval(() => {
       setSecondsLeft((prev) => {
@@ -138,7 +158,7 @@ export function ChannelQrModal({
 
         if (autoRefreshCount < MAX_AUTO_REFRESH) {
           setAutoRefreshCount((c) => c + 1);
-          void fetchQr(channel.id, false);
+          void fetchQr(channelId, false);
         } else {
           setExpiredPaused(true);
         }
@@ -147,15 +167,15 @@ export function ChannelQrModal({
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [channel, connected, loading, expiredPaused, qrData, autoRefreshCount, fetchQr]);
+  }, [channelId, connected, loading, expiredPaused, qrData, autoRefreshCount, fetchQr]);
 
   // Lightweight status polling every 3s while modal is open
   useEffect(() => {
-    if (!channel || connected) return;
+    if (!channelId || connected) return;
 
     const poll = window.setInterval(() => {
       if (!isOpenRef.current || connectedHandledRef.current) return;
-      void checkChannelHealthAction(channel.id).then((res) => {
+      void checkChannelHealthAction(channelId).then((res) => {
         if (!isOpenRef.current || connectedHandledRef.current) return;
         const status = res.data?.channel.effectiveStatus ?? res.data?.channel.status;
         if (res.ok && (status === 'open' || status === 'connected')) {
@@ -165,7 +185,7 @@ export function ChannelQrModal({
     }, 3000);
 
     return () => window.clearInterval(poll);
-  }, [channel, connected, markConnected]);
+  }, [channelId, connected, markConnected]);
 
   if (!channel) return null;
 
