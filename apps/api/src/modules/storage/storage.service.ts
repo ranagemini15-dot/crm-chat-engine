@@ -498,7 +498,7 @@ export class StorageService {
         accessKeyId: state.credentials.accessKeyId,
         secretAccessKey: state.credentials.secretAccessKey,
         forcePathStyle: state.config.forcePathStyle ?? state.config.provider !== 'aws_s3',
-        timeoutMs: 15000,
+        timeoutMs: 60000,
       });
     } catch {
       return null;
@@ -518,7 +518,7 @@ export class StorageService {
 
   async putMedia(params: {
     tenantId: string;
-    folder: 'bot-media' | 'inbox-media';
+    folder: 'bot-media' | 'inbox-media' | 'knowledge-docs';
     fileName: string;
     buffer: Buffer;
     contentType: string;
@@ -582,7 +582,7 @@ export class StorageService {
           accessKeyId: state.credentials.accessKeyId,
           secretAccessKey: state.credentials.secretAccessKey,
           forcePathStyle: state.config.forcePathStyle ?? true,
-          timeoutMs: 15000,
+          timeoutMs: 60000,
         });
         return await s3.getObject(key);
       } catch (err) {

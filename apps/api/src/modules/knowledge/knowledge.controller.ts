@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   BadRequestException,
   Body,
@@ -11,6 +12,7 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UploadedFile,
   UseGuards,
   UseInterceptors,
@@ -19,12 +21,14 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { IsNumber, IsOptional, IsString } from 'class-validator';
 import { and, desc, eq, isNull } from 'drizzle-orm';
+import type { Response } from 'express';
 import { AuditLogService } from '../../database/audit-log.service';
 import { DatabaseService } from '../../database/database.service';
 import { knowledgeChunks } from '../../database/schema';
 import { LlmProviderAdapter } from '../ai-bots/llm-provider.adapter';
 import { type AuthenticatedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Roles, RolesGuard } from '../auth/roles.guard';
+import { StorageService } from '../storage/storage.service';
 import { EmbeddingService } from './embedding.service';
 import { RagSearchService } from './rag-search.service';
 import { chunkText, extractTextFromFile } from './text-chunker.util';
@@ -61,6 +65,7 @@ export class KnowledgeController {
     private readonly auditLogService: AuditLogService,
     private readonly embeddingService: EmbeddingService,
     private readonly ragSearchService: RagSearchService,
+    private readonly storageService: StorageService,
     @Optional()
     @Inject(forwardRef(() => LlmProviderAdapter))
     private readonly llmAdapter?: LlmProviderAdapter,
@@ -130,6 +135,16 @@ export class KnowledgeController {
       chunks.map((c) => this.embeddingService.generateEmbedding(c)),
     );
 
+    const safeFileName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const resolvedMime = file.mimetype || (isPdf ? 'application/pdf' : 'text/plain');
+    const stored = await this.storageService.putMedia({
+      tenantId,
+      folder: 'knowledge-docs',
+      fileName: `${randomUUID()}-${safeFileName}`,
+      buffer: file.buffer,
+      contentType: resolvedMime,
+    });
+
     const inserted = await this.databaseService.runInTenantTransaction(tenantId, async (tx) => {
       return tx
         .insert(knowledgeChunks)
@@ -140,7 +155,15 @@ export class KnowledgeController {
             sourceName: sourceName || file.originalname,
             content,
             embedding: embeddings[idx],
-            metadata: { chunkIndex: idx, totalChunks: chunks.length },
+            metadata: {
+              chunkIndex: idx,
+              totalChunks: chunks.length,
+              storageRef: stored.storageRef,
+              storageProvider: stored.provider,
+              originalFileName: file.originalname,
+              mimeType: resolvedMime,
+              fileSize: file.size,
+            },
           })),
         )
         .returning({ id: knowledgeChunks.id });
@@ -150,7 +173,51 @@ export class KnowledgeController {
       sourceName: sourceName || file.originalname,
       botRole,
       chunksCreated: inserted.length,
+      storageProvider: stored.provider,
     };
+  }
+
+  @Get(':id/file')
+  async downloadOriginalFile(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const row = await this.databaseService.runInTenantTransaction(req.tenantId!, async (tx) => {
+      const [found] = await tx
+        .select({
+          id: knowledgeChunks.id,
+          sourceName: knowledgeChunks.sourceName,
+          metadata: knowledgeChunks.metadata,
+        })
+        .from(knowledgeChunks)
+        .where(and(eq(knowledgeChunks.id, id), isNull(knowledgeChunks.deletedAt)))
+        .limit(1);
+      return found;
+    });
+
+    const meta = (row?.metadata ?? {}) as Record<string, unknown>;
+    const storageRef = typeof meta.storageRef === 'string' ? meta.storageRef : '';
+    if (!row || !storageRef) {
+      throw new NotFoundException('File asli dokumen tidak tersedia di penyimpanan.');
+    }
+
+    const stored = await this.storageService.readMedia(storageRef);
+    if (!stored) {
+      throw new NotFoundException('File asli dokumen tidak ditemukan di penyimpanan.');
+    }
+
+    const originalName =
+      typeof meta.originalFileName === 'string' ? meta.originalFileName : row.sourceName;
+    const contentType =
+      typeof meta.mimeType === 'string'
+        ? meta.mimeType
+        : stored.contentType || 'application/octet-stream';
+
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', `inline; filename="${originalName.replace(/"/g, '')}"`);
+    return res.send(stored.buffer);
   }
 
   @Post('faq')
